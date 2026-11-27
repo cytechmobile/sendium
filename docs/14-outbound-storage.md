@@ -10,6 +10,10 @@ Selection and routing repeat after restart in that profile. **`file/file/memory`
 committed selections without reselection, but still repeats routing. **`file/memory/file`** and
 **`file/file/file`** restore committed routed payloads and recorded destinations without routing them again.
 Power-loss durability and exactly-once delivery are not guaranteed.
+**`postgresql/memory/memory`** retains committed accepted sources in PostgreSQL and reconstructs
+multipart work before admission. Selection and routing repeat after restart; provider submission
+can repeat after an ambiguous crash. PostgreSQL selected/routed backends and file/PostgreSQL mixes
+are not selectable. See [PostgreSQL Outbound Storage](17-postgresql-outbound-storage.md).
 See [Filesystem Pending Storage](16-filesystem-pending-storage.md) for the as-built file architecture,
 deployment, stopped-instance backup/restore and rollback procedures.
 The contracts are message-neutral; standalone dispatch executes lifecycle-aware providers through
@@ -108,7 +112,7 @@ flowchart LR
 | `MessageStorageProfile` / `StandaloneMessageStorage` | Validate startup selectors, produce the profile and report its durability limits. |
 | `StandaloneOutboundPipeline` | Start one shared coordinator; drive bounded selection, routing, dispatch, retries and drain-first shutdown. |
 | `KannelResource` / `SmppServerWorker` | Admit before HTTP 202 / SMPP success; retain original source identities through multipart preparation. |
-| `PendingMessageStore` / memory and file implementations | Retain accepted sources, held parts and ready work through source completion. |
+| `PendingMessageStore` / memory, file and PostgreSQL implementations | Retain accepted sources, held parts and ready work through source completion. |
 | `MultipartKey` / `MultipartMembership` | Match compatible parts and retain each source's assigned group, ordinal, absolute deadline and group creation order. |
 | `PendingSourceRecord` / `PendingMessageData` / `PendingRecordCodec` | Explicit accepted-source representation and versioned Jackson CBOR codec; not a physical backend or automatic memory-store encoding. |
 | `PendingMultipartRecovery` | Shared record-driven assembly/expiry entrypoint using bounded reads; backend/application startup integration is explicit. |
@@ -157,7 +161,7 @@ sequenceDiagram
   with its updated payload, rather than a reconstructed wrapper; stale returns must not overwrite live work.
 - **Incoming multipart:** `acceptPart` retains each part and its group membership before acknowledgement.
   Memory reassembly publishes prepared work through `makeHeldReady(originalSourceIds, payload)`.
-  File recovery registers source-only readiness and leaves assembly until a router slot is available.
+   File and PostgreSQL recovery register source-only readiness and leave assembly until a router slot is available.
   This creates no new admission; in-process publication retries do not re-acknowledge input or create
   another source binding.
 - **Outgoing multipart:** provider requests and replacements share one routed parent and original source
@@ -410,12 +414,13 @@ existing router/worker startup. A failing coordinated admission never falls back
 | `file/file/memory` | Implemented; explicit pending path required | Restore committed selection IDs, membership and payloads; reroute using current configuration. |
 | `file/memory/file` | Implemented; explicit pending path required | Reselect not-yet-routed sources; restore recorded destinations. |
 | `file/file/file` | Implemented; explicit pending path required | Restore selected work and recorded destinations. |
-| PostgreSQL profiles | Future [#333](https://github.com/cytechmobile/sendium/issues/333) | Only explicitly implemented combinations. |
+| `postgresql/memory/memory` | Implemented; shared PostgreSQL connection required | Recover committed sources; reselect and reroute. |
+| PostgreSQL selected/routed profiles | Not selectable yet | No durable selected/routed PostgreSQL checkpoint is promised. |
 
-Future profiles are not selectable today. Memory remains the non-durable default; file profiles
-are opt-in. The DLR subsystem selects its own backend independently: PostgreSQL by default, or
-[local file storage](13-dlr-persistence.md#local-file-storage) for a single instance. Neither DLR
-backend is an outbound profile or makes outbound stages durable. File outbound and file DLR storage share
+Future profiles are not selectable today. Memory remains the non-durable default; file and PostgreSQL profiles
+are opt-in. The DLR subsystem selects its own backend independently: PostgreSQL by default,
+[local file storage](13-dlr-persistence.md#local-file-storage), process-local memory, or disabled handling.
+A DLR backend is not an outbound profile and does not make outbound stages durable. File outbound and file DLR storage share
 the local-file limits: they survive process and container restarts on a retained volume, not host
 power loss or undetected storage corruption, and they are recovered from stopped backups. Durable recovery must reconcile identities and resume the latest recorded stage without
 scheduling earlier retained records independently. It requires surviving storage and remains at least
@@ -475,7 +480,10 @@ export SENDIUM_E2E_REVISION="$(git rev-parse HEAD)"
 
 This opt-in smoke creates its own named spool volume and checks committed HTTP/SMPP and duplicate
 multipart admissions across forced replacement. `SENDIUM_E2E_STORAGE_PROFILE` accepts
-`file/memory/memory` (the flag's default), `file/file/memory`, `file/memory/file` or `file/file/file`.
+`file/memory/memory` (the flag's default), `file/file/memory`, `file/memory/file`, `file/file/file`,
+or `postgresql/memory/memory`. The PostgreSQL profile checks committed database rows instead of spool files
+and does not create a spool volume; use a dedicated test database as described in the
+[PostgreSQL guide](17-postgresql-outbound-storage.md#packaged-jvm-restart-proof).
 The selected profile checks stable selection IDs under an unmatched routing gate. File-routed profiles
 check stable work IDs and recorded-destination dispatch while current routing points elsewhere.
 Gate changes use explicit replacement rather than depending on bind-mount file-watch delivery.
@@ -504,7 +512,8 @@ PostgreSQL or file, remains independently owned. Follow the [file-profile rollba
 Embedding applications supply compatible `M extends StandardMessage` stores, selection/preparation,
 snapshot policy, tracking handoffs and lifecycle orchestration. Constructors are passive; the default
 coordinator requires fresh stages and supports indexed durable pending recovery with memory or file
-selected/routed stores in the five supported profiles. File selected/routed stores must share the same
+selected/routed stores in the supported profiles above. PostgreSQL pending currently composes only with
+memory selected/routed stores. File selected/routed stores must share the same
 `FilePendingMessageStore` spool owner. The file implementations use the explicit
 `StandardMessage` representation, not arbitrary custom-subtype serialization.
 

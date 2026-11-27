@@ -106,11 +106,20 @@ settings in `smsg.properties`.
 | `sendium.message.router-queue.capacity` | `SENDIUM_MESSAGE_ROUTER_QUEUE_CAPACITY` | `1000` |
 | `sendium.message.selection-batch-size` | `SENDIUM_MESSAGE_SELECTION_BATCH_SIZE` | `100` |
 
-**`memory/memory/memory`**, **`file/memory/memory`**, **`file/file/memory`**, **`file/memory/file`** and **`file/file/file`** are selectable. Missing backend settings default to `memory`;
+**`memory/memory/memory`**, **`file/memory/memory`**, **`file/file/memory`**, **`file/memory/file`**, **`file/file/file`**
+and **`postgresql/memory/memory`** are selectable. Missing backend settings default to `memory`;
 explicitly empty, unknown, or unsupported values fail startup. Values are case-sensitive. Requests
-such as a file selected/routed backend with memory pending, or any PostgreSQL outbound combination fail
+such as a file selected/routed backend with memory pending, PostgreSQL selected/routed backends, or file/PostgreSQL mixes fail
 with an error naming the supported profiles and configuration keys. There is no
 fallback to a less durable backend.
+
+For `postgresql` pending, configure the shared `SENDIUM_POSTGRESQL_*` connection/pool settings below;
+no pending path is needed. One borrowed pool connection owns outbound storage and its transactions
+for the process lifetime. Size the shared pool for additional DLR/concurrent database work.
+Acceptance follows commit; startup reconciliation precedes admission. Selected/routed stages remain
+memory-backed, so restart repeats selection/routing and may repeat an ambiguously completed send.
+DLR storage remains independently selected. See [PostgreSQL Outbound Storage](17-postgresql-outbound-storage.md)
+for database durability, backup and drain-before-switch requirements.
 
 Validation runs before Sendium's file-watcher and router/worker startup observers. The validated
 profile is retained for the process lifetime. Startup logs the effective profile and its durability limits.
@@ -165,7 +174,7 @@ Interval must be at least 1 second, query timeout a positive whole-second durati
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `SENDIUM_DLR_STORAGE_BACKEND` | `postgresql` | Startup-only DLR backend: `postgresql` or `file`. Other values fail startup. |
+| `SENDIUM_DLR_STORAGE_BACKEND` | `postgresql` | Startup-only DLR backend: `postgresql`, `file`, `memory` or `disabled`, independently of outbound storage. Memory is process-local; disabled rejects receipt-requesting ingress rather than promising receipts. Other values fail startup. |
 | `SENDIUM_DLR_STORAGE_FILE_PATH` | None | Required for `file`: a local directory exclusively owned by one Sendium process, separate from the pending SMS path. |
 | `SENDIUM_DLR_STORAGE_FILE_FAILED_RETENTION` | `7D` | File backend: positive retention of finally failed deliveries, measured from the failure. |
 | `SENDIUM_POSTGRESQL_JDBC_URL` | Empty | Shared Sendium PostgreSQL JDBC URL. |
@@ -179,13 +188,20 @@ Interval must be at least 1 second, query timeout a positive whole-second durati
 | `SENDIUM_DLR_BATCH_MAX_DELAY` | `500ms` | Positive maximum batch collection wait; full batches flush earlier. Database/backlog waiting is additional. |
 | `SENDIUM_DLR_BATCH_QUEUE_CAPACITY` | `10000` | Positive bound on provider events queued, persisting or completing per process. |
 
-PostgreSQL is the default DLR persistence backend, and startup is fail-closed. Startup requires a valid datasource URL and any username, password, certificates, or tokens required by the database authentication method; a bare launch fails rather than falling back to local or in-memory storage. Selecting `file` leaves the PostgreSQL datasource and migration inactive and requires only the file path. File storage is limited to one process and has documented corruption limits; PostgreSQL is recommended for critical or high-volume DLR production. See [DLR Persistence](13-dlr-persistence.md) for the complete durability contract.
+PostgreSQL is the default DLR persistence backend, and startup is fail-closed. Startup requires a valid datasource URL and any username, password, certificates, or tokens required by the database authentication method; a bare launch fails rather than falling back to local or in-memory storage. Selecting a non-PostgreSQL DLR backend leaves the shared PostgreSQL datasource and migration inactive only when outbound storage does not require them. File storage is limited to one process and has documented corruption limits; PostgreSQL is recommended for critical or high-volume DLR production. See [DLR Persistence](13-dlr-persistence.md) for the complete durability contract.
 
 ### Core Embedding
 
 `sendium.dlr.persistence.enabled` is a build-time setting. The `sendium-core` module leaves it undefined, which means disabled; the standalone `sendium-app` sets it to `true`.
 
-When disabled, Sendium does not create its DLR services, PostgreSQL datasource, Flyway migration, or storage readiness check. Submissions are still accepted and routed, but no gateway DLR state is stored and Sendium emits no delivery receipts of its own. An application that embeds `sendium-core` must declare the property as `true` before Quarkus augmentation to opt into the complete DLR subsystem, then provide the PostgreSQL settings above or select the file backend. The claim duration is configured with `sendium.dlr.delivery-claim-duration`. Enabled persistence is fail-closed at startup, but HTTP and downstream SMPP ingress remain database-independent at runtime. If PostgreSQL is unavailable when an upstream provider outcome arrives, the outbound message is not resubmitted and its later receipt may be unresolvable.
+When disabled, Sendium does not create its DLR services or DLR readiness check. The shared PostgreSQL
+datasource and Flyway migration still activate when PostgreSQL outbound storage requires them.
+Submissions are still accepted and routed, but no gateway DLR state is stored and Sendium emits no
+delivery receipts of its own. An application that embeds `sendium-core` must declare the property as
+`true` before Quarkus augmentation to opt into the complete DLR subsystem. The claim duration is
+configured with `sendium.dlr.delivery-claim-duration`. DLR persistence alone does not make ingress
+database-dependent; PostgreSQL pending admission does. If a required provider/DLR handoff fails,
+outbound ownership remains retained for handoff retry rather than resending a provider-accepted request.
 
 ## Logs
 
