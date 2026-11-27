@@ -50,13 +50,13 @@ class PostgresqlMigrationIT {
     @Test
     void freshSharedSchema() throws SQLException {
         assertThat(initialMigration.success).isTrue();
-        assertThat(initialMigration.migrationsExecuted).isEqualTo(2);
+        assertThat(initialMigration.migrationsExecuted).isEqualTo(3);
 
         try (Connection connection = connection()) {
             assertThat(loadNames(connection,
                     "SELECT table_name FROM information_schema.tables WHERE table_schema = 'sendium'"))
                     .containsExactlyInAnyOrder("dlr_message", "provider_correlation", "flyway_schema_history",
-                            "message_source", "message_execution", "message_execution_source");
+                            "message_source", "message_execution", "message_execution_source", "multipart_group", "multipart_member");
             assertThat(loadNames(connection,
                     "SELECT indexname FROM pg_indexes WHERE schemaname = 'sendium'"))
                     .contains("dlr_message_created_at_idx",
@@ -64,7 +64,9 @@ class PostgresqlMigrationIT {
                             "dlr_message_smpp_replay_idx",
                             "provider_correlation_created_at_idx",
                             "provider_correlation_gateway_message_idx",
-                            "message_source_recovery_idx", "message_execution_ready_idx");
+                            "message_source_recovery_idx", "message_execution_ready_idx",
+                            "multipart_group_matching_idx", "multipart_group_due_idx", "multipart_member_original_idx",
+                            "multipart_member_group_idx", "multipart_member_duplicates_idx");
             assertThat(loadIndexDefinition(connection, "dlr_message_http_due_idx"))
                     .contains("next_attempt_at")
                     .contains("delivery_channel = 'HTTP'")
