@@ -12,6 +12,11 @@ import gr.cytech.sendium.core.storage.pending.MultipartMembership;
 import gr.cytech.sendium.core.storage.pending.PendingMessageData;
 import gr.cytech.sendium.core.storage.pending.PendingRecordCodec;
 import gr.cytech.sendium.core.storage.pending.PendingSourceRecord;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -25,10 +30,13 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
@@ -49,12 +57,14 @@ import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.UNS
  */
 public final class PostgresqlPendingMessageStore
         implements PendingMessageStore<StandardMessage>, PendingSelectionSource<StandardMessage>, IndexedMultipartSource {
+    public static final String OPERATION_METRIC = "sendium.sms.storage.operation";
     static final String NEXT_READY_SQL = """
             SELECT selection_id, original_sources, assembled FROM sendium.message_execution
             WHERE claim_owner IS NULL AND priority = ? AND eligible_at <= ?
             ORDER BY eligible_at, sequence
             LIMIT 1 FOR UPDATE
             """;
+    private static final Logger LOGGER = LoggerFactory.getLogger(PostgresqlPendingMessageStore.class);
     private static final String SOURCE_COLUMNS = "source_id, payload, initially_held, priority";
     final PostgresqlOutboundDatabase database;
     private final int capacity;
@@ -65,6 +75,8 @@ public final class PostgresqlPendingMessageStore
     private final UUID claimOwner = UUID.randomUUID();
     private long retained;
     private Object selectorOwner;
+    private final MeterRegistry metrics;
+    private final Map<String, Timer> timers = new ConcurrentHashMap<>();
 
     public PostgresqlPendingMessageStore(DataSource source, int capacity) {
         this(source, capacity, Clock.systemUTC(), ignored -> Instant.MIN);
@@ -72,6 +84,10 @@ public final class PostgresqlPendingMessageStore
 
     public PostgresqlPendingMessageStore(DataSource source, int capacity, Clock clock) {
         this(source, capacity, clock, ignored -> Instant.MIN);
+    }
+
+    public PostgresqlPendingMessageStore(DataSource source, int capacity, Clock clock, MeterRegistry metrics) {
+        this(source, capacity, clock, ignored -> Instant.MIN, metrics);
     }
 
     /** Eligibility runs locally at ready publication; it must not block or call back into storage. */
@@ -82,6 +98,11 @@ public final class PostgresqlPendingMessageStore
 
     public PostgresqlPendingMessageStore(DataSource source, int capacity, Clock clock,
                                         Function<? super StandardMessage, Instant> eligibleAt) {
+        this(source, capacity, clock, eligibleAt, null);
+    }
+
+    public PostgresqlPendingMessageStore(DataSource source, int capacity, Clock clock,
+                                        Function<? super StandardMessage, Instant> eligibleAt, MeterRegistry metrics) {
         if (capacity <= 0) {
             throw new IllegalArgumentException("pendingConfiguration|error|reason:nonPositiveCapacity");
         }
@@ -89,12 +110,20 @@ public final class PostgresqlPendingMessageStore
         this.capacity = capacity;
         this.clock = Objects.requireNonNull(clock, "clock");
         this.eligibleAt = Objects.requireNonNull(eligibleAt, "eligibleAt");
+        this.metrics = metrics;
+        if (metrics != null) {
+            Gauge.builder("sendium.sms.pending.sources", this, store -> store.withLock(() ->
+                            store.status().state() == State.READY ? (double) store.retained : Double.NaN))
+                    .description("Retained accepted sources, including selected/routed ownership")
+                    .tag("backend", "postgresql").register(metrics);
+        }
     }
 
     @Override
     public void open() {
-        withLock(() -> {
+        measured("open", () -> {
             if (database.open()) {
+                long started = System.nanoTime();
                 try {
                     retained = database.transaction(PENDING, "pendingRecovery", connection -> {
                         long count = 0;
@@ -122,6 +151,8 @@ public final class PostgresqlPendingMessageStore
                         }
                         return count;
                     });
+                    LOGGER.info("pendingRecovery|success|backend:postgresql|retainedSources:{}|durationMs:{}", retained,
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
                 } catch (RuntimeException failure) {
                     database.failClosed(failure);
                     throw failure;
@@ -165,12 +196,12 @@ public final class PostgresqlPendingMessageStore
 
     @Override
     public SourceId admit(SourceId source, StandardMessage message) {
-        return admitSource(source, message, false);
+        return measured("admit", () -> admitSource(source, message, false));
     }
 
     @Override
     public SourceId admitHeld(SourceId source, StandardMessage message) {
-        return admitSource(source, message, true);
+        return measured("admit_held", () -> admitSource(source, message, true));
     }
 
     private SourceId admitSource(SourceId source, StandardMessage message, boolean held) {
@@ -259,8 +290,8 @@ public final class PostgresqlPendingMessageStore
     @Override
     public Optional<StandardMessage> find(SourceId source) {
         Objects.requireNonNull(source, "source");
-        return database.transaction(PENDING, "pendingFind",
-                connection -> findRecord(connection, source).map(record -> record.message().restore()));
+        return measured("find", () -> database.transaction(PENDING, "pendingFind",
+                connection -> findRecord(connection, source).map(record -> record.message().restore())));
     }
 
     Optional<PendingSourceRecord> findRecord(Connection connection, SourceId source) throws SQLException {
@@ -289,7 +320,7 @@ public final class PostgresqlPendingMessageStore
         if (limit <= 0) {
             throw new IllegalArgumentException("pendingTraversal|error|reason:nonPositiveLimit");
         }
-        return database.transaction(PENDING, "pendingTraversal", connection -> {
+        return measured("sources_after", () -> database.transaction(PENDING, "pendingTraversal", connection -> {
             String cursor = afterExclusive == null ? "" : "WHERE (source_msb, source_lsb) > (?, ?) ";
             try (var statement = connection.prepareStatement("SELECT source_id FROM sendium.message_source " +
                     cursor + "ORDER BY source_msb, source_lsb LIMIT ?")) {
@@ -307,13 +338,13 @@ public final class PostgresqlPendingMessageStore
                 }
                 return List.copyOf(page);
             }
-        });
+        }));
     }
 
     @Override
     public void complete(Set<SourceId> sources) {
         Set<SourceId> checked = Set.copyOf(sources);
-        withLock(() -> {
+        measured("complete", () -> {
             int removed = database.transaction(PENDING, "pendingComplete", connection -> {
                 var ids = connection.createArrayOf("uuid", checked.stream().map(SourceId::value).toArray(UUID[]::new));
                 try {
@@ -372,7 +403,7 @@ public final class PostgresqlPendingMessageStore
     public boolean stageNext(Instant now, Consumer<Selected<StandardMessage>> publication) {
         Objects.requireNonNull(now, "now");
         Objects.requireNonNull(publication, "publication");
-        return withLock(() -> {
+        return measured("select", () -> {
             Selected<StandardMessage> selected = database.transaction(Role.ROUTER_QUEUE, "pendingSelection", connection -> {
                 UUID identity = null;
                 int selectedPriority = 0;
@@ -483,7 +514,7 @@ public final class PostgresqlPendingMessageStore
 
     @Override
     public boolean contains(SourceId source) {
-        return database.transaction(PENDING, "pendingContains", connection -> contains(connection, source));
+        return measured("contains", () -> database.transaction(PENDING, "pendingContains", connection -> contains(connection, source)));
     }
 
     private static boolean contains(Connection connection, SourceId source) throws SQLException {
@@ -512,7 +543,7 @@ public final class PostgresqlPendingMessageStore
         if (timeout.isZero() || timeout.isNegative()) {
             throw new IllegalArgumentException("pendingMultipartAdmission|error|reason:nonPositiveTimeout");
         }
-        return withLock(() -> {
+        return measured("admit_part", () -> {
             boolean[] inserted = {false};
             var membership = database.transaction(PENDING, "pendingMultipartAdmission", connection -> {
                 var existing = findRecord(connection, source);
@@ -542,18 +573,19 @@ public final class PostgresqlPendingMessageStore
     @Override
     public Optional<MultipartMembership> findMultipart(SourceId source) {
         Objects.requireNonNull(source, "source");
-        return database.transaction(PENDING, "pendingMultipartFind", connection -> multipart.find(connection, source));
+        return measured("find_multipart", () -> database.transaction(PENDING, "pendingMultipartFind", connection -> multipart.find(connection, source)));
     }
 
     @Override
     public List<SourceId> multipartSources(UUID groupId) {
         Objects.requireNonNull(groupId, "groupId");
-        return database.transaction(PENDING, "pendingMultipartSources", connection -> multipart.sources(connection, groupId));
+        return measured("multipart_sources", () -> database.transaction(PENDING, "pendingMultipartSources",
+                connection -> multipart.sources(connection, groupId)));
     }
 
     @Override
     public void makeHeldReady(Set<SourceId> sources, StandardMessage message) {
-        withLock(() -> {
+        measured("publish_held", () -> {
             database.requireReady(PENDING);
             throw new OutboundStorageException(PENDING, UNSUPPORTED, "pendingPublication|error|reason:arbitraryPayloadUnsupported");
         });
@@ -562,11 +594,11 @@ public final class PostgresqlPendingMessageStore
     @Override
     public void makeMultipartReady(Set<SourceId> originals) {
         var checked = Set.copyOf(originals);
-        database.transaction(PENDING, "pendingPublication", connection -> {
+        measured("publish_held", () -> database.transaction(PENDING, "pendingPublication", connection -> {
             multipart.publish(connection, checked);
             database.changed.signalAll();
             return null;
-        });
+        }));
     }
 
     @Override
@@ -575,37 +607,64 @@ public final class PostgresqlPendingMessageStore
         if (limit <= 0) {
             throw new IllegalArgumentException("pendingMultipartRecovery|error|reason:nonPositiveLimit");
         }
-        return database.transaction(PENDING, "pendingMultipartDue", connection -> multipart.due(connection, now, limit));
+        return measured("due_groups", () -> database.transaction(PENDING, "pendingMultipartDue", connection -> multipart.due(connection, now, limit)));
     }
 
     @Override
     public Optional<Group> multipartGroup(UUID group) {
         Objects.requireNonNull(group, "group");
-        return database.transaction(PENDING, "pendingMultipartGroup", connection -> multipart.group(connection, group));
+        return measured("multipart_group", () -> database.transaction(PENDING, "pendingMultipartGroup", connection -> multipart.group(connection, group)));
     }
 
     @Override
     public void scheduleMultipartGroup(UUID group, Instant due) {
         Objects.requireNonNull(group, "group");
         Objects.requireNonNull(due, "due");
-        database.transaction(PENDING, "pendingMultipartSchedule", connection -> {
+        measured("schedule_group", () -> database.transaction(PENDING, "pendingMultipartSchedule", connection -> {
             multipart.schedule(connection, group, due);
             return null;
-        });
+        }));
     }
 
     @Override
     public void finishMultipartGroup(UUID group) {
         Objects.requireNonNull(group, "group");
-        database.transaction(PENDING, "pendingMultipartFinish", connection -> {
+        measured("finish_group", () -> database.transaction(PENDING, "pendingMultipartFinish", connection -> {
             multipart.schedule(connection, group, null);
             return null;
-        });
+        }));
     }
 
     @Override
     public void close() {
-        database.close();
+        measured("close", () -> {
+            database.close();
+            return null;
+        });
+    }
+
+    private <T> T measured(String operation, Supplier<T> action) {
+        if (metrics == null) {
+            return withLock(action);
+        }
+        long started = System.nanoTime();
+        String outcome = "success";
+        String reason = "NONE";
+        try {
+            return withLock(action);
+        } catch (RuntimeException | Error failure) {
+            outcome = "error";
+            reason = failure instanceof OutboundStorageException storage ? storage.reason().name() : "OTHER";
+            throw failure;
+        } finally {
+            String result = outcome;
+            String failureReason = reason;
+            timers.computeIfAbsent(operation + '/' + result + '/' + failureReason, ignored -> Timer.builder(OPERATION_METRIC)
+                            .description("PostgreSQL pending operation latency including lock wait")
+                            .tags("backend", "postgresql", "operation", operation, "outcome", result, "reason", failureReason)
+                            .register(metrics))
+                    .record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
+        }
     }
 
     private <T> T withLock(Supplier<T> operation) {

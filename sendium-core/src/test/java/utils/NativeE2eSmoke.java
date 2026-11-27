@@ -41,11 +41,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.sql.DriverManager;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -72,6 +74,8 @@ public class NativeE2eSmoke {
     private static final HttpClient HTTP = HttpClient.newHttpClient();
     private static final boolean PENDING_RESTART = Boolean.parseBoolean(System.getenv("SENDIUM_E2E_PENDING_RESTART"));
     private static final String STORAGE_PROFILE = storageProfile(System.getenv("SENDIUM_E2E_STORAGE_PROFILE"), PENDING_RESTART);
+    private static final boolean POSTGRESQL_PENDING = STORAGE_PROFILE.equals("postgresql/memory/memory");
+    private static final boolean DURABLE_EXECUTION = STORAGE_PROFILE.contains("/file");
     // Test-only selector for the harness; file mode runs its own retained-volume DLR scenarios.
     private static final String DLR_BACKEND = dlrBackend(System.getenv("SENDIUM_E2E_DLR_BACKEND"), PENDING_RESTART);
     private static final boolean FILE_DLR = DLR_BACKEND.equals("file");
@@ -95,14 +99,15 @@ public class NativeE2eSmoke {
 
     static String storageProfile(String configured, boolean restart) {
         String profile = configured == null ? restart ? "file/memory/memory" : "memory/memory/memory" : configured;
-        if (!List.of("memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file").contains(profile)) {
+        if (!List.of("memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file",
+                "postgresql/memory/memory").contains(profile)) {
             throw new IllegalArgumentException("SENDIUM_E2E_STORAGE_PROFILE must name a supported outbound storage profile");
         }
         if (restart && profile.equals("memory/memory/memory")) {
-            throw new IllegalArgumentException("SENDIUM_E2E_PENDING_RESTART requires file pending storage");
+            throw new IllegalArgumentException("SENDIUM_E2E_PENDING_RESTART requires durable pending storage");
         }
         if (!restart && !profile.equals("memory/memory/memory")) {
-            throw new IllegalArgumentException("File smoke profiles require SENDIUM_E2E_PENDING_RESTART=true");
+            throw new IllegalArgumentException("Durable smoke profiles require SENDIUM_E2E_PENDING_RESTART=true");
         }
         return profile;
     }
@@ -147,11 +152,13 @@ public class NativeE2eSmoke {
                 helper = FileDlrRestartSupport.stageClasspath(workDir.resolve("helper-classpath"));
             }
             if (PENDING_RESTART) {
-                Process volume = run(List.of("docker", "volume", "create", spoolVolume), true);
-                require(volume.waitFor(30, TimeUnit.SECONDS) && volume.exitValue() == 0, "Cannot create retained spool volume");
+                if (!POSTGRESQL_PENDING) {
+                    Process volume = run(List.of("docker", "volume", "create", spoolVolume), true);
+                    require(volume.waitFor(30, TimeUnit.SECONDS) && volume.exitValue() == 0, "Cannot create retained spool volume");
+                }
                 Files.writeString(workDir.resolve("conf/smsg.properties"),
                         "\noutSms.instance.smpp.reassembling.timeoutMillis = 120000\n", StandardOpenOption.APPEND);
-                if (STORAGE_PROFILE.equals("file/memory/memory")) {
+                if (!DURABLE_EXECUTION) {
                     Files.writeString(workDir.resolve("conf/smsg.properties"), "\noutSms.pause = true\n", StandardOpenOption.APPEND);
                 } else if (STORAGE_PROFILE.endsWith("file")) {
                     Files.writeString(workDir.resolve("conf/smsg.properties"), "\noutSms.instance.route.pause = true\n", StandardOpenOption.APPEND);
@@ -207,7 +214,7 @@ public class NativeE2eSmoke {
                 stopContainer(containerName);
                 container.destroyForcibly();
             }
-            if (PENDING_RESTART) {
+            if (PENDING_RESTART && !POSTGRESQL_PENDING) {
                 run(List.of("docker", "volume", "rm", spoolVolume), true).waitFor(30, TimeUnit.SECONDS);
             }
             if (FILE_DLR) {
@@ -925,10 +932,13 @@ public class NativeE2eSmoke {
                     "-e", "SENDIUM_POSTGRESQL_PASSWORD=" + POSTGRESQL_PASSWORD));
         }
         if (PENDING_RESTART) {
-            command.addAll(List.of("-v", containerName + "-pending:/work/spool",
-                    "-e", "SENDIUM_MESSAGE_PENDING_BACKEND=file", "-e", "SENDIUM_MESSAGE_PENDING_PATH=/work/spool"));
             String[] stages = STORAGE_PROFILE.split("/");
-            command.addAll(List.of("-e", "SENDIUM_MESSAGE_ROUTER_QUEUE_BACKEND=" + stages[1],
+            if (!POSTGRESQL_PENDING) {
+                command.addAll(List.of("-v", containerName + "-pending:/work/spool",
+                        "-e", "SENDIUM_MESSAGE_PENDING_PATH=/work/spool"));
+            }
+            command.addAll(List.of("-e", "SENDIUM_MESSAGE_PENDING_BACKEND=" + stages[0],
+                    "-e", "SENDIUM_MESSAGE_ROUTER_QUEUE_BACKEND=" + stages[1],
                     "-e", "SENDIUM_MESSAGE_ROUTED_WORK_BACKEND=" + stages[2]));
         }
         if ("file".equals(settings.get("SENDIUM_MESSAGE_PENDING_BACKEND"))) {
@@ -968,7 +978,7 @@ public class NativeE2eSmoke {
             for (String id : accepted) {
                 require(sourceExists(name, id), "Acknowledged source was not committed: " + id);
             }
-            if (!STORAGE_PROFILE.equals("file/memory/memory")) {
+            if (DURABLE_EXECUTION) {
                 stageBefore = awaitStageSources(name, namespace, accepted.subList(0, 2));
             }
             require(upstream.receivedSubmits.get() == 0, "Paused application submitted work before replacement");
@@ -982,7 +992,7 @@ public class NativeE2eSmoke {
         }
         Process restarted = startReplacement(name, workDir, upstream);
         require(get("/q/health/ready").body().contains("sendium-sms-storage"), "Replacement lacks storage readiness check");
-        if (!STORAGE_PROFILE.equals("file/memory/memory")) {
+        if (DURABLE_EXECUTION) {
             Map<String, String> stageAfter = awaitStageSources(name, namespace, accepted.subList(0, 2));
             require(stageAfter.equals(stageBefore), "Replacement changed committed stage identities");
             require(upstream.receivedSubmits.get() == 0, "Stage gate allowed provider submission before identity inspection");
@@ -1034,7 +1044,8 @@ public class NativeE2eSmoke {
         }
         System.out.println("pendingRestart|success|image:" + IMAGE + "|profile:" + STORAGE_PROFILE +
                 "|revision:" + System.getenv().getOrDefault("SENDIUM_E2E_REVISION", "unknown") +
-                "|acknowledgedSources:5|providerMessages:3|retainedVolume:true|stageIdentityProbe:" + !stageBefore.isEmpty() +
+                "|acknowledgedSources:5|providerMessages:3|retainedVolume:" + !POSTGRESQL_PENDING +
+                "|retainedDatabase:" + POSTGRESQL_PENDING + "|stageIdentityProbe:" + !stageBefore.isEmpty() +
                 "|rerouteGateProbe:" + STORAGE_PROFILE.endsWith("file"));
         return restarted;
     }
@@ -1092,6 +1103,23 @@ public class NativeE2eSmoke {
 
     private static boolean sourceExists(String container, String gatewayId) throws Exception {
         UUID id = UUID.fromString(gatewayId);
+        if (POSTGRESQL_PENDING) {
+            // This runner executes on the Docker host, not inside the application container.
+            String url = POSTGRESQL_JDBC_URL.replace("host.docker.internal", "localhost");
+            var properties = new Properties();
+            properties.setProperty("user", POSTGRESQL_USERNAME);
+            properties.setProperty("password", POSTGRESQL_PASSWORD);
+            properties.setProperty("connectTimeout", "5");
+            properties.setProperty("socketTimeout", "5");
+            try (var connection = DriverManager.getConnection(url, properties);
+                 var statement = connection.prepareStatement("SELECT 1 FROM sendium.message_source WHERE source_id = ?")) {
+                statement.setQueryTimeout(5);
+                statement.setObject(1, id);
+                try (var row = statement.executeQuery()) {
+                    return row.next();
+                }
+            }
+        }
         Process check = run(List.of("docker", "exec", container, "sh", "-c", "test -s \"$1\"", "sh",
                 "/work/spool/accepted/2/" + id.toString().substring(0, 2) + "/" + id + ".cbor"), false);
         require(check.waitFor(10, TimeUnit.SECONDS), "Timed out checking retained source");
