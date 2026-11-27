@@ -91,6 +91,8 @@ abstract class PostgresqlStorageITSupport {
     static final class FaultDataSource extends PGSimpleDataSource {
         enum Failure { NONE, BEFORE_COMMIT, AFTER_COMMIT }
         final AtomicReference<Failure> next = new AtomicReference<>(Failure.NONE);
+        final AtomicReference<Failure> nextSelected = new AtomicReference<>(Failure.NONE);
+        final AtomicInteger selectedWritesBeforeFailure = new AtomicInteger(1);
         final AtomicReference<Connection> session = new AtomicReference<>();
         final AtomicInteger borrows = new AtomicInteger();
         final AtomicBoolean failRollback = new AtomicBoolean();
@@ -100,12 +102,30 @@ abstract class PostgresqlStorageITSupport {
             Connection real = super.getConnection();
             session.set(real);
             borrows.incrementAndGet();
+            var selectedWrites = new AtomicInteger();
             return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
                     (proxy, method, args) -> {
+                        if (method.getName().equals("prepareStatement") && args[0].toString().contains("SET status = 'SELECTED'")) {
+                            selectedWrites.incrementAndGet();
+                        }
                         if (method.getName().equals("rollback") && failRollback.get()) {
                             throw new SQLTransientConnectionException("injected rollback failure");
                         }
-                        Failure failure = method.getName().equals("commit") ? next.getAndSet(Failure.NONE) : Failure.NONE;
+                        Failure failure = Failure.NONE;
+                        if (method.getName().equals("commit")) {
+                            if (selectedWrites.get() >= selectedWritesBeforeFailure.get()) {
+                                failure = nextSelected.getAndSet(Failure.NONE);
+                            }
+                            if (failure != Failure.NONE || nextSelected.get() == Failure.NONE) {
+                                selectedWrites.set(0);
+                            }
+                            if (failure == Failure.NONE) {
+                                failure = next.getAndSet(Failure.NONE);
+                            }
+                        }
+                        if (method.getName().equals("rollback")) {
+                            selectedWrites.set(0);
+                        }
                         if (failure == Failure.BEFORE_COMMIT) {
                             throw new SQLTransientConnectionException("injected before commit");
                         }

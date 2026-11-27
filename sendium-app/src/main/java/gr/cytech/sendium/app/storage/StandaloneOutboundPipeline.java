@@ -18,6 +18,7 @@ import gr.cytech.sendium.core.storage.memory.MemoryPendingMessageStore;
 import gr.cytech.sendium.core.storage.memory.MemoryRoutedWorkStore;
 import gr.cytech.sendium.core.storage.memory.MemorySelectedRouterStore;
 import gr.cytech.sendium.core.storage.postgresql.PostgresqlPendingMessageStore;
+import gr.cytech.sendium.core.storage.postgresql.PostgresqlSelectedRouterStore;
 import gr.cytech.sendium.core.worker.ManagedDlrStorage;
 import gr.cytech.sendium.core.worker.OutboundProvider;
 import gr.cytech.sendium.external.filter.FilterException;
@@ -128,7 +129,9 @@ public class StandaloneOutboundPipeline implements HealthCheck {
             }
             var postgresql = new PostgresqlPendingMessageStore(source, sourceCapacity, Clock.systemUTC(), metrics);
             pending = postgresql;
-            selected = new MemorySelectedRouterStore<>(postgresql, routerCapacity);
+            selected = "postgresql".equals(profile.routerQueue()) ?
+                    new PostgresqlSelectedRouterStore(postgresql, routerCapacity) :
+                    new MemorySelectedRouterStore<>(postgresql, routerCapacity);
         } else {
             var memoryPending = new MemoryPendingMessageStore<StandardMessage>(sourceCapacity, StandaloneMessageSnapshot::copy);
             pending = memoryPending;

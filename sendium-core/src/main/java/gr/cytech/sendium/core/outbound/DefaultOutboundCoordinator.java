@@ -22,6 +22,8 @@ import gr.cytech.sendium.core.storage.internal.IndexedMultipartSource;
 import gr.cytech.sendium.core.storage.memory.MemoryRoutedWorkStore;
 import gr.cytech.sendium.core.storage.pending.MultipartMembership;
 import gr.cytech.sendium.core.storage.pending.PendingMultipartRecovery;
+import gr.cytech.sendium.core.storage.postgresql.PostgresqlPendingMessageStore;
+import gr.cytech.sendium.core.storage.postgresql.PostgresqlSelectedRouterStore;
 import gr.cytech.sendium.util.MessageTrace;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,7 +52,7 @@ import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.UNA
 import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.UNSUPPORTED;
 
 /**
- * Coordinates volatile or file-backed outbound stages with indexed multipart recovery.
+ * Coordinates volatile or durable outbound stages with indexed multipart recovery.
  * Durable downstream ownership is reconciled before pending reconstruction.
  * Handoff waits and callbacks on returned completion stages never run under the coordinator lock.
  */
@@ -201,6 +203,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         OutboundStage.Status status = stage.status();
         boolean supportedDurable = role == Role.PENDING && stage instanceof IndexedMultipartSource ||
                 role == Role.ROUTER_QUEUE && stage instanceof FileSelectedRouterStore && pending.status().durable() ||
+                role == Role.ROUTER_QUEUE && stage instanceof PostgresqlSelectedRouterStore && pending instanceof PostgresqlPendingMessageStore ||
                 role == Role.ROUTED_WORK && stage instanceof FileRoutedWorkStore && pending.status().durable();
         if (status.durable() && !supportedDurable) {
             throw new OutboundStorageException(role, UNSUPPORTED, "outboundStartup|error|reason:unsupportedDurableStage");

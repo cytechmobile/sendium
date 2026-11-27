@@ -106,18 +106,22 @@ settings in `smsg.properties`.
 | `sendium.message.router-queue.capacity` | `SENDIUM_MESSAGE_ROUTER_QUEUE_CAPACITY` | `1000` |
 | `sendium.message.selection-batch-size` | `SENDIUM_MESSAGE_SELECTION_BATCH_SIZE` | `100` |
 
-**`memory/memory/memory`**, **`file/memory/memory`**, **`file/file/memory`**, **`file/memory/file`**, **`file/file/file`**
-and **`postgresql/memory/memory`** are selectable. Missing backend settings default to `memory`;
+**`memory/memory/memory`**, **`file/memory/memory`**, **`file/file/memory`**, **`file/memory/file`**, **`file/file/file`**,
+**`postgresql/memory/memory`** and **`postgresql/postgresql/memory`** are selectable. Missing backend settings default to `memory`;
 explicitly empty, unknown, or unsupported values fail startup. Values are case-sensitive. Requests
-such as a file selected/routed backend with memory pending, PostgreSQL selected/routed backends, or file/PostgreSQL mixes fail
+such as a file selected/routed backend with memory pending, PostgreSQL routed backends, or file/PostgreSQL mixes fail
 with an error naming the supported profiles and configuration keys. There is no
 fallback to a less durable backend.
 
 For `postgresql` pending, configure the shared `SENDIUM_POSTGRESQL_*` connection/pool settings below;
 no pending path is needed. One borrowed pool connection owns outbound storage and its transactions
 for the process lifetime. Size the shared pool for additional DLR/concurrent database work.
-Acceptance follows commit; startup reconciliation precedes admission. Selected/routed stages remain
-memory-backed, so restart repeats selection/routing and may repeat an ambiguously completed send.
+Acceptance follows commit; startup reconciliation precedes admission. Memory selected storage repeats
+selection on restart. With `router-queue.backend=postgresql`, committed selected IDs, payloads and
+complete source ownership restore without reselection; runtime release mutations do not overwrite
+the committed restart snapshot. Routed storage remains memory-backed, so routing repeats after restart
+in both profiles and an ambiguously completed send can repeat. Drain outstanding selected work before
+switching to memory selected storage; startup rejects that downgrade while selected checkpoints remain.
 DLR storage remains independently selected. See [PostgreSQL Outbound Storage](17-postgresql-outbound-storage.md)
 for database durability, backup and drain-before-switch requirements.
 
