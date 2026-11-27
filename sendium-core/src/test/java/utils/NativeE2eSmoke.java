@@ -60,11 +60,11 @@ import java.util.function.IntConsumer;
 public class NativeE2eSmoke {
     private static final String IMAGE = System.getenv().getOrDefault("SENDIUM_E2E_IMAGE", "sendium:native-e2e");
     private static final String POSTGRESQL_JDBC_URL = System.getenv().getOrDefault(
-            "SENDIUM_DLR_POSTGRESQL_JDBC_URL", "jdbc:postgresql://host.docker.internal:5432/sendium");
+            "SENDIUM_POSTGRESQL_JDBC_URL", "jdbc:postgresql://host.docker.internal:5432/sendium");
     private static final String POSTGRESQL_USERNAME = System.getenv().getOrDefault(
-            "SENDIUM_DLR_POSTGRESQL_USERNAME", "sendium");
+            "SENDIUM_POSTGRESQL_USERNAME", "sendium");
     private static final String POSTGRESQL_PASSWORD = System.getenv().getOrDefault(
-            "SENDIUM_DLR_POSTGRESQL_PASSWORD", "sendium-test");
+            "SENDIUM_POSTGRESQL_PASSWORD", "sendium-test");
     private static final int SENDIUM_HTTP_PORT = 18080;
     private static final int SENDIUM_SMPP_PORT = smppPort(System.getenv("SENDIUM_E2E_SMPP_PORT"));
     private static final int UPSTREAM_SMPP_PORT = 27779;
@@ -920,9 +920,9 @@ public class NativeE2eSmoke {
                     "-e", "SENDIUM_DLR_HTTP_RETRY_INTERVAL=5S",
                     "-e", "JAVA_TOOL_OPTIONS=-Xms512m -Xmx512m -XX:+UseG1GC"));
         } else {
-            command.addAll(List.of("-e", "SENDIUM_DLR_POSTGRESQL_JDBC_URL=" + POSTGRESQL_JDBC_URL,
-                    "-e", "SENDIUM_DLR_POSTGRESQL_USERNAME=" + POSTGRESQL_USERNAME,
-                    "-e", "SENDIUM_DLR_POSTGRESQL_PASSWORD=" + POSTGRESQL_PASSWORD));
+            command.addAll(List.of("-e", "SENDIUM_POSTGRESQL_JDBC_URL=" + POSTGRESQL_JDBC_URL,
+                    "-e", "SENDIUM_POSTGRESQL_USERNAME=" + POSTGRESQL_USERNAME,
+                    "-e", "SENDIUM_POSTGRESQL_PASSWORD=" + POSTGRESQL_PASSWORD));
         }
         if (PENDING_RESTART) {
             command.addAll(List.of("-v", containerName + "-pending:/work/spool",

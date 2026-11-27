@@ -49,7 +49,7 @@ class ManagedDlrStorageTest {
     void rejectsInactivePostgresqlDatasource() {
         assertThatThrownBy(storage::initialize)
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("requires the active 'dlr' datasource and Flyway");
+                .hasMessageContaining("reason:sharedDatasourceOrMigrationInactive|datasource:sendium");
     }
 
     @Test
@@ -58,7 +58,7 @@ class ManagedDlrStorageTest {
 
         assertThatThrownBy(storage::initialize)
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("requires the active 'dlr' datasource and Flyway");
+                .hasMessageContaining("reason:sharedDatasourceOrMigrationInactive|datasource:sendium");
     }
 
     @ParameterizedTest(name = "{0}")
@@ -105,6 +105,33 @@ class ManagedDlrStorageTest {
             verify(postgresqlDataSource, never()).get();
         } finally {
             storage.close();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "file, pending", "memory, pending", "disabled, pending",
+        "memory, selected", "disabled, routed"
+    })
+    void nonPostgresqlDlrCanShareActiveOutboundDatasource(String backend, String stage, @TempDir Path root) {
+        when(postgresqlDataSource.getHandle().getBean().isActive()).thenReturn(true);
+        storage.flywayActive = true;
+        storage.flywayMigrateAtStart = true;
+        storage.selectedBackend = backend;
+        storage.filePath = Optional.of(root.resolve("dlr").toString());
+        switch (stage) {
+            case "pending" -> storage.pendingBackend = "postgresql";
+            case "selected" -> storage.selectedRouterBackend = "postgresql";
+            case "routed" -> storage.routedWorkBackend = "postgresql";
+            default -> throw new AssertionError("Unknown test stage");
+        }
+        try {
+            storage.initialize();
+            assertThat(storage.backend()).isEqualTo(backend);
+            verify(postgresqlDataSource, never()).get();
+        } finally {
+            storage.close();
+            storage.meterRegistry.close();
         }
     }
 
@@ -226,7 +253,7 @@ class ManagedDlrStorageTest {
 
         verify(connection).prepareStatement("""
                 SELECT 1
-                FROM sendium_dlr.dlr_message
+                FROM sendium.dlr_message
                 WHERE FALSE
                 """);
         verify(statement).executeQuery();

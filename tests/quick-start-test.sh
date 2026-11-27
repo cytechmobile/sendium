@@ -10,9 +10,9 @@ integration_dir=''
 integration_project=''
 tests_run=0
 
-unset SENDIUM_DLR_POSTGRESQL_JDBC_URL
-unset SENDIUM_DLR_POSTGRESQL_USERNAME
-unset SENDIUM_DLR_POSTGRESQL_PASSWORD
+unset SENDIUM_POSTGRESQL_JDBC_URL
+unset SENDIUM_POSTGRESQL_USERNAME
+unset SENDIUM_POSTGRESQL_PASSWORD
 
 cleanup() {
     if [ -n "$integration_dir" ] && [ -f "$integration_dir/compose.yml" ] && command -v docker >/dev/null 2>&1; then
@@ -114,7 +114,7 @@ http_password=$(sed -n "s/^SENDIUM_HTTP_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" 
 http_api_key=$(sed -n "s/^SENDIUM_HTTP_API_KEY='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$local_dir/.sendium.env")
 smpp_user=$(sed -n "s/^SENDIUM_SMPP_USER='\([^']*\)'$/\1/p" "$local_dir/.sendium.env")
 smpp_password=$(sed -n "s/^SENDIUM_SMPP_PASSWORD='\([A-Za-z0-9][A-Za-z0-9]*\)'$/\1/p" "$local_dir/.sendium.env")
-database_password=$(sed -n "s/^SENDIUM_DLR_POSTGRESQL_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$local_dir/.sendium.env")
+database_password=$(sed -n "s/^SENDIUM_POSTGRESQL_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$local_dir/.sendium.env")
 postgres_password=$(sed -n "s/^POSTGRES_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$local_dir/.sendium.env")
 assert_equals 'sendium-http' "$http_user" "HTTP environment username"
 assert_equals 'sendium-smpp' "$smpp_user" "SMPP environment username"
@@ -130,7 +130,7 @@ assert_not_contains "$http_api_key" "$local_dir/conf/smsg.properties"
 assert_equals 8 "${#smpp_password}" "SMPP password length"
 assert_equals 64 "${#database_password}" "PostgreSQL password length"
 assert_equals "$database_password" "$postgres_password" "PostgreSQL container password"
-assert_contains "SENDIUM_DLR_POSTGRESQL_JDBC_URL='jdbc:postgresql://postgres:5432/sendium'" "$local_dir/.sendium.env"
+assert_contains "SENDIUM_POSTGRESQL_JDBC_URL='jdbc:postgresql://postgres:5432/sendium'" "$local_dir/.sendium.env"
 assert_not_contains "$database_password" "$local_dir/compose.yml"
 assert_equals "$http_user" "$(credential_value HTTP systemId "$local_dir/conf/credentials.yml")" "HTTP credential username"
 assert_equals "$http_password" "$(credential_value HTTP password "$local_dir/conf/credentials.yml")" "HTTP credential password"
@@ -302,7 +302,7 @@ assert_contains 'keep me' "$local_dir/user-file.txt"
 assert_contains 'up -d --force-recreate' "$test_root/force.out"
 http_password=$(sed -n "s/^SENDIUM_HTTP_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$local_dir/.sendium.env")
 http_api_key=$(sed -n "s/^SENDIUM_HTTP_API_KEY='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$local_dir/.sendium.env")
-database_password=$(sed -n "s/^SENDIUM_DLR_POSTGRESQL_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$local_dir/.sendium.env")
+database_password=$(sed -n "s/^SENDIUM_POSTGRESQL_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$local_dir/.sendium.env")
 [ -n "$http_password" ] || fail "forced regeneration did not produce an HTTP password"
 assert_equals 48 "${#http_password}" "regenerated HTTP password length"
 [ "$old_http_password" != "$http_password" ] || fail "forced regeneration did not rotate the HTTP password"
@@ -315,7 +315,7 @@ pass "explicit regeneration preserves unrelated files"
 
 unrecoverable_dir="$test_root/unrecoverable-postgresql"
 sh "$quick_start" --directory "$unrecoverable_dir" --provider local --no-start > "$test_root/unrecoverable-setup.out" 2>&1
-grep -v '^SENDIUM_DLR_POSTGRESQL_PASSWORD=' "$unrecoverable_dir/.sendium.env" > "$unrecoverable_dir/.sendium.env.stripped"
+grep -v '^SENDIUM_POSTGRESQL_PASSWORD=' "$unrecoverable_dir/.sendium.env" > "$unrecoverable_dir/.sendium.env.stripped"
 mv "$unrecoverable_dir/.sendium.env.stripped" "$unrecoverable_dir/.sendium.env"
 grep -v '^SENDIUM_LOCAL_POSTGRESQL_PASSWORD=' "$unrecoverable_dir/.sendium.env" > "$unrecoverable_dir/.sendium.env.stripped"
 mv "$unrecoverable_dir/.sendium.env.stripped" "$unrecoverable_dir/.sendium.env"
@@ -333,13 +333,13 @@ assert_equals 64 "${#recovered_password}" "recovered PostgreSQL password length"
 pass "unrecoverable local PostgreSQL password stops regeneration"
 
 external_dir="$test_root/external-postgresql"
-SENDIUM_DLR_POSTGRESQL_JDBC_URL='jdbc:postgresql://database.example.test:5432/sendium?sslmode=require' \
-SENDIUM_DLR_POSTGRESQL_USERNAME='external-user' \
-SENDIUM_DLR_POSTGRESQL_PASSWORD='external-password' \
+SENDIUM_POSTGRESQL_JDBC_URL='jdbc:postgresql://database.example.test:5432/sendium?sslmode=require' \
+SENDIUM_POSTGRESQL_USERNAME='external-user' \
+SENDIUM_POSTGRESQL_PASSWORD='external-password' \
     sh "$quick_start" --directory "$external_dir" --provider local --no-start > "$test_root/external-postgresql.out" 2>&1
-assert_contains "SENDIUM_DLR_POSTGRESQL_JDBC_URL='jdbc:postgresql://database.example.test:5432/sendium?sslmode=require'" "$external_dir/.sendium.env"
-assert_contains "SENDIUM_DLR_POSTGRESQL_USERNAME='external-user'" "$external_dir/.sendium.env"
-assert_contains "SENDIUM_DLR_POSTGRESQL_PASSWORD='external-password'" "$external_dir/.sendium.env"
+assert_contains "SENDIUM_POSTGRESQL_JDBC_URL='jdbc:postgresql://database.example.test:5432/sendium?sslmode=require'" "$external_dir/.sendium.env"
+assert_contains "SENDIUM_POSTGRESQL_USERNAME='external-user'" "$external_dir/.sendium.env"
+assert_contains "SENDIUM_POSTGRESQL_PASSWORD='external-password'" "$external_dir/.sendium.env"
 assert_not_contains 'image: postgres:17-alpine' "$external_dir/compose.yml"
 assert_not_contains 'condition: service_healthy' "$external_dir/compose.yml"
 assert_not_contains 'postgres-data:' "$external_dir/compose.yml"
@@ -350,20 +350,20 @@ pass "external PostgreSQL configuration"
 switched_dir="$test_root/switched-postgresql"
 sh "$quick_start" --directory "$switched_dir" --provider local --no-start > "$test_root/switched-local-setup.out" 2>&1
 original_local_password=$(sed -n "s/^SENDIUM_LOCAL_POSTGRESQL_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$switched_dir/.sendium.env")
-SENDIUM_DLR_POSTGRESQL_JDBC_URL='jdbc:postgresql://database.example.test:5432/sendium' \
-SENDIUM_DLR_POSTGRESQL_USERNAME='external-user' \
-SENDIUM_DLR_POSTGRESQL_PASSWORD='external-password' \
+SENDIUM_POSTGRESQL_JDBC_URL='jdbc:postgresql://database.example.test:5432/sendium' \
+SENDIUM_POSTGRESQL_USERNAME='external-user' \
+SENDIUM_POSTGRESQL_PASSWORD='external-password' \
     sh "$quick_start" --directory "$switched_dir" --provider local --force --no-start > "$test_root/switched-external.out" 2>&1
 assert_contains "SENDIUM_LOCAL_POSTGRESQL_PASSWORD='$original_local_password'" "$switched_dir/.sendium.env"
 sh "$quick_start" --directory "$switched_dir" --provider local --force --no-start > "$test_root/switched-postgresql.out" 2>&1
-switched_password=$(sed -n "s/^SENDIUM_DLR_POSTGRESQL_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$switched_dir/.sendium.env")
+switched_password=$(sed -n "s/^SENDIUM_POSTGRESQL_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$switched_dir/.sendium.env")
 assert_equals 64 "${#switched_password}" "regenerated PostgreSQL password length"
 assert_equals "$original_local_password" "$switched_password" "preserved PostgreSQL password after mode switch"
 assert_contains 'image: postgres:17-alpine' "$switched_dir/compose.yml"
 pass "local PostgreSQL password survives an external database round trip"
 
 expect_failure "partial external PostgreSQL configuration" "$test_root/partial-postgresql.out" \
-    env SENDIUM_DLR_POSTGRESQL_JDBC_URL='jdbc:postgresql://database.example.test:5432/sendium' \
+    env SENDIUM_POSTGRESQL_JDBC_URL='jdbc:postgresql://database.example.test:5432/sendium' \
         sh "$quick_start" --directory "$test_root/partial-postgresql" --provider local --no-start
 assert_contains 'external PostgreSQL requires JDBC URL, username, and password' "$test_root/partial-postgresql.out"
 pass "incomplete external PostgreSQL configuration"
@@ -439,9 +439,9 @@ expect_failure "generated destination guard" "$test_root/destination.out" \
 assert_contains 'generated file path is not a regular file' "$test_root/destination.out"
 pass "generated destination guard"
 
-SENDIUM_DLR_POSTGRESQL_JDBC_URL='jdbc:postgresql://db.example.test:5432/sendium' \
-SENDIUM_DLR_POSTGRESQL_USERNAME='operator' \
-SENDIUM_DLR_POSTGRESQL_PASSWORD='test-only-password' \
+SENDIUM_POSTGRESQL_JDBC_URL='jdbc:postgresql://db.example.test:5432/sendium' \
+SENDIUM_POSTGRESQL_USERNAME='operator' \
+SENDIUM_POSTGRESQL_PASSWORD='test-only-password' \
 SENDIUM_UPSTREAM_HOST='smpp.example.test' \
 SENDIUM_UPSTREAM_USERNAME='custom-user' \
 SENDIUM_UPSTREAM_PASSWORD='pass1234' \
@@ -502,7 +502,7 @@ if [ -n "${SENDIUM_TEST_IMAGE-}" ]; then
     integration_http_user=$(sed -n "s/^SENDIUM_HTTP_USER='\([^']*\)'$/\1/p" "$integration_dir/.sendium.env")
     integration_http_password=$(sed -n "s/^SENDIUM_HTTP_PASSWORD='\([^']*\)'$/\1/p" "$integration_dir/.sendium.env")
     integration_http_api_key=$(sed -n "s/^SENDIUM_HTTP_API_KEY='\([^']*\)'$/\1/p" "$integration_dir/.sendium.env")
-    integration_database_password=$(sed -n "s/^SENDIUM_DLR_POSTGRESQL_PASSWORD='\([^']*\)'$/\1/p" "$integration_dir/.sendium.env")
+    integration_database_password=$(sed -n "s/^SENDIUM_POSTGRESQL_PASSWORD='\([^']*\)'$/\1/p" "$integration_dir/.sendium.env")
     native_status=$(curl -sS -o "$test_root/native.out" -w '%{http_code}' http://127.0.0.1:8080/api/v1/messages \
         -H "Authorization: Bearer $integration_http_api_key" \
         -H 'Content-Type: application/json' \
@@ -532,7 +532,7 @@ if [ -n "${SENDIUM_TEST_IMAGE-}" ]; then
         --image "$SENDIUM_TEST_IMAGE" \
         --force > "$test_root/integration-force.out" 2>&1
     recreated_container_id=$(docker compose -p "$integration_project" -f "$integration_dir/compose.yml" --project-directory "$integration_dir" ps -q sendium)
-    recreated_database_password=$(sed -n "s/^SENDIUM_DLR_POSTGRESQL_PASSWORD='\([^']*\)'$/\1/p" "$integration_dir/.sendium.env")
+    recreated_database_password=$(sed -n "s/^SENDIUM_POSTGRESQL_PASSWORD='\([^']*\)'$/\1/p" "$integration_dir/.sendium.env")
     [ -n "$recreated_container_id" ] || fail "forced regeneration did not leave a running container"
     [ "$original_container_id" != "$recreated_container_id" ] || fail "forced regeneration did not recreate the container"
     assert_equals "$integration_database_password" "$recreated_database_password" "integration PostgreSQL password"

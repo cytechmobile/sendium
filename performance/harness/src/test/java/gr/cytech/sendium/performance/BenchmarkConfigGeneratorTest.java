@@ -38,9 +38,9 @@ class BenchmarkConfigGeneratorTest {
         assertNull(deployment.database());
         var files = generator.generate(workload("http", true), deployment).files();
         assertFalse(properties(files.get("sendium/config/application.properties")).stringPropertyNames().stream()
-                .anyMatch(name -> name.startsWith("quarkus.datasource.dlr.")));
+                .anyMatch(name -> name.startsWith("quarkus.datasource.sendium.")));
         assertFalse(mapper.readTree(files.get("sendium/environment.json")).properties().stream()
-                .anyMatch(entry -> entry.getKey().startsWith("SENDIUM_DLR_POSTGRESQL_")));
+                .anyMatch(entry -> entry.getKey().startsWith("SENDIUM_POSTGRESQL_")));
         assertFalse(mapper.readTree(files.get("public/effective-configuration.json")).path("deployment").has("database"));
         assertEquals(files.get("public/effective-configuration.json"), files.get("harness/effective-configuration.json"));
 
@@ -50,7 +50,7 @@ class BenchmarkConfigGeneratorTest {
         assertEquals(0, HarnessMain.run(new String[]{"generate-config", "src/test/resources/run-config.json",
                 document.toString(), output.toString()}));
         assertFalse(properties(Files.readString(output.resolve("sendium/config/application.properties"))).stringPropertyNames().stream()
-                .anyMatch(name -> name.startsWith("quarkus.datasource.dlr.")));
+                .anyMatch(name -> name.startsWith("quarkus.datasource.sendium.")));
         assertTrue(mapper.readTree(output.resolve("sendium/environment.json").toFile()).isEmpty());
         assertFalse(mapper.readTree(output.resolve("public/effective-configuration.json").toFile()).path("deployment").has("database"));
 
@@ -116,12 +116,12 @@ class BenchmarkConfigGeneratorTest {
         mapper.treeToValue(harness.path("provider"), ProviderSettings.class);
         assertEquals("conf/smsg.properties", application.getProperty("smsg.properties.file.path"));
         assertEquals("18080", application.getProperty("quarkus.http.port"));
-        assertEquals("${SENDIUM_DLR_POSTGRESQL_PASSWORD}", application.getProperty("quarkus.datasource.dlr.password"));
+        assertEquals("${SENDIUM_POSTGRESQL_PASSWORD}", application.getProperty("quarkus.datasource.sendium.password"));
         assertFalse(application.containsKey("sendium.dlr.persistence.enabled"));
-        assertFalse(application.containsKey("quarkus.datasource.dlr.active"));
-        assertEquals("10", application.getProperty("quarkus.datasource.dlr.jdbc.max-size"));
+        assertFalse(application.containsKey("quarkus.datasource.sendium.active"));
+        assertEquals("10", application.getProperty("quarkus.datasource.sendium.jdbc.max-size"));
         var environment = mapper.readTree(files.get("sendium/environment.json"));
-        assertEquals(deployment.database().password(), environment.path("SENDIUM_DLR_POSTGRESQL_PASSWORD").asText());
+        assertEquals(deployment.database().password(), environment.path("SENDIUM_POSTGRESQL_PASSWORD").asText());
         assertTrue(files.get("sendium/conf/routingTable.conf").contains("smppserver.smpp:type:==:18"));
         assertTrue(files.get("sendium/conf/routingTable.conf").contains("provider::default:"));
         String published = files.get("public/effective-configuration.json");

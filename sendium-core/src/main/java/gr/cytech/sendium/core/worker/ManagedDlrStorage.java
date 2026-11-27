@@ -40,15 +40,15 @@ public class ManagedDlrStorage implements DlrStorage {
     private static final String METRIC_NAME = "sendium.dlr.storage.operation";
 
     @Inject
-    @ConfigProperty(name = "quarkus.flyway.dlr.active", defaultValue = "false")
+    @ConfigProperty(name = "quarkus.flyway.sendium.active", defaultValue = "false")
     boolean flywayActive;
 
     @Inject
-    @ConfigProperty(name = "quarkus.flyway.dlr.migrate-at-start", defaultValue = "false")
+    @ConfigProperty(name = "quarkus.flyway.sendium.migrate-at-start", defaultValue = "false")
     boolean flywayMigrateAtStart;
 
     @Inject
-    @DataSource("dlr")
+    @DataSource("sendium")
     InjectableInstance<AgroalDataSource> postgresqlDataSource;
 
     @Inject
@@ -92,6 +92,14 @@ public class ManagedDlrStorage implements DlrStorage {
     String pendingBackend = "memory";
 
     @Inject
+    @ConfigProperty(name = "sendium.message.router-queue.backend", defaultValue = "memory")
+    String selectedRouterBackend = "memory";
+
+    @Inject
+    @ConfigProperty(name = "sendium.message.routed-work.backend", defaultValue = "memory")
+    String routedWorkBackend = "memory";
+
+    @Inject
     @ConfigProperty(name = "sendium.message.pending.path")
     Optional<String> pendingPath = Optional.empty();
 
@@ -103,23 +111,25 @@ public class ManagedDlrStorage implements DlrStorage {
     @PostConstruct
     void initialize() {
         boolean postgresqlActive = postgresqlDataSource.getHandle().getBean().isActive();
+        boolean outboundPostgresql = "postgresql".equals(pendingBackend) ||
+                "postgresql".equals(selectedRouterBackend) || "postgresql".equals(routedWorkBackend);
         delegate = switch (selectedBackend) {
             case "postgresql" -> {
                 if (!postgresqlActive || !flywayActive || !flywayMigrateAtStart) {
                     throw new IllegalStateException(
-                            "PostgreSQL DLR storage requires the active 'dlr' datasource and Flyway migration");
+                            "dlrStorage|error|backend:postgresql|reason:sharedDatasourceOrMigrationInactive|datasource:sendium");
                 }
                 yield new PostgresqlDlrStorage(postgresqlDataSource.get(), deliveryClaimDuration);
             }
             case "file" -> {
-                if (postgresqlActive || flywayActive || flywayMigrateAtStart) {
+                if (!outboundPostgresql && (postgresqlActive || flywayActive || flywayMigrateAtStart)) {
                     throw new IllegalStateException(
                             "dlrStorage|error|backend:file|reason:postgresqlDatasourceActive");
                 }
                 yield openFile();
             }
             case "memory", "disabled" -> {
-                if (postgresqlActive || flywayActive || flywayMigrateAtStart) {
+                if (!outboundPostgresql && (postgresqlActive || flywayActive || flywayMigrateAtStart)) {
                     throw new IllegalStateException("dlrStorage|error|backend:" + selectedBackend +
                             "|reason:postgresqlDatasourceActive");
                 }

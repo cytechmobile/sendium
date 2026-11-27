@@ -52,11 +52,11 @@ class PostgresqlDlrRuntimeIT {
     DlrService dlrService;
 
     @Inject
-    @DataSource("dlr")
+    @DataSource("sendium")
     InjectableInstance<AgroalDataSource> dataSource;
 
     @Inject
-    @FlywayDataSource("dlr")
+    @FlywayDataSource("sendium")
     InjectableInstance<Flyway> flyway;
 
     @Inject
@@ -216,7 +216,7 @@ class PostgresqlDlrRuntimeIT {
              Statement statement = connection.createStatement();
              ResultSet resultSet = statement.executeQuery("""
                      SELECT COUNT(*)
-                     FROM sendium_dlr.flyway_schema_history
+                     FROM sendium.flyway_schema_history
                      WHERE success AND version = '1'
                      """)) {
             resultSet.next();

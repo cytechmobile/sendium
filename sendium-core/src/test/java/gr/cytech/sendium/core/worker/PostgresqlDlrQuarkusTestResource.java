@@ -25,12 +25,12 @@ public class PostgresqlDlrQuarkusTestResource implements QuarkusTestResourceLife
         smppConfiguration = createSmppConfiguration(smppPort);
         String jdbcUrl = postgresql.getJdbcUrl() + "&connectTimeout=2&socketTimeout=2";
         return Map.ofEntries(
-                Map.entry("quarkus.datasource.dlr.active", "true"),
-                Map.entry("quarkus.flyway.dlr.active", "true"),
-                Map.entry("quarkus.flyway.dlr.migrate-at-start", "true"),
-                Map.entry("quarkus.datasource.dlr.jdbc.url", jdbcUrl),
-                Map.entry("quarkus.datasource.dlr.username", postgresql.getUsername()),
-                Map.entry("quarkus.datasource.dlr.password", postgresql.getPassword()),
+                Map.entry("quarkus.datasource.sendium.active", "true"),
+                Map.entry("quarkus.flyway.sendium.active", "true"),
+                Map.entry("quarkus.flyway.sendium.migrate-at-start", "true"),
+                Map.entry("quarkus.datasource.sendium.jdbc.url", jdbcUrl),
+                Map.entry("quarkus.datasource.sendium.username", postgresql.getUsername()),
+                Map.entry("quarkus.datasource.sendium.password", postgresql.getPassword()),
                 Map.entry("smsg.properties.file.path", smppConfiguration.toString()));
     }
 

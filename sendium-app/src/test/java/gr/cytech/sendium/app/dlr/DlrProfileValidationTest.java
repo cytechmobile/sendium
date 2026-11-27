@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The PostgreSQL datasource activation is derived from the subsystem flag and backend selector with plain property
- * expressions. Only the enabled postgresql default activates it; nothing falls back to an active datasource.
+ * expressions. With volatile outbound storage, only enabled PostgreSQL DLR handling activates the shared pool.
  */
 class DlrProfileValidationTest {
     private static final Path APP = Path.of("src/main/resources/application.properties");
@@ -29,9 +29,9 @@ class DlrProfileValidationTest {
             overrides.put("sendium.dlr.storage.backend", backend);
         }
         SmallRyeConfig config = config(APP, overrides);
-        assertThat(config.getValue("quarkus.datasource.dlr.active", Boolean.class)).isEqualTo(active);
-        assertThat(config.getValue("quarkus.flyway.dlr.active", Boolean.class)).isEqualTo(active);
-        assertThat(config.getValue("quarkus.flyway.dlr.migrate-at-start", Boolean.class)).isEqualTo(active);
+        assertThat(config.getValue("quarkus.datasource.sendium.active", Boolean.class)).isEqualTo(active);
+        assertThat(config.getValue("quarkus.flyway.sendium.active", Boolean.class)).isEqualTo(active);
+        assertThat(config.getValue("quarkus.flyway.sendium.migrate-at-start", Boolean.class)).isEqualTo(active);
     }
 
     @ParameterizedTest(name = "core enabled={0} backend={1}")
@@ -47,7 +47,7 @@ class DlrProfileValidationTest {
         if (backend != null) {
             overrides.put("sendium.dlr.storage.backend", backend);
         }
-        assertThat(config(CORE, overrides).getValue("quarkus.datasource.dlr.active", Boolean.class))
+        assertThat(config(CORE, overrides).getValue("quarkus.datasource.sendium.active", Boolean.class))
                 .isEqualTo(active);
     }
 
