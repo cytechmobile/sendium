@@ -6,6 +6,7 @@ import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.PendingMessageStore;
+import gr.cytech.sendium.core.storage.internal.IndexedMultipartSource;
 import gr.cytech.sendium.core.storage.internal.PendingSelectionSource;
 import gr.cytech.sendium.core.storage.pending.MultipartMembership;
 import gr.cytech.sendium.core.storage.pending.PendingMessageData;
@@ -16,11 +17,13 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -41,13 +44,13 @@ import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.UNS
 
 /**
  * Immutable accepted sources with indexed ready executions. Only current in-process selection claims
- * are written here; they do not promise durable selected/routed snapshots. Multipart admission and
- * publication are explicitly unavailable until their transactional implementation is supplied.
+ * are written here; they do not promise durable selected/routed snapshots. Multipart recipes retain
+ * original source identities, not a second copy of accepted or assembled payloads.
  */
 public final class PostgresqlPendingMessageStore
-        implements PendingMessageStore<StandardMessage>, PendingSelectionSource<StandardMessage> {
+        implements PendingMessageStore<StandardMessage>, PendingSelectionSource<StandardMessage>, IndexedMultipartSource {
     static final String NEXT_READY_SQL = """
-            SELECT selection_id FROM sendium.message_execution
+            SELECT selection_id, original_sources, assembled FROM sendium.message_execution
             WHERE claim_owner IS NULL AND priority = ? AND eligible_at <= ?
             ORDER BY eligible_at, sequence
             LIMIT 1 FOR UPDATE
@@ -57,22 +60,34 @@ public final class PostgresqlPendingMessageStore
     private final int capacity;
     private final Function<? super StandardMessage, Instant> eligibleAt;
     private final PendingRecordCodec codec = new PendingRecordCodec();
+    private final PostgresqlMultipartStore multipart = new PostgresqlMultipartStore(this);
+    private final Clock clock;
     private final UUID claimOwner = UUID.randomUUID();
     private long retained;
     private Object selectorOwner;
 
     public PostgresqlPendingMessageStore(DataSource source, int capacity) {
-        this(source, capacity, ignored -> Instant.MIN);
+        this(source, capacity, Clock.systemUTC(), ignored -> Instant.MIN);
+    }
+
+    public PostgresqlPendingMessageStore(DataSource source, int capacity, Clock clock) {
+        this(source, capacity, clock, ignored -> Instant.MIN);
     }
 
     /** Eligibility runs locally at ready publication; it must not block or call back into storage. */
     public PostgresqlPendingMessageStore(DataSource source, int capacity,
+                                        Function<? super StandardMessage, Instant> eligibleAt) {
+        this(source, capacity, Clock.systemUTC(), eligibleAt);
+    }
+
+    public PostgresqlPendingMessageStore(DataSource source, int capacity, Clock clock,
                                         Function<? super StandardMessage, Instant> eligibleAt) {
         if (capacity <= 0) {
             throw new IllegalArgumentException("pendingConfiguration|error|reason:nonPositiveCapacity");
         }
         database = new PostgresqlOutboundDatabase(source);
         this.capacity = capacity;
+        this.clock = Objects.requireNonNull(clock, "clock");
         this.eligibleAt = Objects.requireNonNull(eligibleAt, "eligibleAt");
     }
 
@@ -84,16 +99,23 @@ public final class PostgresqlPendingMessageStore
                     retained = database.transaction(PENDING, "pendingRecovery", connection -> {
                         long count = 0;
                         try (var statement = connection.prepareStatement(
-                                "SELECT " + SOURCE_COLUMNS + " FROM sendium.message_source")) {
+                                """
+                                SELECT s.source_id, s.payload, s.initially_held, s.priority, m.source_id AS member_source
+                                FROM sendium.message_source s LEFT JOIN sendium.multipart_member m USING (source_id)
+                                """)) {
                             statement.setFetchSize(100);
                             try (var rows = statement.executeQuery()) {
                                 while (rows.next()) {
-                                    readSource(rows);
+                                    var record = readSource(rows);
+                                    if (record.multipart() != null || rows.getObject("member_source") != null) {
+                                        multipart.validateRecord(connection, record);
+                                    }
                                     count++;
                                 }
                             }
                         }
                         validateOwnership(connection);
+                        multipart.validate(connection);
                         try (var statement = connection.prepareStatement(
                                 "UPDATE sendium.message_execution SET claim_owner = NULL WHERE claim_owner IS NOT NULL")) {
                             statement.executeUpdate();
@@ -119,6 +141,14 @@ public final class PostgresqlPendingMessageStore
                     SELECT 1 FROM sendium.message_source s
                     WHERE NOT s.initially_held AND NOT EXISTS (
                         SELECT 1 FROM sendium.message_execution_source m WHERE m.source_id = s.source_id)
+                ) OR EXISTS (
+                    SELECT 1 FROM sendium.message_execution e
+                    JOIN sendium.message_execution_source m USING (selection_id)
+                    JOIN sendium.message_source s USING (source_id)
+                    WHERE e.original_sources IS NULL AND
+                        (s.initially_held OR s.priority <> e.priority OR
+                            (SELECT count(*) FROM sendium.message_execution_source x
+                             WHERE x.selection_id = e.selection_id) <> 1)
                 )
                 """);
              var row = statement.executeQuery()) {
@@ -156,18 +186,8 @@ public final class PostgresqlPendingMessageStore
                             "pendingAdmission|error|sourceId:" + source.value() + "|reason:capacityExceeded");
                 }
                 PendingSourceRecord record = capture(source, message, held);
-                byte[] payload = codec.encode(record);
                 OffsetDateTime available = held ? null : eligibility(record.message().restore());
-                try (var statement = connection.prepareStatement("""
-                        INSERT INTO sendium.message_source (source_id, initially_held, priority, payload)
-                        VALUES (?, ?, ?, ?)
-                        """)) {
-                    statement.setObject(1, source.value());
-                    statement.setBoolean(2, held);
-                    statement.setInt(3, record.message().priority());
-                    statement.setBytes(4, payload);
-                    statement.executeUpdate();
-                }
+                insertSource(connection, record);
                 if (!held) {
                     UUID selection = UUID.randomUUID();
                     try (var statement = connection.prepareStatement("""
@@ -196,6 +216,18 @@ public final class PostgresqlPendingMessageStore
         });
     }
 
+    void insertSource(Connection connection, PendingSourceRecord record) throws SQLException {
+        try (var statement = connection.prepareStatement("""
+                INSERT INTO sendium.message_source (source_id, initially_held, priority, payload) VALUES (?, ?, ?, ?)
+                """)) {
+            statement.setObject(1, record.source().value());
+            statement.setBoolean(2, record.disposition() == PendingSourceRecord.Disposition.HELD);
+            statement.setInt(3, record.message().priority());
+            statement.setBytes(4, codec.encode(record));
+            statement.executeUpdate();
+        }
+    }
+
     private static PendingSourceRecord capture(SourceId source, StandardMessage message, boolean held) {
         try {
             var record = new PendingSourceRecord(source, held ? PendingSourceRecord.Disposition.HELD :
@@ -210,7 +242,7 @@ public final class PostgresqlPendingMessageStore
         }
     }
 
-    private OffsetDateTime eligibility(StandardMessage message) {
+    OffsetDateTime eligibility(StandardMessage message) {
         try {
             return timestamp(Objects.requireNonNull(eligibleAt.apply(message), "eligibleAt result"));
         } catch (RuntimeException failure) {
@@ -227,15 +259,18 @@ public final class PostgresqlPendingMessageStore
     @Override
     public Optional<StandardMessage> find(SourceId source) {
         Objects.requireNonNull(source, "source");
-        return database.transaction(PENDING, "pendingFind", connection -> {
-            try (var statement = connection.prepareStatement(
-                    "SELECT " + SOURCE_COLUMNS + " FROM sendium.message_source WHERE source_id = ?")) {
-                statement.setObject(1, source.value());
-                try (var row = statement.executeQuery()) {
-                    return row.next() ? Optional.of(readSource(row).message().restore()) : Optional.empty();
-                }
+        return database.transaction(PENDING, "pendingFind",
+                connection -> findRecord(connection, source).map(record -> record.message().restore()));
+    }
+
+    Optional<PendingSourceRecord> findRecord(Connection connection, SourceId source) throws SQLException {
+        try (var statement = connection.prepareStatement(
+                "SELECT " + SOURCE_COLUMNS + " FROM sendium.message_source WHERE source_id = ?")) {
+            statement.setObject(1, source.value());
+            try (var row = statement.executeQuery()) {
+                return row.next() ? Optional.of(readSource(row)) : Optional.empty();
             }
-        });
+        }
     }
 
     private PendingSourceRecord readSource(ResultSet row) throws SQLException {
@@ -282,6 +317,19 @@ public final class PostgresqlPendingMessageStore
             int removed = database.transaction(PENDING, "pendingComplete", connection -> {
                 var ids = connection.createArrayOf("uuid", checked.stream().map(SourceId::value).toArray(UUID[]::new));
                 try {
+                    var groups = new HashSet<UUID>();
+                    try (var statement = connection.prepareStatement(
+                            "SELECT DISTINCT group_id FROM sendium.multipart_member WHERE source_id = ANY (?)")) {
+                        statement.setArray(1, ids);
+                        try (var rows = statement.executeQuery()) {
+                            while (rows.next()) {
+                                groups.add(rows.getObject(1, UUID.class));
+                            }
+                        }
+                    }
+                    if (!groups.isEmpty()) {
+                        multipart.beforeComplete(connection, ids);
+                    }
                     try (var statement = connection.prepareStatement("""
                             SELECT 1 FROM sendium.message_execution_source m
                             WHERE m.selection_id IN (
@@ -307,7 +355,9 @@ public final class PostgresqlPendingMessageStore
                     }
                     try (var statement = connection.prepareStatement("DELETE FROM sendium.message_source WHERE source_id = ANY (?)")) {
                         statement.setArray(1, ids);
-                        return statement.executeUpdate();
+                        int count = statement.executeUpdate();
+                        multipart.afterComplete(connection, groups);
+                        return count;
                     }
                 } finally {
                     ids.free();
@@ -326,6 +376,8 @@ public final class PostgresqlPendingMessageStore
             Selected<StandardMessage> selected = database.transaction(Role.ROUTER_QUEUE, "pendingSelection", connection -> {
                 UUID identity = null;
                 int selectedPriority = 0;
+                List<SourceId> originals = List.of();
+                boolean assembled = false;
                 for (int priority = 3; priority >= 1 && identity == null; priority--) {
                     try (var statement = connection.prepareStatement(NEXT_READY_SQL)) {
                         statement.setInt(1, priority);
@@ -334,6 +386,8 @@ public final class PostgresqlPendingMessageStore
                             if (row.next()) {
                                 identity = row.getObject(1, UUID.class);
                                 selectedPriority = priority;
+                                originals = PostgresqlMultipartStore.originals(row);
+                                assembled = row.getBoolean("assembled");
                             }
                         }
                     }
@@ -341,26 +395,42 @@ public final class PostgresqlPendingMessageStore
                 if (identity == null) {
                     return null;
                 }
-                PendingSourceRecord record;
-                try (var statement = connection.prepareStatement("""
+                StandardMessage message;
+                var sources = new HashSet<SourceId>();
+                if (originals.isEmpty()) {
+                    try (var statement = connection.prepareStatement("""
                         SELECT s.source_id, s.payload, s.initially_held, s.priority
                         FROM sendium.message_execution_source m
                         JOIN sendium.message_source s ON s.source_id = m.source_id
                         WHERE m.selection_id = ?
-                        """)) {
-                    statement.setObject(1, identity);
-                    try (var rows = statement.executeQuery()) {
-                        if (!rows.next()) {
-                            throw invalidState("pendingSelection", "missingSource");
-                        }
-                        record = readSource(rows);
-                        if (record.message().priority() != selectedPriority) {
-                            throw invalidState("pendingSelection", "inconsistentPriority");
-                        }
-                        if (rows.next()) {
-                            throw invalidState("pendingSelection", "unsupportedAggregate");
+                            """)) {
+                        statement.setObject(1, identity);
+                        try (var rows = statement.executeQuery()) {
+                            if (!rows.next()) {
+                                throw invalidState("pendingSelection", "missingSource");
+                            }
+                            var record = readSource(rows);
+                            sources.add(record.source());
+                            message = record.message().restore();
+                            if (rows.next()) {
+                                throw invalidState("pendingSelection", "unsupportedAggregate");
+                            }
                         }
                     }
+                } else {
+                    message = multipart.prepare(connection, originals, assembled);
+                    try (var statement = connection.prepareStatement(
+                            "SELECT source_id FROM sendium.message_execution_source WHERE selection_id = ?")) {
+                        statement.setObject(1, identity);
+                        try (var rows = statement.executeQuery()) {
+                            while (rows.next()) {
+                                sources.add(new SourceId(rows.getObject(1, UUID.class)));
+                            }
+                        }
+                    }
+                }
+                if (message.priority != selectedPriority || sources.isEmpty()) {
+                    throw invalidState("pendingSelection", "inconsistentPriorityOrSources");
                 }
                 try (var statement = connection.prepareStatement(
                         "UPDATE sendium.message_execution SET claim_owner = ? WHERE selection_id = ?")) {
@@ -368,7 +438,7 @@ public final class PostgresqlPendingMessageStore
                     statement.setObject(2, identity);
                     statement.executeUpdate();
                 }
-                return new Selected<>(new SelectionId(identity), Set.of(record.source()), record.message().restore());
+                return new Selected<>(new SelectionId(identity), sources, message);
             });
             if (selected == null) {
                 return false;
@@ -436,31 +506,100 @@ public final class PostgresqlPendingMessageStore
 
     @Override
     public MultipartMembership admitPart(SourceId source, StandardMessage message, Duration timeout) {
-        return unsupportedMultipart();
-    }
-
-    @Override
-    public Optional<MultipartMembership> findMultipart(SourceId source) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(message, "message");
+        Objects.requireNonNull(timeout, "timeout");
+        if (timeout.isZero() || timeout.isNegative()) {
+            throw new IllegalArgumentException("pendingMultipartAdmission|error|reason:nonPositiveTimeout");
+        }
         return withLock(() -> {
-            contains(Objects.requireNonNull(source, "source"));
-            return Optional.empty();
+            boolean[] inserted = {false};
+            var membership = database.transaction(PENDING, "pendingMultipartAdmission", connection -> {
+                var existing = findRecord(connection, source);
+                if (existing.isPresent()) {
+                    if (existing.orElseThrow().multipart() == null) {
+                        throw new OutboundStorageException(PENDING, INVALID_TRANSITION,
+                                "pendingMultipartAdmission|error|sourceId:" + source.value() + "|reason:sourceHasNoMembership");
+                    }
+                    return existing.orElseThrow().multipart();
+                }
+                if (retained >= capacity) {
+                    throw new OutboundStorageException(PENDING, CAPACITY_EXCEEDED,
+                            "pendingAdmission|error|sourceId:" + source.value() + "|reason:capacityExceeded");
+                }
+                var result = multipart.admit(connection, capture(source, message, true), clock.instant(), timeout);
+                inserted[0] = true;
+                return result;
+            });
+            if (inserted[0]) {
+                retained++;
+                database.changed.signalAll();
+            }
+            return membership;
         });
     }
 
     @Override
+    public Optional<MultipartMembership> findMultipart(SourceId source) {
+        Objects.requireNonNull(source, "source");
+        return database.transaction(PENDING, "pendingMultipartFind", connection -> multipart.find(connection, source));
+    }
+
+    @Override
     public List<SourceId> multipartSources(UUID groupId) {
-        return unsupportedMultipart();
+        Objects.requireNonNull(groupId, "groupId");
+        return database.transaction(PENDING, "pendingMultipartSources", connection -> multipart.sources(connection, groupId));
     }
 
     @Override
     public void makeHeldReady(Set<SourceId> sources, StandardMessage message) {
-        unsupportedMultipart();
+        withLock(() -> {
+            database.requireReady(PENDING);
+            throw new OutboundStorageException(PENDING, UNSUPPORTED, "pendingPublication|error|reason:arbitraryPayloadUnsupported");
+        });
     }
 
-    private <T> T unsupportedMultipart() {
-        return withLock(() -> {
-            database.requireReady(PENDING);
-            throw new OutboundStorageException(PENDING, UNSUPPORTED, "pendingMultipart|error|reason:notImplemented");
+    @Override
+    public void makeMultipartReady(Set<SourceId> originals) {
+        var checked = Set.copyOf(originals);
+        database.transaction(PENDING, "pendingPublication", connection -> {
+            multipart.publish(connection, checked);
+            database.changed.signalAll();
+            return null;
+        });
+    }
+
+    @Override
+    public List<UUID> dueMultipartGroups(Instant now, int limit) {
+        Objects.requireNonNull(now, "now");
+        if (limit <= 0) {
+            throw new IllegalArgumentException("pendingMultipartRecovery|error|reason:nonPositiveLimit");
+        }
+        return database.transaction(PENDING, "pendingMultipartDue", connection -> multipart.due(connection, now, limit));
+    }
+
+    @Override
+    public Optional<Group> multipartGroup(UUID group) {
+        Objects.requireNonNull(group, "group");
+        return database.transaction(PENDING, "pendingMultipartGroup", connection -> multipart.group(connection, group));
+    }
+
+    @Override
+    public void scheduleMultipartGroup(UUID group, Instant due) {
+        Objects.requireNonNull(group, "group");
+        Objects.requireNonNull(due, "due");
+        database.transaction(PENDING, "pendingMultipartSchedule", connection -> {
+            multipart.schedule(connection, group, due);
+            return null;
+        });
+    }
+
+    @Override
+    public void finishMultipartGroup(UUID group) {
+        Objects.requireNonNull(group, "group");
+        database.transaction(PENDING, "pendingMultipartFinish", connection -> {
+            multipart.schedule(connection, group, null);
+            return null;
         });
     }
 

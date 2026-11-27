@@ -44,7 +44,10 @@ abstract class PostgresqlStorageITSupport {
     @BeforeEach
     void clearSources() throws SQLException {
         try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
-            statement.execute("TRUNCATE sendium.message_execution_source, sendium.message_execution, sendium.message_source");
+            statement.execute("""
+                    TRUNCATE sendium.message_execution_source, sendium.message_execution, sendium.message_source,
+                        sendium.multipart_member, sendium.multipart_group
+                    """);
         }
     }
 
