@@ -33,8 +33,8 @@ class DlrMemoryStartupTest {
     @Inject ManagedDlrStorage storage;
     @Inject MeterRegistry metrics;
     @Inject SmallRyeHealthReporter health;
-    @Inject @DataSource("dlr") InjectableInstance<AgroalDataSource> datasource;
-    @Inject @FlywayDataSource("dlr") InjectableInstance<Flyway> flyway;
+    @Inject @DataSource("sendium") InjectableInstance<AgroalDataSource> datasource;
+    @Inject @FlywayDataSource("sendium") InjectableInstance<Flyway> flyway;
 
     @Test
     void memoryStartsWithoutDurableDlrResources() throws Exception {

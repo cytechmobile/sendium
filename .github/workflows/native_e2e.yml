@@ -80,9 +80,9 @@ jobs:
           SENDIUM_E2E_IMAGE: sendium:native-e2e
           SENDIUM_E2E_TIMING_FILE: ${{ runner.temp }}/native-scenarios.tsv
           SENDIUM_E2E_TIMING_RUNTIME: native
-          SENDIUM_DLR_POSTGRESQL_JDBC_URL: jdbc:postgresql://host.docker.internal:5432/sendium
-          SENDIUM_DLR_POSTGRESQL_USERNAME: sendium
-          SENDIUM_DLR_POSTGRESQL_PASSWORD: sendium-test
+          SENDIUM_POSTGRESQL_JDBC_URL: jdbc:postgresql://host.docker.internal:5432/sendium
+          SENDIUM_POSTGRESQL_USERNAME: sendium
+          SENDIUM_POSTGRESQL_PASSWORD: sendium-test
         run: |
           # Isolate the harness so Maven does not wait on dependency-owned daemon threads after main returns.
           ./mvnw -B -pl sendium-core -DskipTests test-compile org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \

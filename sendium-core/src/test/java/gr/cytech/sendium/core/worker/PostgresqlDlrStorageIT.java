@@ -48,7 +48,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class PostgresqlDlrStorageIT {
-    private static final String MIGRATION_LOCATION = "classpath:db/sendium-dlr/postgresql";
+    private static final String MIGRATION_LOCATION = "classpath:db/sendium/postgresql";
     private static final String PROVIDER = "provider-1";
     private static final PostgreSQLContainer POSTGRESQL = new PostgreSQLContainer("postgres:17-alpine")
             .withDatabaseName("sendium")
@@ -65,6 +65,8 @@ class PostgresqlDlrStorageIT {
         Flyway.configure()
                 .dataSource(POSTGRESQL.getJdbcUrl(), POSTGRESQL.getUsername(), POSTGRESQL.getPassword())
                 .locations(MIGRATION_LOCATION)
+                .schemas("sendium")
+                .defaultSchema("sendium")
                 .load()
                 .migrate();
 
@@ -84,7 +86,7 @@ class PostgresqlDlrStorageIT {
     void resetStorage() throws SQLException {
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement()) {
-            statement.execute("TRUNCATE sendium_dlr.dlr_message CASCADE");
+            statement.execute("TRUNCATE sendium.dlr_message CASCADE");
         }
         storage = new PostgresqlDlrStorage(dataSource);
     }
@@ -108,7 +110,7 @@ class PostgresqlDlrStorageIT {
     @Test
     void metricQueryStopsAtTheBudgetSentinelWithoutSortingOrAggregatingTheBacklog() throws Exception {
         executeSql("""
-                INSERT INTO sendium_dlr.dlr_message
+                INSERT INTO sendium.dlr_message
                     (gateway_message_id, provider_status, delivery_channel, delivery_status, forward_dlr_url)
                 SELECT md5(number::text)::uuid, 'SENT', 'HTTP', 'WAITING_PROVIDER', 'https://example.test/dlr'
                 FROM generate_series(1, 100001) AS number
@@ -120,7 +122,7 @@ class PostgresqlDlrStorageIT {
              Statement statement = connection.createStatement();
              ResultSet result = statement.executeQuery("""
                      EXPLAIN (ANALYZE, FORMAT JSON)
-                     SELECT delivery_status FROM sendium_dlr.dlr_message LIMIT 101
+                     SELECT delivery_status FROM sendium.dlr_message LIMIT 101
                      """)) {
             assertThat(result.next()).isTrue();
             var plan = new JsonMapper().readTree(result.getString(1)).get(0).get("Plan");
@@ -136,7 +138,7 @@ class PostgresqlDlrStorageIT {
     void metricQueryTimeoutCancelsALockedTableRead() throws SQLException {
         try (Connection blocker = dataSource.getConnection(); Statement lock = blocker.createStatement()) {
             blocker.setAutoCommit(false);
-            lock.execute("LOCK TABLE sendium_dlr.dlr_message IN ACCESS EXCLUSIVE MODE");
+            lock.execute("LOCK TABLE sendium.dlr_message IN ACCESS EXCLUSIVE MODE");
             try {
                 assertThatThrownBy(() -> storage.readMetricSnapshot(100, Duration.ofSeconds(1)))
                         .isInstanceOf(DlrStorageException.class)
@@ -309,7 +311,7 @@ class PostgresqlDlrStorageIT {
         MessageState good = state(MessageState.DeliveryChannel.HTTP, "system", "https://example.test/good");
         MessageState bad = state(MessageState.DeliveryChannel.HTTP, "system", "https://example.test/bad");
         executeSql("""
-                ALTER TABLE sendium_dlr.provider_correlation ADD CONSTRAINT reject_test_correlation
+                ALTER TABLE sendium.provider_correlation ADD CONSTRAINT reject_test_correlation
                 CHECK (provider_message_id <> 'rejected-correlation')
                 """);
         try {
@@ -320,7 +322,7 @@ class PostgresqlDlrStorageIT {
             assertThat(storage.getState(bad.getGatewayMsgId())).isEmpty();
             assertThat(countCorrelations(good.getGatewayMsgId())).isZero();
         } finally {
-            executeSql("ALTER TABLE sendium_dlr.provider_correlation DROP CONSTRAINT reject_test_correlation");
+            executeSql("ALTER TABLE sendium.provider_correlation DROP CONSTRAINT reject_test_correlation");
         }
     }
 
@@ -476,7 +478,7 @@ class PostgresqlDlrStorageIT {
     void failedCorrelationInsertRollsBackProviderAcceptance() throws SQLException {
         MessageState state = state(MessageState.DeliveryChannel.HTTP, "system", "https://example.test/dlr");
         executeSql("""
-                ALTER TABLE sendium_dlr.provider_correlation ADD CONSTRAINT reject_test_correlation
+                ALTER TABLE sendium.provider_correlation ADD CONSTRAINT reject_test_correlation
                 CHECK (provider_message_id <> 'rejected-correlation')
                 """);
         try {
@@ -485,7 +487,7 @@ class PostgresqlDlrStorageIT {
             assertThat(storage.getState(state.getGatewayMsgId())).isEmpty();
             assertThat(countCorrelations(state.getGatewayMsgId())).isZero();
         } finally {
-            executeSql("ALTER TABLE sendium_dlr.provider_correlation DROP CONSTRAINT reject_test_correlation");
+            executeSql("ALTER TABLE sendium.provider_correlation DROP CONSTRAINT reject_test_correlation");
         }
     }
 
@@ -494,7 +496,7 @@ class PostgresqlDlrStorageIT {
         MessageState state = state(MessageState.DeliveryChannel.HTTP, "system", "https://example.test/dlr");
         storage.recordProviderAccepted(state, PROVIDER, "delete-failure");
         executeSql("""
-                CREATE FUNCTION sendium_dlr.reject_test_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+                CREATE FUNCTION sendium.reject_test_delete() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN
                     RAISE EXCEPTION 'Injected correlation deletion failure';
                 END
@@ -502,8 +504,8 @@ class PostgresqlDlrStorageIT {
                 """);
         try {
             executeSql("""
-                    CREATE TRIGGER reject_test_delete BEFORE DELETE ON sendium_dlr.provider_correlation
-                    FOR EACH ROW EXECUTE FUNCTION sendium_dlr.reject_test_delete()
+                    CREATE TRIGGER reject_test_delete BEFORE DELETE ON sendium.provider_correlation
+                    FOR EACH ROW EXECUTE FUNCTION sendium.reject_test_delete()
                     """);
             assertThatThrownBy(() -> resolve("delete-failure")).isInstanceOf(DlrStorageException.class);
             assertThat(storage.getState(state.getGatewayMsgId())).get().satisfies(actual -> {
@@ -512,7 +514,7 @@ class PostgresqlDlrStorageIT {
             });
             assertThat(countCorrelations(state.getGatewayMsgId())).isOne();
         } finally {
-            executeSql("DROP FUNCTION sendium_dlr.reject_test_delete() CASCADE");
+            executeSql("DROP FUNCTION sendium.reject_test_delete() CASCADE");
         }
         assertThat(resolve("delete-failure")).isPresent();
         assertThat(countCorrelations(state.getGatewayMsgId())).isZero();
@@ -914,11 +916,11 @@ class PostgresqlDlrStorageIT {
                 acceptingPid = resultSet.getInt(1);
             }
             try (PreparedStatement update = accepting.prepareStatement("""
-                    UPDATE sendium_dlr.dlr_message SET provider_message_id = 'second-part'
+                    UPDATE sendium.dlr_message SET provider_message_id = 'second-part'
                     WHERE gateway_message_id = ?
                     """);
                  PreparedStatement insert = accepting.prepareStatement("""
-                         INSERT INTO sendium_dlr.provider_correlation
+                         INSERT INTO sendium.provider_correlation
                              (provider_name, provider_message_id, gateway_message_id) VALUES (?, 'second-part', ?)
                          """)) {
                 update.setObject(1, UUID.fromString(state.getGatewayMsgId()));
@@ -995,7 +997,7 @@ class PostgresqlDlrStorageIT {
     private int countCorrelations(String gatewayMsgId) throws SQLException {
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement("""
-                     SELECT COUNT(*) FROM sendium_dlr.provider_correlation WHERE gateway_message_id = ?
+                     SELECT COUNT(*) FROM sendium.provider_correlation WHERE gateway_message_id = ?
                      """)) {
             statement.setObject(1, UUID.fromString(gatewayMsgId));
             try (ResultSet resultSet = statement.executeQuery()) {
@@ -1033,7 +1035,7 @@ class PostgresqlDlrStorageIT {
     }
 
     private void setCorrelationCreatedAt(String providerMessageId, String expression) throws SQLException {
-        String sql = "UPDATE sendium_dlr.provider_correlation SET created_at = " + expression
+        String sql = "UPDATE sendium.provider_correlation SET created_at = " + expression
                 + " WHERE provider_name = ? AND provider_message_id = ?";
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -1060,7 +1062,7 @@ class PostgresqlDlrStorageIT {
     }
 
     private void updateTimestamp(String gatewayMsgId, String column, String expression) throws SQLException {
-        String sql = "UPDATE sendium_dlr.dlr_message SET " + column + " = " + expression
+        String sql = "UPDATE sendium.dlr_message SET " + column + " = " + expression
                 + " WHERE gateway_message_id = ?";
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {

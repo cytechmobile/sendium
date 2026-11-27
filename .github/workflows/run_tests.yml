@@ -133,9 +133,9 @@ jobs:
         if: needs.classify.outputs.release-only != 'true'
         env:
           SENDIUM_E2E_IMAGE: sendium:quick-start-test
-          SENDIUM_DLR_POSTGRESQL_JDBC_URL: jdbc:postgresql://host.docker.internal:5432/sendium
-          SENDIUM_DLR_POSTGRESQL_USERNAME: sendium
-          SENDIUM_DLR_POSTGRESQL_PASSWORD: sendium-test
+          SENDIUM_POSTGRESQL_JDBC_URL: jdbc:postgresql://host.docker.internal:5432/sendium
+          SENDIUM_POSTGRESQL_USERNAME: sendium
+          SENDIUM_POSTGRESQL_PASSWORD: sendium-test
           SENDIUM_E2E_TIMING_FILE: ${{ runner.temp }}/jvm-scenarios.tsv
           SENDIUM_E2E_TIMING_RUNTIME: jvm
         run: |

@@ -168,12 +168,12 @@ Interval must be at least 1 second, query timeout a positive whole-second durati
 | `SENDIUM_DLR_STORAGE_BACKEND` | `postgresql` | Startup-only DLR backend: `postgresql` or `file`. Other values fail startup. |
 | `SENDIUM_DLR_STORAGE_FILE_PATH` | None | Required for `file`: a local directory exclusively owned by one Sendium process, separate from the pending SMS path. |
 | `SENDIUM_DLR_STORAGE_FILE_FAILED_RETENTION` | `7D` | File backend: positive retention of finally failed deliveries, measured from the failure. |
-| `SENDIUM_DLR_POSTGRESQL_JDBC_URL` | Empty | PostgreSQL JDBC URL. |
-| `SENDIUM_DLR_POSTGRESQL_USERNAME` | Empty | PostgreSQL role name when required by the database authentication method. |
-| `SENDIUM_DLR_POSTGRESQL_PASSWORD` | Empty | PostgreSQL password when required; provide through an access-controlled environment or secret. |
-| `SENDIUM_DLR_POSTGRESQL_POOL_MIN_SIZE` | `0` | Minimum datasource pool size. |
-| `SENDIUM_DLR_POSTGRESQL_POOL_MAX_SIZE` | `10` | Maximum datasource pool size. |
-| `SENDIUM_DLR_POSTGRESQL_ACQUISITION_TIMEOUT` | `5S` | Maximum wait for a pooled connection. |
+| `SENDIUM_POSTGRESQL_JDBC_URL` | Empty | Shared Sendium PostgreSQL JDBC URL. |
+| `SENDIUM_POSTGRESQL_USERNAME` | Empty | PostgreSQL role name when required by the database authentication method. |
+| `SENDIUM_POSTGRESQL_PASSWORD` | Empty | PostgreSQL password when required; provide through an access-controlled environment or secret. |
+| `SENDIUM_POSTGRESQL_POOL_MIN_SIZE` | `0` | Minimum shared datasource pool size. |
+| `SENDIUM_POSTGRESQL_POOL_MAX_SIZE` | `10` | Maximum shared datasource pool size. |
+| `SENDIUM_POSTGRESQL_ACQUISITION_TIMEOUT` | `5S` | Maximum wait for a pooled connection. |
 | `SENDIUM_DLR_DELIVERY_CLAIM_DURATION` | `5M` | Lease duration for an active HTTP or SMPP DLR delivery attempt. |
 | `SENDIUM_DLR_BATCH_SIZE` | `100` | Maximum provider outcomes/receipt events per batch transaction (1–1,000). |
 | `SENDIUM_DLR_BATCH_MAX_DELAY` | `500ms` | Positive maximum batch collection wait; full batches flush earlier. Database/backlog waiting is additional. |

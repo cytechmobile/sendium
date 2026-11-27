@@ -248,7 +248,7 @@ class PackagedSendiumIT {
         try (var connection = DriverManager.getConnection(jdbc, POSTGRES.getUsername(), POSTGRES.getPassword());
                 var statement = connection.createStatement()) {
             for (String table : List.of("dlr_message", "provider_correlation")) {
-                try (var rows = statement.executeQuery("SELECT count(*) FROM sendium_dlr." + table)) {
+                try (var rows = statement.executeQuery("SELECT count(*) FROM sendium." + table)) {
                     assertTrue(rows.next());
                     assertEquals(0, rows.getLong(1), "Completed scenario left database work in " + table);
                 }

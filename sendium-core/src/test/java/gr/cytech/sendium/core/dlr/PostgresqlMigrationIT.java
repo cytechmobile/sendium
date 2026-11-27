@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PostgresqlMigrationIT {
-    private static final String MIGRATION_LOCATION = "classpath:db/sendium-dlr/postgresql";
+    private static final String MIGRATION_LOCATION = "classpath:db/sendium/postgresql";
     private static final PostgreSQLContainer POSTGRESQL = new PostgreSQLContainer("postgres:17-alpine")
             .withDatabaseName("sendium")
             .withUsername("sendium")
@@ -36,6 +36,8 @@ class PostgresqlMigrationIT {
         flyway = Flyway.configure()
                 .dataSource(POSTGRESQL.getJdbcUrl(), POSTGRESQL.getUsername(), POSTGRESQL.getPassword())
                 .locations(MIGRATION_LOCATION)
+                .schemas("sendium")
+                .defaultSchema("sendium")
                 .load();
         initialMigration = flyway.migrate();
     }
@@ -46,16 +48,16 @@ class PostgresqlMigrationIT {
     }
 
     @Test
-    void migrationCreatesDlrMessageSchemaAndPartialIndexes() throws SQLException {
+    void freshSharedSchema() throws SQLException {
         assertThat(initialMigration.success).isTrue();
         assertThat(initialMigration.migrationsExecuted).isOne();
 
         try (Connection connection = connection()) {
             assertThat(loadNames(connection,
-                    "SELECT table_name FROM information_schema.tables WHERE table_schema = 'sendium_dlr'"))
-                    .containsExactlyInAnyOrder("dlr_message", "provider_correlation");
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema = 'sendium'"))
+                    .containsExactlyInAnyOrder("dlr_message", "provider_correlation", "flyway_schema_history");
             assertThat(loadNames(connection,
-                    "SELECT indexname FROM pg_indexes WHERE schemaname = 'sendium_dlr'"))
+                    "SELECT indexname FROM pg_indexes WHERE schemaname = 'sendium'"))
                     .contains("dlr_message_created_at_idx",
                             "dlr_message_http_due_idx",
                             "dlr_message_smpp_replay_idx",
@@ -84,7 +86,7 @@ class PostgresqlMigrationIT {
         try (Connection connection = connection()) {
             insertMessage(connection, gatewayId);
             try (PreparedStatement statement = connection.prepareStatement(
-                    "SELECT dlr_mask FROM sendium_dlr.dlr_message WHERE gateway_message_id = ?")) {
+                    "SELECT dlr_mask FROM sendium.dlr_message WHERE gateway_message_id = ?")) {
                 statement.setObject(1, gatewayId);
                 try (ResultSet rows = statement.executeQuery()) {
                     assertThat(rows.next()).isTrue();
@@ -94,7 +96,7 @@ class PostgresqlMigrationIT {
             for (int mask : new int[]{-1, 4, 8, 16}) {
                 assertThatThrownBy(() -> {
                     try (PreparedStatement statement = connection.prepareStatement(
-                            "UPDATE sendium_dlr.dlr_message SET dlr_mask = ? WHERE gateway_message_id = ?")) {
+                            "UPDATE sendium.dlr_message SET dlr_mask = ? WHERE gateway_message_id = ?")) {
                         statement.setInt(1, mask);
                         statement.setObject(2, gatewayId);
                         statement.executeUpdate();
@@ -102,7 +104,7 @@ class PostgresqlMigrationIT {
                 }).isInstanceOf(SQLException.class);
             }
             try (PreparedStatement statement = connection.prepareStatement(
-                    "DELETE FROM sendium_dlr.dlr_message WHERE gateway_message_id = ?")) {
+                    "DELETE FROM sendium.dlr_message WHERE gateway_message_id = ?")) {
                 statement.setObject(1, gatewayId);
                 statement.executeUpdate();
             }
@@ -118,13 +120,38 @@ class PostgresqlMigrationIT {
     }
 
     @Test
+    void rejectsRetainedLegacySchema() throws SQLException {
+        try (var legacy = new PostgreSQLContainer("postgres:17-alpine")
+                .withDatabaseName("legacy_probe").withUsername("sendium").withPassword("sendium-test")) {
+            legacy.start();
+            try (Connection connection = legacy.createConnection("");
+                 Statement statement = connection.createStatement()) {
+                statement.execute("CREATE SCHEMA sendium_dlr");
+                statement.execute("CREATE TABLE sendium_dlr.dlr_message (gateway_message_id UUID PRIMARY KEY)");
+                statement.execute("INSERT INTO sendium_dlr.dlr_message VALUES ('00000000-0000-0000-0000-000000000001')");
+                var migration = Flyway.configure()
+                        .dataSource(legacy.getJdbcUrl(), legacy.getUsername(), legacy.getPassword())
+                        .locations(MIGRATION_LOCATION).schemas("sendium").defaultSchema("sendium").load();
+
+                assertThatThrownBy(migration::migrate)
+                        .isInstanceOf(org.flywaydb.core.api.FlywayException.class)
+                        .hasStackTraceContaining("sendiumSchema|error|reason:legacySchemaPresent");
+                assertThat(loadCount(connection, "sendium_dlr.dlr_message")).isOne();
+                assertThat(loadNames(connection,
+                        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'sendium'"))
+                        .doesNotContain("dlr_message", "provider_correlation");
+            }
+        }
+    }
+
+    @Test
     void callbackFormatDefaultsToGetAndRejectsUnsupportedFormats() throws SQLException {
         UUID id = UUID.randomUUID();
         try (Connection connection = connection()) {
             insertMessage(connection, id);
             try {
                 try (PreparedStatement statement = connection.prepareStatement(
-                        "SELECT http_callback_format FROM sendium_dlr.dlr_message WHERE gateway_message_id = ?")) {
+                        "SELECT http_callback_format FROM sendium.dlr_message WHERE gateway_message_id = ?")) {
                     statement.setObject(1, id);
                     try (ResultSet row = statement.executeQuery()) {
                         assertThat(row.next()).isTrue();
@@ -132,7 +159,7 @@ class PostgresqlMigrationIT {
                     }
                 }
                 try (PreparedStatement statement = connection.prepareStatement(
-                        "UPDATE sendium_dlr.dlr_message SET http_callback_format = ? WHERE gateway_message_id = ?")) {
+                        "UPDATE sendium.dlr_message SET http_callback_format = ? WHERE gateway_message_id = ?")) {
                     statement.setObject(2, id);
                     statement.setString(1, "JSON_POST");
                     assertThat(statement.executeUpdate()).isOne();
@@ -143,7 +170,7 @@ class PostgresqlMigrationIT {
                 }
             } finally {
                 try (PreparedStatement statement = connection.prepareStatement(
-                        "DELETE FROM sendium_dlr.dlr_message WHERE gateway_message_id = ?")) {
+                        "DELETE FROM sendium.dlr_message WHERE gateway_message_id = ?")) {
                     statement.setObject(1, id);
                     statement.executeUpdate();
                 }
@@ -185,7 +212,7 @@ class PostgresqlMigrationIT {
         try (Connection connection = connection()) {
             insertMessage(connection, gatewayId);
             try (PreparedStatement statement = connection.prepareStatement("""
-                    INSERT INTO sendium_dlr.provider_correlation
+                    INSERT INTO sendium.provider_correlation
                         (provider_name, provider_message_id, gateway_message_id)
                     VALUES ('provider', 'message', ?)
                     """)) {
@@ -193,11 +220,11 @@ class PostgresqlMigrationIT {
                 statement.executeUpdate();
             }
             try (PreparedStatement statement = connection.prepareStatement(
-                    "DELETE FROM sendium_dlr.dlr_message WHERE gateway_message_id = ?")) {
+                    "DELETE FROM sendium.dlr_message WHERE gateway_message_id = ?")) {
                 statement.setObject(1, gatewayId);
                 statement.executeUpdate();
             }
-            assertThat(loadCount(connection, "sendium_dlr.provider_correlation")).isZero();
+            assertThat(loadCount(connection, "sendium.provider_correlation")).isZero();
         }
     }
 
@@ -206,7 +233,7 @@ class PostgresqlMigrationIT {
         try (Connection connection = connection()) {
             assertThatThrownBy(() -> {
                 try (PreparedStatement statement = connection.prepareStatement("""
-                        INSERT INTO sendium_dlr.dlr_message (gateway_message_id, provider_status)
+                        INSERT INTO sendium.dlr_message (gateway_message_id, provider_status)
                         VALUES (?, 'SENT')
                         """)) {
                     statement.setObject(1, UUID.randomUUID());
@@ -221,7 +248,7 @@ class PostgresqlMigrationIT {
                                              String callbackUrl) {
         assertThatThrownBy(() -> {
             try (PreparedStatement statement = connection.prepareStatement("""
-                    INSERT INTO sendium_dlr.dlr_message
+                    INSERT INTO sendium.dlr_message
                         (gateway_message_id, provider_name, provider_message_id, provider_status,
                          delivery_channel, delivery_status, delivery_attempt_count, system_id, forward_dlr_url)
                     VALUES (?, 'provider', 'message', ?, ?, ?, ?, ?, ?)
@@ -240,7 +267,7 @@ class PostgresqlMigrationIT {
 
     private static void insertMessage(Connection connection, UUID gatewayId) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement("""
-                INSERT INTO sendium_dlr.dlr_message
+                INSERT INTO sendium.dlr_message
                     (gateway_message_id, provider_name, provider_message_id, provider_status,
                      delivery_channel, delivery_status, forward_dlr_url)
                 VALUES (?, 'provider', 'message', 'SENT', 'HTTP', 'WAITING_PROVIDER',
@@ -269,7 +296,7 @@ class PostgresqlMigrationIT {
     private static Set<String> loadColumnNames(Connection connection, String tableName) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement("""
                 SELECT column_name FROM information_schema.columns
-                WHERE table_schema = 'sendium_dlr' AND table_name = ?
+                WHERE table_schema = 'sendium' AND table_name = ?
                 """)) {
             statement.setString(1, tableName);
             Set<String> names = new HashSet<>();
@@ -286,7 +313,7 @@ class PostgresqlMigrationIT {
                                          String columnName) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement("""
                 SELECT data_type FROM information_schema.columns
-                WHERE table_schema = 'sendium_dlr' AND table_name = ? AND column_name = ?
+                WHERE table_schema = 'sendium' AND table_name = ? AND column_name = ?
                 """)) {
             statement.setString(1, tableName);
             statement.setString(2, columnName);
@@ -299,7 +326,7 @@ class PostgresqlMigrationIT {
 
     private static String loadIndexDefinition(Connection connection, String indexName) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement("""
-                SELECT indexdef FROM pg_indexes WHERE schemaname = 'sendium_dlr' AND indexname = ?
+                SELECT indexdef FROM pg_indexes WHERE schemaname = 'sendium' AND indexname = ?
                 """)) {
             statement.setString(1, indexName);
             try (ResultSet resultSet = statement.executeQuery()) {

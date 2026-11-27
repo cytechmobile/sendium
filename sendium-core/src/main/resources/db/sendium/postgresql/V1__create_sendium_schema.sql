@@ -1,6 +1,15 @@
-CREATE SCHEMA IF NOT EXISTS sendium_dlr;
+-- Fresh-schema installation only: never silently strand records from the previous layout.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'sendium_dlr') THEN
+        RAISE EXCEPTION 'sendiumSchema|error|reason:legacySchemaPresent|action:useFreshDatabase';
+    END IF;
+END
+$$;
 
-CREATE TABLE sendium_dlr.dlr_message (
+CREATE SCHEMA IF NOT EXISTS sendium;
+
+CREATE TABLE sendium.dlr_message (
     gateway_message_id UUID PRIMARY KEY,
     account_id TEXT,
     system_id TEXT,
@@ -57,17 +66,17 @@ CREATE TABLE sendium_dlr.dlr_message (
 );
 
 CREATE INDEX dlr_message_created_at_idx
-    ON sendium_dlr.dlr_message (created_at);
+    ON sendium.dlr_message (created_at);
 
 CREATE INDEX dlr_message_http_due_idx
-    ON sendium_dlr.dlr_message (next_attempt_at)
+    ON sendium.dlr_message (next_attempt_at)
     WHERE delivery_channel = 'HTTP' AND delivery_status = 'PENDING';
 
 CREATE INDEX dlr_message_smpp_replay_idx
-    ON sendium_dlr.dlr_message (system_id, resolved_at)
+    ON sendium.dlr_message (system_id, resolved_at)
     WHERE delivery_channel = 'SMPP' AND delivery_status = 'PENDING';
 
-CREATE TABLE sendium_dlr.provider_correlation (
+CREATE TABLE sendium.provider_correlation (
     provider_name TEXT NOT NULL,
     provider_message_id TEXT NOT NULL,
     gateway_message_id UUID NOT NULL,
@@ -79,12 +88,12 @@ CREATE TABLE sendium_dlr.provider_correlation (
         CHECK (provider_message_id !~ '^[[:space:]]*$'),
     CONSTRAINT provider_correlation_message_fk
         FOREIGN KEY (gateway_message_id)
-        REFERENCES sendium_dlr.dlr_message (gateway_message_id)
+        REFERENCES sendium.dlr_message (gateway_message_id)
         ON DELETE CASCADE
 );
 
 CREATE INDEX provider_correlation_created_at_idx
-    ON sendium_dlr.provider_correlation (created_at);
+    ON sendium.provider_correlation (created_at);
 
 CREATE INDEX provider_correlation_gateway_message_idx
-    ON sendium_dlr.provider_correlation (gateway_message_id);
+    ON sendium.provider_correlation (gateway_message_id);

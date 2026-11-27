@@ -74,7 +74,7 @@ The generated `SENDIUM_HTTP_API_KEY` authenticates the native JSON API (`POST /a
 
 Using `--force` regenerates the HTTP API key, HTTP/SMPP credentials and configuration while preserving the generated local database password required by the existing PostgreSQL volume. The local password is retained separately from an external database password, so switching to an external database and later returning to the bundled database does not break authentication. When startup is enabled, Quick Start recreates the containers so the new credentials and worker configuration take effect together. With `--no-start`, it prints the required `docker compose up -d --force-recreate --remove-orphans` command instead.
 
-To use an operator-managed PostgreSQL database, set `SENDIUM_DLR_POSTGRESQL_JDBC_URL`, `SENDIUM_DLR_POSTGRESQL_USERNAME`, and `SENDIUM_DLR_POSTGRESQL_PASSWORD` together before running Quick Start. The generated Compose file then omits the local PostgreSQL service. See [DLR Persistence](13-dlr-persistence.md) for TLS, permissions, retention, and durability guidance.
+To use an operator-managed PostgreSQL database, set `SENDIUM_POSTGRESQL_JDBC_URL`, `SENDIUM_POSTGRESQL_USERNAME`, and `SENDIUM_POSTGRESQL_PASSWORD` together before running Quick Start. The generated Compose file then omits the local PostgreSQL service. See [DLR Persistence](13-dlr-persistence.md) for TLS, permissions, retention, and durability guidance.
 
 To generate a separate runtime using the native image, first stop any generated runtime using the same local ports:
 
@@ -214,13 +214,13 @@ Sendium publishes two Docker image variants:
 This example expects PostgreSQL to be reachable on port `5432` of the Docker host. Export the database password from an access-controlled secret source before starting Sendium:
 
 ```bash
-export SENDIUM_DLR_POSTGRESQL_PASSWORD='replace-with-a-secret'
+export SENDIUM_POSTGRESQL_PASSWORD='replace-with-a-secret'
 
 docker run -d --name sendium \
   --add-host host.docker.internal:host-gateway \
-  -e SENDIUM_DLR_POSTGRESQL_JDBC_URL=jdbc:postgresql://host.docker.internal:5432/sendium \
-  -e SENDIUM_DLR_POSTGRESQL_USERNAME=sendium \
-  -e SENDIUM_DLR_POSTGRESQL_PASSWORD \
+  -e SENDIUM_POSTGRESQL_JDBC_URL=jdbc:postgresql://host.docker.internal:5432/sendium \
+  -e SENDIUM_POSTGRESQL_USERNAME=sendium \
+  -e SENDIUM_POSTGRESQL_PASSWORD \
   -e QUARKUS_LOG_FILE_ENABLE=true \
   -e QUARKUS_LOG_CONSOLE_ENABLE=false \
   -e QUARKUS_LOG_FILE_PATH=/work/logs/smsg.log \
@@ -233,7 +233,7 @@ docker run -d --name sendium \
   -v ./logs:/work/logs \
   cytechmobile/sendium:latest
 
-unset SENDIUM_DLR_POSTGRESQL_PASSWORD
+unset SENDIUM_POSTGRESQL_PASSWORD
 ```
 
 To run the native image instead, use `cytechmobile/sendium:latest-native`.
