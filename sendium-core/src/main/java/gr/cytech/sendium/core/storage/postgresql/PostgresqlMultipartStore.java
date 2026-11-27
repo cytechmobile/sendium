@@ -330,6 +330,11 @@ final class PostgresqlMultipartStore {
     }
 
     StandardMessage prepare(Connection connection, List<SourceId> originals, boolean assembled) throws SQLException {
+        var parts = originalParts(connection, originals, assembled);
+        return assembled ? PendingMultipartRecovery.assemble(parts) : parts.getFirst();
+    }
+
+    private List<StandardMessage> originalParts(Connection connection, List<SourceId> originals, boolean assembled) throws SQLException {
         var parts = new ArrayList<StandardMessage>();
         MultipartMembership identity = null;
         for (SourceId source : originals) {
@@ -353,7 +358,7 @@ final class PostgresqlMultipartStore {
                 (identity != null && assembled != (originals.size() == identity.key().total()))) {
             throw corrupt();
         }
-        return assembled ? PendingMultipartRecovery.assemble(parts) : parts.getFirst();
+        return parts;
     }
 
     void validateRecord(Connection connection, PendingSourceRecord record) throws SQLException {
@@ -400,7 +405,7 @@ final class PostgresqlMultipartStore {
                     UUID execution = rows.getObject("selection_id", UUID.class);
                     if (!execution.equals(previous)) {
                         originals = originals(rows);
-                        var message = prepare(connection, originals, rows.getBoolean("assembled"));
+                        var message = originalParts(connection, originals, rows.getBoolean("assembled")).getFirst();
                         if (message.priority != rows.getInt("priority")) {
                             throw corrupt();
                         }

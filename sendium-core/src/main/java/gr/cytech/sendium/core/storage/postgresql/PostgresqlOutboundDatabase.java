@@ -86,7 +86,7 @@ final class PostgresqlOutboundDatabase implements AutoCloseable {
             } catch (SQLException failure) {
                 rollback(failure);
                 throw fail(role, operation, failure);
-            } catch (RuntimeException failure) {
+            } catch (RuntimeException | Error failure) {
                 rollback(failure);
                 if (state == State.READY && failure instanceof OutboundStorageException storage &&
                         storage.reason() != UNAVAILABLE) {

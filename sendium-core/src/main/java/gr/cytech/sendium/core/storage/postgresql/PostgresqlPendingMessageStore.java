@@ -60,7 +60,7 @@ public final class PostgresqlPendingMessageStore
     public static final String OPERATION_METRIC = "sendium.sms.storage.operation";
     static final String NEXT_READY_SQL = """
             SELECT selection_id, original_sources, assembled FROM sendium.message_execution
-            WHERE claim_owner IS NULL AND priority = ? AND eligible_at <= ?
+            WHERE status = 'READY' AND claim_owner IS NULL AND priority = ? AND eligible_at <= ?
             ORDER BY eligible_at, sequence
             LIMIT 1 FOR UPDATE
             """;
@@ -145,6 +145,7 @@ public final class PostgresqlPendingMessageStore
                         }
                         validateOwnership(connection);
                         multipart.validate(connection);
+                        PostgresqlSelectedRouterStore.validateSnapshots(connection);
                         try (var statement = connection.prepareStatement(
                                 "UPDATE sendium.message_execution SET claim_owner = NULL WHERE claim_owner IS NOT NULL")) {
                             statement.executeUpdate();
@@ -405,71 +406,17 @@ public final class PostgresqlPendingMessageStore
         Objects.requireNonNull(publication, "publication");
         return measured("select", () -> {
             Selected<StandardMessage> selected = database.transaction(Role.ROUTER_QUEUE, "pendingSelection", connection -> {
-                UUID identity = null;
-                int selectedPriority = 0;
-                List<SourceId> originals = List.of();
-                boolean assembled = false;
-                for (int priority = 3; priority >= 1 && identity == null; priority--) {
-                    try (var statement = connection.prepareStatement(NEXT_READY_SQL)) {
-                        statement.setInt(1, priority);
-                        statement.setObject(2, timestamp(now));
-                        try (var row = statement.executeQuery()) {
-                            if (row.next()) {
-                                identity = row.getObject(1, UUID.class);
-                                selectedPriority = priority;
-                                originals = PostgresqlMultipartStore.originals(row);
-                                assembled = row.getBoolean("assembled");
-                            }
-                        }
-                    }
-                }
-                if (identity == null) {
+                var prepared = prepareNext(connection, now);
+                if (prepared == null) {
                     return null;
-                }
-                StandardMessage message;
-                var sources = new HashSet<SourceId>();
-                if (originals.isEmpty()) {
-                    try (var statement = connection.prepareStatement("""
-                        SELECT s.source_id, s.payload, s.initially_held, s.priority
-                        FROM sendium.message_execution_source m
-                        JOIN sendium.message_source s ON s.source_id = m.source_id
-                        WHERE m.selection_id = ?
-                            """)) {
-                        statement.setObject(1, identity);
-                        try (var rows = statement.executeQuery()) {
-                            if (!rows.next()) {
-                                throw invalidState("pendingSelection", "missingSource");
-                            }
-                            var record = readSource(rows);
-                            sources.add(record.source());
-                            message = record.message().restore();
-                            if (rows.next()) {
-                                throw invalidState("pendingSelection", "unsupportedAggregate");
-                            }
-                        }
-                    }
-                } else {
-                    message = multipart.prepare(connection, originals, assembled);
-                    try (var statement = connection.prepareStatement(
-                            "SELECT source_id FROM sendium.message_execution_source WHERE selection_id = ?")) {
-                        statement.setObject(1, identity);
-                        try (var rows = statement.executeQuery()) {
-                            while (rows.next()) {
-                                sources.add(new SourceId(rows.getObject(1, UUID.class)));
-                            }
-                        }
-                    }
-                }
-                if (message.priority != selectedPriority || sources.isEmpty()) {
-                    throw invalidState("pendingSelection", "inconsistentPriorityOrSources");
                 }
                 try (var statement = connection.prepareStatement(
                         "UPDATE sendium.message_execution SET claim_owner = ? WHERE selection_id = ?")) {
                     statement.setObject(1, claimOwner);
-                    statement.setObject(2, identity);
+                    statement.setObject(2, prepared.id().value());
                     statement.executeUpdate();
                 }
-                return new Selected<>(new SelectionId(identity), sources, message);
+                return prepared;
             });
             if (selected == null) {
                 return false;
@@ -482,6 +429,60 @@ public final class PostgresqlPendingMessageStore
             }
             return true;
         });
+    }
+
+    /** Prepares one locked READY execution inside the caller's transaction; never commits or claims it. */
+    Selected<StandardMessage> prepareNext(Connection connection, Instant now) throws SQLException {
+        UUID identity = null;
+        int selectedPriority = 0;
+        List<SourceId> originals = List.of();
+        boolean assembled = false;
+        for (int priority = 3; priority >= 1 && identity == null; priority--) {
+            try (var statement = connection.prepareStatement(NEXT_READY_SQL)) {
+                statement.setInt(1, priority);
+                statement.setObject(2, timestamp(now));
+                try (var row = statement.executeQuery()) {
+                    if (row.next()) {
+                        identity = row.getObject(1, UUID.class);
+                        selectedPriority = priority;
+                        originals = PostgresqlMultipartStore.originals(row);
+                        assembled = row.getBoolean("assembled");
+                    }
+                }
+            }
+        }
+        if (identity == null) {
+            return null;
+        }
+        StandardMessage message;
+        Set<SourceId> sources = executionSources(connection, identity);
+        if (originals.isEmpty()) {
+            if (sources.size() != 1) {
+                throw invalidState("pendingSelection", "invalidOrdinarySources");
+            }
+            message = findRecord(connection, sources.iterator().next()).orElseThrow(() ->
+                    invalidState("pendingSelection", "missingSource")).message().restore();
+        } else {
+            message = multipart.prepare(connection, originals, assembled);
+        }
+        if (message.priority != selectedPriority || sources.isEmpty()) {
+            throw invalidState("pendingSelection", "inconsistentPriorityOrSources");
+        }
+        return new Selected<>(new SelectionId(identity), sources, message);
+    }
+
+    static Set<SourceId> executionSources(Connection connection, UUID selection) throws SQLException {
+        var sources = new HashSet<SourceId>();
+        try (var statement = connection.prepareStatement(
+                "SELECT source_id FROM sendium.message_execution_source WHERE selection_id = ?")) {
+            statement.setObject(1, selection);
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    sources.add(new SourceId(rows.getObject(1, UUID.class)));
+                }
+            }
+        }
+        return Set.copyOf(sources);
     }
 
     @Override
@@ -506,6 +507,19 @@ public final class PostgresqlPendingMessageStore
             if (selectorOwner != null && selectorOwner != owner) {
                 throw new OutboundStorageException(Role.ROUTER_QUEUE, OWNERSHIP_CONFLICT,
                         "pendingSelection|error|reason:selectorAlreadyAttached");
+            }
+            if (!(owner instanceof PostgresqlSelectedRouterStore)) {
+                database.transaction(Role.ROUTER_QUEUE, "selectedRecovery", connection -> {
+                    try (var statement = connection.prepareStatement(
+                            "SELECT 1 FROM sendium.message_execution WHERE status = 'SELECTED' LIMIT 1");
+                         var row = statement.executeQuery()) {
+                        if (row.next()) {
+                            throw new OutboundStorageException(Role.ROUTER_QUEUE, UNSUPPORTED,
+                                    "selectedRecovery|error|reason:outstandingSelectedWork|fallback:none");
+                        }
+                    }
+                    return null;
+                });
             }
             selectorOwner = Objects.requireNonNull(owner, "owner");
             return null;
@@ -643,7 +657,7 @@ public final class PostgresqlPendingMessageStore
         });
     }
 
-    private <T> T measured(String operation, Supplier<T> action) {
+    <T> T measured(String operation, Supplier<T> action) {
         if (metrics == null) {
             return withLock(action);
         }
@@ -657,11 +671,15 @@ public final class PostgresqlPendingMessageStore
             reason = failure instanceof OutboundStorageException storage ? storage.reason().name() : "OTHER";
             throw failure;
         } finally {
-            String result = outcome;
-            String failureReason = reason;
-            timers.computeIfAbsent(operation + '/' + result + '/' + failureReason, ignored -> Timer.builder(OPERATION_METRIC)
-                            .description("PostgreSQL pending operation latency including lock wait")
-                            .tags("backend", "postgresql", "operation", operation, "outcome", result, "reason", failureReason)
+            recordOperation(operation, started, outcome, reason);
+        }
+    }
+
+    void recordOperation(String operation, long started, String outcome, String reason) {
+        if (metrics != null) {
+            timers.computeIfAbsent(operation + '/' + outcome + '/' + reason, ignored -> Timer.builder(OPERATION_METRIC)
+                            .description("PostgreSQL outbound operation latency including lock wait")
+                            .tags("backend", "postgresql", "operation", operation, "outcome", outcome, "reason", reason)
                             .register(metrics))
                     .record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
         }
