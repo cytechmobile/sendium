@@ -92,12 +92,19 @@ class RunTests(unittest.TestCase):
         database_outputs = {name for name in TEMPLATE["Outputs"] if name.startswith("Database")}
         self.assertEqual(database_outputs, {"DatabaseIdentifier", "DatabaseAddress", "DatabasePort", "DatabaseName", "DatabaseCredentialsArn"})
         for storage in ("file", "memory", "postgresql"):
-            for name in databases:
-                condition = RESOURCES[name]["Condition"]
-                self.assertEqual(resolve(TEMPLATE["Conditions"][condition], {"DlrStorage": storage}), storage == "postgresql")
-            for name in database_outputs:
-                condition = TEMPLATE["Outputs"][name]["Condition"]
-                self.assertEqual(resolve(TEMPLATE["Conditions"][condition], {"DlrStorage": storage}), storage == "postgresql")
+            for pending in ("memory", "file", "postgresql"):
+                settings = {"DlrStorage": storage, "PendingBackend": pending}
+                required = storage == "postgresql" or pending == "postgresql"
+                for name in databases:
+                    condition = RESOURCES[name]["Condition"]
+                    self.assertEqual(resolve(TEMPLATE["Conditions"][condition], settings), required)
+                for name in database_outputs:
+                    condition = TEMPLATE["Outputs"][name]["Condition"]
+                    self.assertEqual(resolve(TEMPLATE["Conditions"][condition], settings), required)
+                self.assertEqual(resolve(TEMPLATE["Rules"]["PostgreSQLRequiresEngineVersion"]["RuleCondition"], settings), required)
+                for role in ("SendiumRole", "HarnessRole"):
+                    secret_access = any(statement.get("Sid") == "ReadOwnDatabaseCredentials" for statement in statements(role, settings))
+                    self.assertEqual(secret_access, required and role == "SendiumRole")
         self.assertEqual({name for name, resource in RESOURCES.items()
                           if resource["Type"].startswith(("AWS::RDS::", "AWS::SecretsManager::"))}, databases)
 

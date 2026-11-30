@@ -1,7 +1,7 @@
 # Protected AWS execution
 
 The `aws-execution` job consumes verified build inputs through `run_aws.py`. It
-checks out the exact maintained controller SHA, installs dependencies and downloads
+checks out the exact selected controller SHA, installs dependencies and downloads
 artifacts before assuming AWS credentials. Application/harness builds remain on
 separate unprivileged GitHub-hosted runners.
 
@@ -11,8 +11,29 @@ native-architecture build packages binaries and dependencies; only the harness
 needs a JRE. PostgreSQL 17, verified TLS, the schema compatibility identity column,
 two-process readiness handoff and `kannel` sampling are described in the
 [deployment profile](../deployment/README.md#kannel-aws-deployment-profile).
-The complete controller/workflow integration must be merged to the default branch
-before Kannel dispatch; the branch selector does not override maintained code.
+The selected controller/workflow must contain the complete Kannel integration;
+`application_branch` alone does not override controller code.
+
+## Pre-merge controller selection
+
+By default, preparation snapshots the repository's default branch. The optional
+`controller_revision` input instead selects a reviewed full lowercase 40-character commit
+SHA from this repository. Branch names, tags, abbreviated SHAs and a mismatch with the
+resolved checkout are rejected. The checkout is pinned once and reused by every consumer;
+application, controller/harness and workflow revisions remain independently recorded.
+
+To test unmerged tooling, dispatch the workflow from a reviewed integration branch containing
+the workflow changes and supply its commit SHA as `controller_revision`. GitHub still requires
+the workflow file to exist on the default branch, but does not require these changes to be merged.
+Both `sendium-performance` and `sendium-performance-recovery` must allow the dispatch branch.
+Use an already permitted branch or request a narrow branch-policy change, never disable gates.
+
+This is an explicit trust choice: the selected controller executes with the existing AWS roles.
+Review the controller **and workflow definition** before dispatch, not only the application.
+The preparation summary displays their exact revisions before provisioning approval.
+Maintainers approval for execution, the separate recovery environment, restricted archive role,
+credential-free builds and OIDC boundaries are unchanged. Recovery/archive paths can run without
+a second review, so provisioning approval alone is not a sandbox for unreviewed controller code.
 
 ## Protected environment configuration
 

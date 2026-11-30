@@ -12,7 +12,8 @@ from test_native_deployment import native_state
 
 class PendingStorageTests(unittest.TestCase):
     def test_full_profiles_reach_all_gateway_settings_and_effective_evidence(self):
-        profiles = ("memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file")
+        profiles = ("memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file",
+                    "postgresql/memory/memory", "postgresql/postgresql/memory", "postgresql/memory/postgresql", "postgresql/postgresql/postgresql")
         for runtime in ("jvm", "native"):
             for profile in profiles:
                 with self.subTest(runtime=runtime, profile=profile), tempfile.TemporaryDirectory() as directory:
@@ -33,7 +34,8 @@ class PendingStorageTests(unittest.TestCase):
     def test_profiles_reach_gateway_documents_and_report_context_for_both_runtimes_and_ingresses(self):
         for runtime in ("jvm", "native"):
             for ingress in ("http", "smpp"):
-                for profile in ("memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file"):
+                for profile in ("memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file",
+                                "postgresql/memory/memory", "postgresql/postgresql/memory", "postgresql/memory/postgresql", "postgresql/postgresql/postgresql"):
                     backend = profile.split("/")[0]
                     with self.subTest(runtime=runtime, ingress=ingress, profile=profile):
                         state = native_state() if runtime == "native" else staged()
@@ -85,7 +87,10 @@ class PendingStorageTests(unittest.TestCase):
                          {"pendingBackend": "file", "benchmarkTarget": "kannel"},
                          {"messageStorageProfile": "memory/file/file"},
                          {"messageStorageProfile": "file/file/file", "pendingBackend": "memory"},
-                         {"messageStorageProfile": "file/file/file", "source": "harness"},
-                         {"messageStorageProfile": "file/file/file", "benchmarkTarget": "kannel"}):
+                          {"messageStorageProfile": "file/file/file", "source": "harness"},
+                          {"messageStorageProfile": "file/file/file", "benchmarkTarget": "kannel"},
+                          {"messageStorageProfile": "postgresql/memory/memory", "source": "harness"},
+                          {"messageStorageProfile": "postgresql/memory/memory", "benchmarkTarget": "kannel"},
+                          {"messageStorageProfile": "postgresql/file/postgresql"}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 Node({**document, **changes}, aws=object())
