@@ -20,14 +20,15 @@ reviewers, with separate read-only and deletion-only roles. See
 ## Inputs and defaults
 
 GitHub's [current workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_dispatchinputs)
-allows 25 top-level dispatch inputs (checked 2026-10-16). The form exposes 14 inputs
+allows 25 top-level dispatch inputs (checked 2026-10-16). The form exposes 15 inputs
 (13 required), with worker TPS and maximum drain controlled by the preset instead.
 
 | Input | Default | Validation |
 |---|---:|---|
 | `benchmark_target` | `sendium` | `sendium` or `kannel`; one target per dispatch |
 | `application_runtime` | `jvm` | Sendium: `jvm` or `native`; leave `jvm` for Kannel, which uses its C runtime |
-| `application_branch` | blank | Sendium branch to resolve to an exact application SHA; blank uses the dispatch branch. Controller remains on the default branch. |
+| `application_branch` | blank | Sendium branch to resolve to an exact application SHA; blank uses the dispatch branch. Independent of controller/harness selection. |
+| `controller_revision` | blank | Reviewed, full lowercase 40-character controller/harness commit SHA from this repository; blank snapshots the default branch. This code executes with AWS roles. |
 | `storage_profile` | `memory/memory/memory` | Sendium pending/selected/routed: existing memory/file profiles or any of the four [PostgreSQL profiles](#postgresql-outbound-storage). Leave the default for Kannel. |
 | `dlr_storage` | `postgresql` | Sendium DLR storage: `postgresql`, `file` or `memory`. Leave the default for Kannel. |
 | `ingress_mode` | `http` | Sendium: `http` or `smpp`; Kannel: HTTP only |
@@ -61,7 +62,7 @@ types, invalid durations/delays and non-finite values fail preparation.
 
 - **Sendium application:** use the original dispatch `github.sha`, not a subsequent lookup
   of the moving branch. Record the branch/ref and exact source SHA.
-- **Harness/controller:** snapshot the maintained default branch once in the
+- **Harness/controller:** snapshot the default branch, or explicit `controller_revision`, once in the
   validation job, record its Git SHA and pin every later control/harness checkout
   to that SHA. Record `harnessRevision` separately from `applicationCommit`.
 - **Kannel application:** build the pinned upstream archive and selected build
@@ -85,14 +86,13 @@ types, invalid durations/delays and non-finite values fail preparation.
   executes neither the selected application nor a downloaded harness. Privileged
   orchestration likewise must not execute those artifacts.
 
-## Running Kannel after merge
+## Running Kannel
 
-The controller/harness policy remains **default-branch-only**. Merge the complete
-workflow/controller changes to `main` before using the new target; dispatching an
-unmerged feature branch would still load the old maintained controller. No
-controller-revision override is introduced.
+The default controller/harness source is the default branch. Pre-merge tooling verification
+can instead select a reviewed exact `controller_revision` from a compatible integration
+branch as described in [protected execution](AWS_EXECUTION.md#pre-merge-controller-selection).
 
-After merge, dispatch **Performance Tests**, choose `benchmark_target: kannel`,
+Dispatch **Performance Tests**, choose `benchmark_target: kannel`,
 `ingress_mode: http`, and leave `application_runtime: jvm` (the Sendium-only
 selector). Keep both instance types at `t4g.small`. Other workload controls use
 the same preset and generator. Kannel forwards to the same SMPP simulator and
@@ -173,11 +173,26 @@ backend selectors to the application and creates no filesystem pending spool for
 Effective configuration and results preserve the exact profile separately from the DLR backend,
 including failed/unavailable reports; unresolved database state is not reported as database-free.
 
-The application and maintained harness must include PR #430's shared `sendium` datasource
-configuration before execution (normally merge that prerequisite first). This tooling does not
-duplicate those application/harness changes or migrate older artifacts. Then merge this controller
-update to `main`, dispatch from `main`, and select the desired compatible `application_branch`,
-profile and workload. The existing pool maximum of 10 is unchanged; outbound holds one session,
+The application and selected harness must include PR #430's shared `sendium` datasource
+configuration before execution. This tooling does not duplicate those application/harness changes
+or migrate older artifacts. Neither PR needs to be merged to `main` to benchmark:
+
+1. Publish a reviewed `perf/*` integration branch containing the application and tooling changes.
+2. Select that branch in **Use workflow from**, so the workflow definition includes these inputs.
+3. Set `controller_revision` to that integration commit's full SHA. Leave `application_branch`
+   blank to build the same dispatch commit, or select a compatible application branch explicitly.
+4. Choose the profile/workload and review all three source identities in the preparation summary
+   before approving AWS execution. Keep the integration branch unchanged during the run.
+
+Selecting only `application_branch` does not change the controller/harness: blank
+`controller_revision` still uses default-branch code. All later jobs use the captured controller
+SHA, including builds, provisioning, reporting, recovery and archive. The selected workflow
+branch must be allowed in both protected environments; do not widen permissions to all branches.
+The controller is executable privileged code, not just benchmark input: review it and the
+workflow before dispatch, including recovery/archive paths that have no separate reviewer gate.
+See [the execution security boundary](AWS_EXECUTION.md#pre-merge-controller-selection).
+
+The existing pool maximum of 10 is unchanged; outbound holds one session,
 leaving the remaining pool capacity for DLR work.
 
 No new traffic matrix, recovery workload, memory limit, database tuning or automatic benchmark

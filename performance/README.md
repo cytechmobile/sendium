@@ -89,8 +89,10 @@ PostgreSQL outbound profiles are `postgresql/memory/memory`, `postgresql/postgre
 `postgresql/memory/postgresql` and `postgresql/postgresql/postgresql`. File/PostgreSQL mixes are
 rejected. A single run-owned PostgreSQL database is provisioned when either outbound storage
 or DLR storage needs it, including PostgreSQL outbound with file/memory DLRs.
-The selected application and maintained harness must include the shared-datasource changes
+The selected application and harness must include the shared-datasource changes
 from PR #430 before using these profiles; a selector does not retrofit older application builds.
+Pre-merge runs can use a reviewed integration branch and its exact `controller_revision`;
+neither PR needs to merge first.
 See the [workflow instructions](workflow/README.md#postgresql-outbound-storage).
 
 The **Use workflow from** branch selector determines the application revision

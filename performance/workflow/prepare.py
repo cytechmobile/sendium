@@ -77,7 +77,7 @@ def boolean(value):
 
 
 def normalize(inputs, context, preset):
-    allowed = set(INPUT_FIELDS) | {"ingress_mode", "sendium_instance_type", "harness_instance_type", "dlr_enabled", "application_runtime", "benchmark_target", "storage_profile", "dlr_storage", "application_branch"}
+    allowed = set(INPUT_FIELDS) | {"ingress_mode", "sendium_instance_type", "harness_instance_type", "dlr_enabled", "application_runtime", "benchmark_target", "storage_profile", "dlr_storage", "application_branch", "controller_revision"}
     require(isinstance(inputs, dict) and set(inputs) <= allowed, "Unknown dispatch input")
     result = json.loads(json.dumps(preset))
     mode = inputs.get("application_runtime", runtime_mode(result))
@@ -108,6 +108,10 @@ def normalize(inputs, context, preset):
     require(math.isfinite(workload["offeredMessagesPerSecond"]), "Non-finite offered rate")
     for key in ("applicationCommit", "controllerRevision", "workflowRevision"):
         require(isinstance(context.get(key), str) and re.fullmatch(r"[a-f0-9]{40}", context[key]), "Exact commit SHA required")
+    controller = inputs.get("controller_revision", "")
+    require(isinstance(controller, str) and (not controller or
+            re.fullmatch(r"[a-f0-9]{40}", controller) and controller == context["controllerRevision"]),
+            "Controller revision must be an exact commit SHA matching resolved source")
     require(isinstance(context.get("ref"), str) and context["ref"].startswith("refs/heads/") and len(context["ref"]) > 11
             and not any(ord(character) < 32 for character in context["ref"]), "Select an application branch using Run workflow")
     branch = inputs.get("application_branch", "")
