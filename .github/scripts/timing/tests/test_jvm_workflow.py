@@ -1,5 +1,6 @@
 """Guard reporting integration without adding a YAML dependency to CI."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -21,6 +22,56 @@ def step(name):
 
 
 class JvmWorkflowTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "Execute Actions bash on POSIX")
+    def test_isolated_smoke_commands_preserve_modes_and_arguments(self):
+        self.check_smoke_scripts(None)
+
+    @unittest.skipUnless(os.name == "posix", "Execute Actions bash on POSIX")
+    def test_isolated_smoke_failure_stops_later_modes(self):
+        for backend in ("postgresql", "file", "memory", "disabled"):
+            self.check_smoke_scripts(backend)
+
+    def check_smoke_scripts(self, failed_backend):
+        workflows = (
+            (WORKFLOW, "Test packaged DLR modes and default memory capacity on JVM", 4),
+            (ROOT / ".github/workflows/native_e2e.yml", "Run native E2E smoke tests", 3),
+        )
+        modes = ["postgresql", "file", "memory", "disabled"]
+        for workflow, name, compile_count in workflows:
+            with self.subTest(workflow=workflow.name, failed_backend=failed_backend), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                match = re.search(r"(?ms)^      - name: " + re.escape(name) + r"\n(.*?)(?=^      - |\Z)",
+                                  workflow.read_text(encoding="utf-8"))
+                script = textwrap.dedent(match.group(1).split("run: |\n", 1)[1])
+                executable = root / "mvnw"
+                executable.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import json, os, sys\n"
+                    "backend = os.environ.get('SENDIUM_E2E_DLR_BACKEND', 'postgresql')\n"
+                    "with open(os.environ['COMMAND_LOG'], 'a') as stream:\n"
+                    "    stream.write(json.dumps({'backend': backend, 'args': sys.argv[1:]}) + '\\n')\n"
+                    "raise SystemExit(37 if backend == os.environ.get('FAIL_BACKEND') else 0)\n")
+                executable.chmod(0o755)
+                log = root / "commands.jsonl"
+                result = subprocess.run(["bash", "-e", "-c", script], cwd=root,
+                                        env={**os.environ, "JAVA_HOME": "/selected java 25",
+                                             "COMMAND_LOG": str(log), "FAIL_BACKEND": failed_backend or "",
+                                             "SENDIUM_E2E_DLR_BACKEND": "postgresql"},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 37 if failed_backend else 0, result.stdout + result.stderr)
+                commands = [json.loads(line) for line in log.read_text().splitlines()]
+                expected = modes[:modes.index(failed_backend) + 1] if failed_backend else modes
+                self.assertEqual([entry["backend"] for entry in commands], expected)
+                for entry in commands:
+                    arguments = entry["args"]
+                    self.assertIn("org.codehaus.mojo:exec-maven-plugin:3.5.1:exec", arguments)
+                    self.assertIn("-Dexec.executable=/selected java 25/bin/java", arguments)
+                    self.assertIn("-Dexec.args=-classpath %classpath utils.NativeE2eSmoke", arguments)
+                    self.assertIn("-Dexec.classpathScope=test", arguments)
+                    self.assertNotIn("-Dexec.cleanupDaemonThreads=false", arguments)
+                if not failed_backend:
+                    self.assertEqual(sum("test-compile" in entry["args"] for entry in commands), compile_count)
+
     def test_reporting_failure_preserves_verification_and_diagnostics(self):
         for name in ("Publish JVM timing summary", "Upload JVM timing artifacts"):
             body = step(name)

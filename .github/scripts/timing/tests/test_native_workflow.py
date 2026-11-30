@@ -64,7 +64,7 @@ class NativeWorkflowTests(unittest.TestCase):
         smoke = step("Run native E2E smoke tests")
         self.assertIn("for backend in memory disabled; do", smoke)
         self.assertIn("SENDIUM_E2E_DLR_BACKEND=file", smoke)
-        self.assertEqual(smoke.count("-Dexec.mainClass=utils.NativeE2eSmoke"), 3)
+        self.assertEqual(smoke.count("-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"), 3)
         self.assertNotIn("max-parallel", workflow)
 
     @unittest.skipUnless(os.name == "posix", "Execute Actions bash on POSIX")

@@ -139,21 +139,25 @@ jobs:
           SENDIUM_E2E_TIMING_FILE: ${{ runner.temp }}/jvm-scenarios.tsv
           SENDIUM_E2E_TIMING_RUNTIME: jvm
         run: |
-          ./mvnw -B -pl sendium-core -DskipTests test-compile org.codehaus.mojo:exec-maven-plugin:3.5.1:java \
+          # Isolate the harness so Maven does not wait on dependency-owned daemon threads after main returns.
+          ./mvnw -B -pl sendium-core -DskipTests test-compile org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
             -Dexec.classpathScope=test \
-            -Dexec.mainClass=utils.NativeE2eSmoke
+            "-Dexec.executable=$JAVA_HOME/bin/java" \
+            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
           # File mode passes no PostgreSQL settings to the container and uses a retained DLR volume.
           SENDIUM_E2E_DLR_BACKEND=file ./mvnw -B -pl sendium-core -DskipTests test-compile \
-            org.codehaus.mojo:exec-maven-plugin:3.5.1:java \
+            org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
             -Dexec.classpathScope=test \
-            -Dexec.mainClass=utils.NativeE2eSmoke
+            "-Dexec.executable=$JAVA_HOME/bin/java" \
+            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
           # Run sequentially: all modes share the harness HTTP and SMPP ports.
           # Memory includes the 100,000-entry full-application proof at a fixed 512 MiB G1 heap.
           for backend in memory disabled; do
             SENDIUM_E2E_DLR_BACKEND="$backend" ./mvnw -B -pl sendium-core -DskipTests test-compile \
-              org.codehaus.mojo:exec-maven-plugin:3.5.1:java \
+              org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
               -Dexec.classpathScope=test \
-              -Dexec.mainClass=utils.NativeE2eSmoke
+              "-Dexec.executable=$JAVA_HOME/bin/java" \
+              "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
           done
       - name: Test JVM timing collectors
         env:
