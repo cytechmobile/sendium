@@ -114,6 +114,31 @@ database before resuming ingress. Never copy a subset of ownership tables or res
 An unexpected legacy `sendium_dlr` namespace must be investigated, not silently ignored/dropped.
 No legacy-data conversion is supplied.
 
+Use database roles scoped to this schema/database rather than a superuser. The effective Flyway
+migration role needs the DDL permissions required by the shipped migrations and access to its
+history table; the runtime role needs `CONNECT`, schema `USAGE`, table reads/writes and sequence
+usage for source/execution/multipart/DLR processing. Outbound also takes a session advisory lock.
+If separating migration and runtime credentials, provision both deliberately and verify the named
+Flyway/datasource configuration before deployment; removing DDL privileges from the startup
+migration role is not a supported way to skip migration. Backup access must read all relevant
+tables, sequences and history consistently. Restore privileges apply to the isolated destination.
+The qualification fixture uses administrative synthetic test credentials, not a proof of your
+production role grants.
+
+For a stopped-application logical backup/restore check:
+
+1. Stop ingress and all application/DLR writers for the database; pausing only routing is insufficient.
+   Keep PostgreSQL running for `pg_dump`. Preserve the original database.
+2. Use a protected PostgreSQL service/password-file configuration, not passwords in command-line
+   arguments. Take a whole-database custom-format dump, for example
+   `PGSERVICE=sendium-backup pg_dump --format=custom --file=sendium.dump`.
+3. Restore into a separate, empty database with compatible software, for example
+   `PGSERVICE=sendium-restore pg_restore --exit-on-error --dbname=sendium-restored sendium.dump`.
+   Restrict access to the dump because it includes accepted message content.
+4. Validate Flyway history, recover using the original profile, check recorded assignments and
+   outstanding DLR state, and verify terminal cleanup. Do not alter the original database during
+   this check or reset migration history. Resume real ingress only after the restore is verified.
+
 Before changing backend/profile or reverting to an older binary, stop ingress and drain all
 outbound work and required handoffs; account for the independent DLR lifecycle too. Changing selectors
 does not migrate data. If draining is impossible, stop processing and preserve the database, backups
@@ -131,7 +156,7 @@ Routed operations use fixed `routed_open`, `routed_attach`, `routed_record`, `ro
 `routed_forget`, `routed_profile` and `routed_close` labels. Startup source validation is a traversal;
 recurring destination refills are indexed and limited, not a whole-backlog payload load.
 
-## Packaged JVM restart proof
+## Packaged restart and mixed-traffic qualification
 
 The existing smoke runner accepts:
 
@@ -141,12 +166,26 @@ SENDIUM_E2E_PENDING_RESTART=true
 SENDIUM_E2E_DLR_BACKEND=postgresql
 ```
 
-Use a dedicated test database and an explicitly selected JVM image via `SENDIUM_E2E_IMAGE`.
+Use a dedicated test database and an explicitly selected fresh JVM/native image via `SENDIUM_E2E_IMAGE`.
+The storage selector accepts each of the four PostgreSQL profiles in the table above.
 The runner uses `SENDIUM_POSTGRESQL_*` settings, checks committed sources from a separate JDBC
 connection, forcibly replaces the paused application container, then verifies HTTP, ordinary SMPP,
 multipart duplicate ownership, provider payloads, DLR handoffs and terminal cleanup.
 For host-side probes it maps `host.docker.internal` in the JDBC URL to `localhost`.
-This proof is not a native-image matrix, large-backlog qualification or a throughput SLO.
-The current smoke selector still covers only PostgreSQL pending with memory selected/routed stages;
-selected/routed restart behavior is covered by store and standalone integration tests. Packaged
-selected/routed qualification is a separate gate, not a claim made by this pending-only proof.
+PostgreSQL selected/routed profiles also inspect committed stage identities. Routed profiles gate
+new routing after replacement, proving that the recorded destination can dispatch without rerouting.
+The runner waits for all five outbound tables to drain; independent final handset receipts are not
+outbound cleanup.
+
+After replacement, the runner requires the ordinary HTTP and SMPP sources to complete while
+both accepted occurrences of the incomplete first multipart part remain retained. Only then does
+it send the final ordinal and require the aggregate and duplicate ownership to drain. This proves
+ordinary progress does not wait for multipart completion.
+
+Core qualification separately records `EXPLAIN (ANALYZE, BUFFERS)` and hydrated-envelope counts at
+10,000/100,000 sources, forced-process cuts, shared-pool failures and isolated backup/restore.
+The scale datasets are indexed-retrieval samples, not PostgreSQL capacity defaults or a fixed-heap
+promise. The 100,000-entry/512 MiB memory-DLR capacity proof belongs to that backend and is not a
+mandatory PostgreSQL end-to-end drain gate. Shipped pending capacity still defaults to 10,000.
+Fresh native restart scenarios remain a separate gate; a JVM result does not establish native
+format compatibility. Never run the smoke runner against a production database.

@@ -97,6 +97,14 @@ class NativeE2eSmokeTest {
                 .hasMessage("Durable smoke profiles require SENDIUM_E2E_PENDING_RESTART=true");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"postgresql/postgresql/memory", "postgresql/memory/postgresql", "postgresql/postgresql/postgresql"})
+    void postgresqlExecutionProfilesRequireTheRestartProof(String profile) {
+        assertThat(NativeE2eSmoke.storageProfile(profile, true)).isEqualTo(profile);
+        assertThatThrownBy(() -> NativeE2eSmoke.storageProfile(profile, false))
+                .hasMessage("Durable smoke profiles require SENDIUM_E2E_PENDING_RESTART=true");
+    }
+
     @Test
     void dlrBackendDefaultsToThePostgresqlSmoke() {
         assertThat(NativeE2eSmoke.dlrBackend(null, false)).isEqualTo("postgresql");

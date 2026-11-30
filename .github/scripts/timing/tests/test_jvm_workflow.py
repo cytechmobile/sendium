@@ -112,11 +112,11 @@ class JvmWorkflowTests(unittest.TestCase):
     def test_existing_modes_and_policy_are_preserved(self):
         workflow = WORKFLOW.read_text()
         self.assertIn("os: [ubuntu-latest, macos-latest]", workflow)
-        self.assertIn("needs: [quick-start, tests]", workflow)
+        self.assertIn("needs: [quick-start, tests, durable-storage-jvm]", workflow)
         self.assertIn("branches: [main]", workflow)
         smoke = step("Test packaged DLR modes and default memory capacity on JVM")
         self.assertIn("for backend in memory disabled; do", smoke)
-        self.assertIn("SENDIUM_E2E_DLR_BACKEND=file", smoke)
+        self.assertIn("SENDIUM_E2E_DLR_BACKEND='file'", smoke)
         self.assertIn("100,000-entry", smoke)
 
     def test_scenario_reporting_is_advisory_and_uses_existing_artifact(self):
@@ -131,7 +131,24 @@ class JvmWorkflowTests(unittest.TestCase):
         for backend in ("postgresql", "file", "memory", "disabled"):
             self.assertIn(f"--expected-backend {backend}", publish)
         self.assertLess(WORKFLOW.read_text().index("Publish packaged JVM scenario timings"),
-                        WORKFLOW.read_text().index("Upload JVM timing artifacts"))
+                        WORKFLOW.read_text().index("Upload JVM scenario timing artifacts"))
+
+    def test_build_and_scenario_reports_stay_with_their_producing_jobs(self):
+        workflow = WORKFLOW.read_text()
+        producer = workflow.split("  build-jvm:\n", 1)[1].split("\n  tests:\n", 1)[0]
+        consumer = workflow.split("  tests:\n", 1)[1].split("\n  durable-storage-jvm:\n", 1)[0]
+        self.assertIn("Publish JVM timing summary", producer)
+        self.assertIn("Upload JVM timing artifacts", producer)
+        self.assertNotIn("steps.backend_build.", consumer)
+        self.assertNotIn("Publish packaged JVM scenario timings", producer)
+        self.assertIn("Publish packaged JVM scenario timings", consumer)
+        self.assertIn("name: timing-jvm-scenarios-", consumer)
+        self.assertIn("retention-days: 30", step("Upload JVM scenario timing artifacts"))
+        durable = workflow.split("  durable-storage-jvm:\n", 1)[1].split("\n  automerge-dependabot:\n", 1)[0]
+        self.assertIn("needs: [classify, build-jvm]", durable)
+        self.assertIn("org.codehaus.mojo:exec-maven-plugin:3.5.1:exec", durable)
+        self.assertIn('"-Dexec.executable=$JAVA_HOME/bin/java"', durable)
+        self.assertNotIn(":3.5.1:java", durable)
 
 
 if __name__ == "__main__":
