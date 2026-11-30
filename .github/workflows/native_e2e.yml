@@ -266,6 +266,8 @@ jobs:
           SENDIUM_POSTGRESQL_JDBC_URL: jdbc:postgresql://host.docker.internal:5432/sendium
           SENDIUM_POSTGRESQL_USERNAME: sendium
           SENDIUM_POSTGRESQL_PASSWORD: sendium-test
+          SENDIUM_E2E_TIMING_FILE: ${{ runner.temp }}/durable-native-scenarios.tsv
+          SENDIUM_E2E_TIMING_RUNTIME: native
         run: |
           # Separate runner/database from native-e2e; profiles within this job remain sequential.
           for profile in file/memory/memory file/file/memory file/memory/file file/file/file \
@@ -275,3 +277,26 @@ jobs:
               -Dexec.classpathScope=test "-Dexec.executable=$JAVA_HOME/bin/java" \
               "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
           done
+      - name: Publish durable native scenario timings
+        if: always()
+        continue-on-error: true
+        env:
+          TIMING_RUNNER_LABEL: ubuntu-latest
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 .github/scripts/timing/scenario_reports.py \
+            --input "$RUNNER_TEMP/durable-native-scenarios.tsv" \
+            --output "$RUNNER_TEMP/durable-native-timing" \
+            --expected-profile file/memory/memory --expected-profile file/file/memory \
+            --expected-profile file/memory/file --expected-profile file/file/file \
+            --expected-profile postgresql/memory/memory --expected-profile postgresql/postgresql/memory \
+            --expected-profile postgresql/memory/postgresql --expected-profile postgresql/postgresql/postgresql
+      - name: Upload durable native timing artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: timing-durable-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/durable-native-timing/
+          if-no-files-found: warn
+          retention-days: 30

@@ -82,7 +82,7 @@ public class NativeE2eSmoke {
     private static final boolean FILE_DLR = DLR_BACKEND.equals("file");
     private static final boolean MEMORY_DLR = DLR_BACKEND.equals("memory");
     private static final boolean DISABLED_DLR = DLR_BACKEND.equals("disabled");
-    private static final ScenarioTiming TIMING = ScenarioTiming.fromEnvironment(DLR_BACKEND);
+    private static final ScenarioTiming TIMING = ScenarioTiming.fromEnvironment(DLR_BACKEND, PENDING_RESTART ? STORAGE_PROFILE : null);
 
     static String dlrBackend(String configured, boolean pendingRestart) {
         String backend = configured == null ? "postgresql" : configured;
