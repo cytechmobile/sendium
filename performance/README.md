@@ -10,7 +10,8 @@ The test tool submits messages to Sendium through HTTP or SMPP. Sendium routes a
 forwards them to the tool's simulated SMPP provider. The provider returns
 submission responses and, when requested, successful delivery receipts after
 configurable delays. Sendium uses PostgreSQL to persist and correlate DLR data,
-then forwards the receipts back to the test tool through HTTP or SMPP.
+then forwards the receipts back to the test tool through HTTP or SMPP. PostgreSQL can also
+store outbound messages when a PostgreSQL message-storage profile is selected.
 
 The code calls the complete test tool a **test harness**. The simulated provider
 is only one part of it; the other parts generate traffic, receive DLRs and record
@@ -24,7 +25,7 @@ flowchart LR
         Receiver["DLR receiver"]
     end
     Sendium["Sendium application"]
-    Database[("PostgreSQL: DLR storage")]
+    Database[("PostgreSQL: outbound and/or DLR storage")]
 
     Client -->|HTTP or SMPP messages| Sendium
     Sendium -->|Outgoing SMPP| Provider
@@ -48,7 +49,7 @@ Each run has three traffic phases:
 |---|---|
 | **Test-tool EC2** | Generates traffic, simulates the provider, receives forwarded DLRs, and records message counts and timing. These roles share one process. |
 | **Sendium EC2** | Runs the selected application version, separately from the test tool. |
-| **RDS PostgreSQL** | Persists delivery-report data and provider-message correlations. |
+| **RDS PostgreSQL** | Persists outbound state and/or delivery-report data according to the selected storage backends. Not provisioned when neither needs PostgreSQL. |
 | **Private networking** | Connects the nodes, database and AWS management services without public instance IPs. |
 | **GitHub Actions and AWS orchestration** | Build the exact application/test-tool revisions, provision resources, execute through Systems Manager, collect evidence, clean up and publish reports. |
 | **Expiry service** | Independently attempts cleanup of expired or abandoned runs if normal cleanup did not complete. |
@@ -71,6 +72,8 @@ the following inputs. Each run tests one gateway and one ingress protocol.
 | `benchmark_target` | `sendium` | Selects Sendium or Kannel. Kannel supports HTTP ingress and uses its C runtime with PostgreSQL-backed DLR storage. |
 | `application_runtime` | `jvm` | Runs Sendium as JVM Java or a compiled `native` executable. Leave `jvm` for Kannel, which uses C; the test tool remains JVM-based. |
 | `ingress_mode` | `http` | Sendium supports `http` or `smpp`; Kannel supports HTTP ingress only. Both gateways connect to the provider over SMPP. |
+| `storage_profile` | `memory/memory/memory` | Sendium pending/selected/routed backends: the existing memory/file profiles or one of the four PostgreSQL profiles below. Leave the default for Kannel. |
+| `dlr_storage` | `postgresql` | Independent DLR backend: `postgresql`, `file` or `memory`. Leave the default for Kannel. |
 | `sendium_instance_type` | `t4g.small` | EC2 instance type for the gateway, whether Sendium or Kannel. |
 | `harness_instance_type` | `t4g.small` | EC2 instance type for the test tool, including the generator, simulated provider and DLR receiver. |
 | `offered_rate` | `30` | Average messages per second the generator attempts to submit to the selected gateway; positive fractional rates are supported. |
@@ -81,6 +84,14 @@ the following inputs. Each run tests one gateway and one ingress protocol.
 | `dlr_enabled` | `true` | Whether messages request delivery receipts and the test checks their return. Keep enabled for DLR-inclusive performance comparisons. |
 | `provider_response_delay_ms` | `5` | Intentional delay before the simulated provider sends its submission response: 0–10,000 milliseconds. |
 | `provider_dlr_delay_ms` | `1000` | Intentional delay from provider response completion to simulated DLR generation: 0–60,000 milliseconds. It is separate from Sendium's receipt-forwarding time. |
+
+PostgreSQL outbound profiles are `postgresql/memory/memory`, `postgresql/postgresql/memory`,
+`postgresql/memory/postgresql` and `postgresql/postgresql/postgresql`. File/PostgreSQL mixes are
+rejected. A single run-owned PostgreSQL database is provisioned when either outbound storage
+or DLR storage needs it, including PostgreSQL outbound with file/memory DLRs.
+The selected application and maintained harness must include the shared-datasource changes
+from PR #430 before using these profiles; a selector does not retrofit older application builds.
+See the [workflow instructions](workflow/README.md#postgresql-outbound-storage).
 
 The **Use workflow from** branch selector determines the application revision
 being tested. The maintained test tool and controller are pinned separately from

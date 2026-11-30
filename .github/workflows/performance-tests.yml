@@ -30,7 +30,7 @@ on:
       storage_profile:
         description: 'Sendium pending/selected/routed storage (leave memory/memory/memory for Kannel)'
         type: choice
-        options: [memory/memory/memory, file/memory/memory, file/file/memory, file/memory/file, file/file/file]
+        options: [memory/memory/memory, file/memory/memory, file/file/memory, file/memory/file, file/file/file, postgresql/memory/memory, postgresql/postgresql/memory, postgresql/memory/postgresql, postgresql/postgresql/postgresql]
         default: memory/memory/memory
         required: true
       dlr_storage:
@@ -136,7 +136,8 @@ jobs:
           DISPATCH_INPUTS_JSON: ${{ toJSON(inputs) }}
           APPLICATION_BRANCH: ${{ inputs.application_branch }}
         run: |
-          export APPLICATION_SHA="$(git -C application-source rev-parse HEAD)"
+          APPLICATION_SHA="$(git -C application-source rev-parse HEAD)"
+          export APPLICATION_SHA
           export APPLICATION_REF="$GITHUB_REF"
           if [ -n "$APPLICATION_BRANCH" ]; then
             export APPLICATION_REF="refs/heads/$APPLICATION_BRANCH"

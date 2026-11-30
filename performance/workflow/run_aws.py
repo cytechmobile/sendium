@@ -61,8 +61,9 @@ def create_stack(aws, plan, staged, resolved, boot, partition, directory, clock=
     parameters = {"ResourcePrefix": prefix[:-5], "Repository": plan["repository"], "RunIdentity": plan["runIdentity"],
                   "ExpiresAt": staged["expiresAt"], "ArtifactBucketName": staged["bucket"], "RuntimeBoundaryArn": boot["RuntimeBoundaryArn"],
                   "PrimaryAvailabilityZone": resolved["placement"]["primary"], "SecondaryAvailabilityZone": resolved["placement"]["secondary"],
-                  "S3PrefixListId": resolved["s3PrefixListId"], "DlrStorage": prepare.dlr_storage(staged["preset"]["runtime"])}
-    if parameters["DlrStorage"] == "postgresql":
+                  "S3PrefixListId": resolved["s3PrefixListId"], "DlrStorage": prepare.dlr_storage(staged["preset"]["runtime"]),
+                  "PendingBackend": prepare.storage_profile(staged["preset"]["runtime"]).split("/")[0]}
+    if prepare.requires_postgresql(staged["preset"]["runtime"]):
         parameters.update(DatabaseInstanceType=resolved["database"]["instanceType"],
                           DatabaseEngineVersion=resolved["database"]["engineVersion"])
     for source, node in resolved["nodes"].items():
@@ -126,7 +127,7 @@ def run(aws, downloads, request, inputs, bundles, settings, directory, verify_bu
         resolved["runtime"] = details
         prepare.write(directory / "resolution.json", resolved)
         preset = deepcopy(request["preset"])
-        if prepare.dlr_storage(preset["runtime"]) == "postgresql":
+        if prepare.requires_postgresql(preset["runtime"]):
             preset["database"]["engineVersion"] = resolved["database"]["engineVersion"]
         preset["runtime"]["java"]["release"] = details["java"]["harness"]["release"]
         artifacts = dict(runtime)

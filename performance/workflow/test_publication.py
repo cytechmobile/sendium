@@ -99,9 +99,11 @@ class PublicationTests(unittest.TestCase):
 
     def test_full_profiles_are_preserved_and_wrong_stage_labels_rejected(self):
         for profile in STORAGE_PROFILES:
-            req = request({"storage_profile": profile})
+            req = request({"storage_profile": profile, "dlr_storage": "memory"})
             report = publish.unavailable(req, "FIXTURE")
             self.assertEqual(report["configuration"]["application"]["messageStorageProfile"], profile)
+            self.assertEqual(report["configuration"]["infrastructure"]["database"].get("provisioned"),
+                             None if profile.startswith("postgresql/") else False)
             publish.validate(report, req)
             report["configuration"]["application"]["messageStorageProfile"] = (
                 "file/file/file" if profile != "file/file/file" else "file/memory/memory")

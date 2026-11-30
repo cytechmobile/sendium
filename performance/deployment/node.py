@@ -18,7 +18,7 @@ import time
 
 from aws_cli import AwsCli, AwsError
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "contracts"))
-from application_runtime import validate_runtime_mode, verify_elf_header, storage_profile, dlr_storage
+from application_runtime import validate_runtime_mode, verify_elf_header, storage_profile, dlr_storage, requires_postgresql
 
 
 ROOT = Path("/var/lib/sendium-benchmark")
@@ -156,10 +156,8 @@ class Node:
         self.dlr_storage = dlr_storage(document, self.target)
         if self.dlr_storage in ("file", "memory") and self.source != "sendium":
             raise ValueError(f"{self.dlr_storage.capitalize()} DLR storage belongs only to the Sendium gateway node")
-        if self.pending_backend not in ("memory", "file"):
-            raise ValueError("Pending backend must be memory or file")
-        if self.pending_backend == "file" and (self.target != "sendium" or self.source != "sendium"):
-            raise ValueError("File pending storage belongs only to the Sendium gateway node")
+        if self.pending_backend != "memory" and (self.target != "sendium" or self.source != "sendium"):
+            raise ValueError("Durable outbound storage belongs only to the Sendium gateway node")
         if self.target == "kannel" and self.mode != "jvm":
             raise ValueError("Kannel cannot use Sendium native runtime settings")
         if self.source == "harness" and self.mode != "jvm":
@@ -252,7 +250,7 @@ class Node:
 
     def configure(self):
         credentials = None
-        if self.dlr_storage == "postgresql":
+        if requires_postgresql(self.document):
             secret = self.aws.call("secretsmanager", "get-secret-value", secret_id=self.document["databaseSecretArn"])
             credentials = json.loads(secret["SecretString"])
         if self.target == "kannel":

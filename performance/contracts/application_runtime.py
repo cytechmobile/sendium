@@ -5,12 +5,14 @@ import struct
 
 
 RUNTIMES = ("jvm", "native")
-STORAGE_PROFILES = ("memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file")
+STORAGE_PROFILES = ("memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file",
+                    "postgresql/memory/memory", "postgresql/postgresql/memory", "postgresql/memory/postgresql",
+                    "postgresql/postgresql/postgresql")
 
 
 def storage_profile(runtime):
     pending = runtime.get("pendingBackend", "memory")
-    require(pending in ("memory", "file"), "Pending backend must be memory or file")
+    require(pending in ("memory", "file", "postgresql"), "Pending backend must be memory, file or postgresql")
     profile = runtime.get("messageStorageProfile", pending + "/memory/memory")
     require(profile in STORAGE_PROFILES, "Unsupported message storage profile")
     require("pendingBackend" not in runtime or profile.split("/")[0] == pending,
@@ -27,6 +29,11 @@ def dlr_storage(runtime, target="sendium"):
     require(storage in DLR_STORAGES, "DLR storage must be postgresql, file or memory")
     require(storage == "postgresql" or target == "sendium", f"Kannel cannot select Sendium {storage} DLR storage")
     return storage
+
+
+def requires_postgresql(runtime):
+    """One shared database serves either PostgreSQL outbound storage or PostgreSQL DLRs."""
+    return storage_profile(runtime).startswith("postgresql/") or dlr_storage(runtime) == "postgresql"
 
 
 ELF_MACHINES = {"x86_64": 62, "arm64": 183}

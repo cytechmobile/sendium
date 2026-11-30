@@ -51,7 +51,8 @@ class InputTests(unittest.TestCase):
         self.assertEqual(context["ref"], "refs/heads/feature/selected")
 
     def test_full_storage_profiles_cover_runtime_and_ingress_with_memory_defaults(self):
-        profiles = ["memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file"]
+        profiles = ["memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file",
+                    "postgresql/memory/memory", "postgresql/postgresql/memory", "postgresql/memory/postgresql", "postgresql/postgresql/postgresql"]
         field = WORKFLOW["on"]["workflow_dispatch"]["inputs"]["storage_profile"]
         self.assertEqual(field["options"], profiles)
         self.assertEqual(field["default"], "memory/memory/memory")
@@ -64,8 +65,9 @@ class InputTests(unittest.TestCase):
         for profile in ("pending-backend", "file/file/postgresql", "memory/file/file", "", None):
             with self.subTest(profile=profile), self.assertRaises(ValueError):
                 request({"storage_profile": profile})
-        with self.assertRaises(ValueError):
-            request({"storage_profile": "file/file/file", "benchmark_target": "kannel"})
+        for profile in profiles[1:]:
+            with self.subTest(kannel_profile=profile), self.assertRaises(ValueError):
+                request({"storage_profile": profile, "benchmark_target": "kannel"})
 
     def test_dlr_storage_defaults_to_postgresql_and_accepts_file(self):
         field = WORKFLOW["on"]["workflow_dispatch"]["inputs"]["dlr_storage"]
