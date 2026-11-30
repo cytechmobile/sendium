@@ -12,6 +12,13 @@ These instructions apply to all work in this repository.
 - Before adding an abstraction, dependency, service, or maintenance command, explain what necessary benefit it provides over the simpler alternative.
 - Keep changes focused. Include tests and documentation proportionate to the behavior changed; avoid scaffolding that only supports unnecessary complexity.
 
+## Test Resource Cleanup
+
+- Clean up containers, volumes, networks and background processes created for tests on success, failure or cancellation. Include shared resources created outside individual test harnesses.
+- Use `try/finally`, shell traps or the existing test framework's cleanup facilities where possible. Before handing off, verify that no test-owned running resources remain.
+- Retain test resources only for an explicit diagnostic need or at the user's request, and report their identifiers, the reason and the remaining cleanup at handoff.
+- Remove only resources created for the task. Never stop Docker itself, prune broadly or delete unrelated resources.
+
 ## Application Logging
 
 - Use `operation|status|field:value` for new or modified application log messages, for example `dlrCallback|retry|gatewayMsgId:{}|attempt:{}|reason:{}`. Apply the convention incrementally; do not bulk-convert unrelated logs.

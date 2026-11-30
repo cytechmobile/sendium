@@ -74,8 +74,9 @@ public class NativeE2eSmoke {
     private static final HttpClient HTTP = HttpClient.newHttpClient();
     private static final boolean PENDING_RESTART = Boolean.parseBoolean(System.getenv("SENDIUM_E2E_PENDING_RESTART"));
     private static final String STORAGE_PROFILE = storageProfile(System.getenv("SENDIUM_E2E_STORAGE_PROFILE"), PENDING_RESTART);
-    private static final boolean POSTGRESQL_PENDING = STORAGE_PROFILE.equals("postgresql/memory/memory");
-    private static final boolean DURABLE_EXECUTION = STORAGE_PROFILE.contains("/file");
+    private static final boolean POSTGRESQL_PENDING = STORAGE_PROFILE.startsWith("postgresql/");
+    private static final boolean DURABLE_ROUTED = !STORAGE_PROFILE.split("/")[2].equals("memory");
+    private static final boolean DURABLE_EXECUTION = DURABLE_ROUTED || !STORAGE_PROFILE.split("/")[1].equals("memory");
     // Test-only selector for the harness; file mode runs its own retained-volume DLR scenarios.
     private static final String DLR_BACKEND = dlrBackend(System.getenv("SENDIUM_E2E_DLR_BACKEND"), PENDING_RESTART);
     private static final boolean FILE_DLR = DLR_BACKEND.equals("file");
@@ -100,7 +101,8 @@ public class NativeE2eSmoke {
     static String storageProfile(String configured, boolean restart) {
         String profile = configured == null ? restart ? "file/memory/memory" : "memory/memory/memory" : configured;
         if (!List.of("memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file",
-                "postgresql/memory/memory").contains(profile)) {
+                "postgresql/memory/memory", "postgresql/postgresql/memory", "postgresql/memory/postgresql",
+                "postgresql/postgresql/postgresql").contains(profile)) {
             throw new IllegalArgumentException("SENDIUM_E2E_STORAGE_PROFILE must name a supported outbound storage profile");
         }
         if (restart && profile.equals("memory/memory/memory")) {
@@ -160,7 +162,7 @@ public class NativeE2eSmoke {
                         "\noutSms.instance.smpp.reassembling.timeoutMillis = 120000\n", StandardOpenOption.APPEND);
                 if (!DURABLE_EXECUTION) {
                     Files.writeString(workDir.resolve("conf/smsg.properties"), "\noutSms.pause = true\n", StandardOpenOption.APPEND);
-                } else if (STORAGE_PROFILE.endsWith("file")) {
+                } else if (DURABLE_ROUTED) {
                     Files.writeString(workDir.resolve("conf/smsg.properties"), "\noutSms.instance.route.pause = true\n", StandardOpenOption.APPEND);
                 } else {
                     setRoutingGate(workDir, true);
@@ -959,7 +961,7 @@ public class NativeE2eSmoke {
         upstream.setAutomaticDelivery(false);
         var accepted = new ArrayList<String>();
         Map<String, String> stageBefore = Map.of();
-        String namespace = STORAGE_PROFILE.endsWith("file") ? "routed" : "selected";
+        String namespace = DURABLE_ROUTED ? "routed" : "selected";
         try (var client = new DownstreamSmppClient()) {
             client.start();
             String callback = URLEncoder.encode("http://host.docker.internal:" + callbackServer.port() + "/dlr?id=%I", StandardCharsets.UTF_8);
@@ -986,7 +988,7 @@ public class NativeE2eSmoke {
         require(stopContainer(name), "Cannot forcibly remove original pending container");
         Path properties = workDir.resolve("conf/smsg.properties");
         Files.writeString(properties, Files.readString(properties).replace("outSms.pause = true", "outSms.pause = false"));
-        if (STORAGE_PROFILE.endsWith("file")) {
+        if (DURABLE_ROUTED) {
             // An accidental reroute now finds no destination; only the committed assignment can dispatch.
             setRoutingGate(workDir, true);
         }
@@ -996,7 +998,7 @@ public class NativeE2eSmoke {
             Map<String, String> stageAfter = awaitStageSources(name, namespace, accepted.subList(0, 2));
             require(stageAfter.equals(stageBefore), "Replacement changed committed stage identities");
             require(upstream.receivedSubmits.get() == 0, "Stage gate allowed provider submission before identity inspection");
-            if (STORAGE_PROFILE.endsWith("file")) {
+            if (DURABLE_ROUTED) {
                 require(stopContainer(name), "Cannot replace paused stage-inspection container");
                 Files.writeString(properties, Files.readString(properties)
                         .replace("outSms.instance.route.pause = true", "outSms.instance.route.pause = false"));
@@ -1015,6 +1017,23 @@ public class NativeE2eSmoke {
             setRoutingGate(workDir, false);
             restarted = startReplacement(name, workDir, upstream);
         }
+        // Ordinary HTTP/SMPP must finish while multipart ownership is still incomplete.
+        // Do not supply the final ordinal first: that would hide a whole-backlog dependency.
+        require(upstream.awaitSubmitCount(2), "Ordinary traffic did not progress while multipart sources waited");
+        require(upstream.awaitBodies(List.of("pending-http", "pending-smpp")), "Ordinary recovered payloads changed");
+        long ordinaryDeadline = System.nanoTime() + TIMEOUT.toNanos();
+        for (String id : accepted.subList(0, 2)) {
+            while (sourceExists(name, id) && System.nanoTime() < ordinaryDeadline) {
+                Thread.sleep(100);
+            }
+            require(!sourceExists(name, id), "Ordinary source did not complete before multipart completion");
+        }
+        for (String id : accepted.subList(2, 4)) {
+            require(sourceExists(name, id), "Incomplete multipart source lost ownership during ordinary progress");
+        }
+        require(upstream.receivedSubmits.get() == 2, "Incomplete multipart group was submitted before the final ordinal");
+        System.out.println("ordinaryBeforeMultipart|success|profile:" + STORAGE_PROFILE +
+                "|ordinaryCompleted:2|incompleteSources:2");
         try (var client = new DownstreamSmppClient()) {
             client.start();
             var last = client.sendPart(2, "multipart");
@@ -1042,11 +1061,14 @@ public class NativeE2eSmoke {
             require(upstream.pendingDeliveryReceipts.isEmpty(), "Provider DLR acknowledgements did not finish before teardown");
             require(client.receivedDeliveries.get() >= 3, "Recovered ordinary/multipart SMPP DLRs were not delivered");
         }
+        if (POSTGRESQL_PENDING) {
+            awaitEmptyOutboundDatabase();
+        }
         System.out.println("pendingRestart|success|image:" + IMAGE + "|profile:" + STORAGE_PROFILE +
                 "|revision:" + System.getenv().getOrDefault("SENDIUM_E2E_REVISION", "unknown") +
                 "|acknowledgedSources:5|providerMessages:3|retainedVolume:" + !POSTGRESQL_PENDING +
                 "|retainedDatabase:" + POSTGRESQL_PENDING + "|stageIdentityProbe:" + !stageBefore.isEmpty() +
-                "|rerouteGateProbe:" + STORAGE_PROFILE.endsWith("file"));
+                "|rerouteGateProbe:" + DURABLE_ROUTED);
         return restarted;
     }
 
@@ -1082,6 +1104,23 @@ public class NativeE2eSmoke {
 
     private static Map<String, String> stageSources(String container, String namespace) throws Exception {
         var identities = new TreeMap<String, String>();
+        if (POSTGRESQL_PENDING) {
+            String identity = namespace.equals("routed") ? "e.work_id" : "e.selection_id";
+            try (var connection = postgresqlConnection();
+                 var statement = connection.prepareStatement(
+                         "SELECT m.source_id, " + identity + " FROM sendium.message_execution e " +
+                                 "JOIN sendium.message_execution_source m USING (selection_id) WHERE e.status = ?")) {
+                statement.setQueryTimeout(5);
+                statement.setString(1, namespace.equals("routed") ? "ROUTED" : "SELECTED");
+                try (var rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        require(identities.put(rows.getObject(1, UUID.class).toString(),
+                                rows.getObject(2, UUID.class).toString()) == null, "Conflicting database stage identity");
+                    }
+                }
+            }
+            return identities;
+        }
         var listing = new ProcessBuilder("docker", "exec", container, "sh", "-c",
                 "for f in /work/spool/\"$1\"/*/*.cbor; do if test -f \"$f\"; then printf '%s\\n' \"$f\"; fi; done",
                 "sh", namespace).start();
@@ -1104,14 +1143,7 @@ public class NativeE2eSmoke {
     private static boolean sourceExists(String container, String gatewayId) throws Exception {
         UUID id = UUID.fromString(gatewayId);
         if (POSTGRESQL_PENDING) {
-            // This runner executes on the Docker host, not inside the application container.
-            String url = POSTGRESQL_JDBC_URL.replace("host.docker.internal", "localhost");
-            var properties = new Properties();
-            properties.setProperty("user", POSTGRESQL_USERNAME);
-            properties.setProperty("password", POSTGRESQL_PASSWORD);
-            properties.setProperty("connectTimeout", "5");
-            properties.setProperty("socketTimeout", "5");
-            try (var connection = DriverManager.getConnection(url, properties);
+            try (var connection = postgresqlConnection();
                  var statement = connection.prepareStatement("SELECT 1 FROM sendium.message_source WHERE source_id = ?")) {
                 statement.setQueryTimeout(5);
                 statement.setObject(1, id);
@@ -1125,6 +1157,38 @@ public class NativeE2eSmoke {
         require(check.waitFor(10, TimeUnit.SECONDS), "Timed out checking retained source");
         require(check.exitValue() == 0 || check.exitValue() == 1, "Cannot inspect retained spool");
         return check.exitValue() == 0;
+    }
+
+    private static java.sql.Connection postgresqlConnection() throws Exception {
+        // The smoke runner executes on the Docker host, not inside the application container.
+        String url = POSTGRESQL_JDBC_URL.replace("host.docker.internal", "localhost");
+        var properties = new Properties();
+        properties.setProperty("user", POSTGRESQL_USERNAME);
+        properties.setProperty("password", POSTGRESQL_PASSWORD);
+        properties.setProperty("connectTimeout", "5");
+        properties.setProperty("socketTimeout", "5");
+        return DriverManager.getConnection(url, properties);
+    }
+
+    private static void awaitEmptyOutboundDatabase() throws Exception {
+        long deadline = System.nanoTime() + TIMEOUT.toNanos();
+        do {
+            try (var connection = postgresqlConnection(); var statement = connection.createStatement();
+                 var rows = statement.executeQuery("""
+                         SELECT (SELECT count(*) FROM sendium.message_source)
+                              + (SELECT count(*) FROM sendium.message_execution)
+                              + (SELECT count(*) FROM sendium.message_execution_source)
+                              + (SELECT count(*) FROM sendium.multipart_group)
+                              + (SELECT count(*) FROM sendium.multipart_member)
+                         """)) {
+                require(rows.next(), "Cannot inspect outbound cleanup");
+                if (rows.getLong(1) == 0) {
+                    return;
+                }
+            }
+            Thread.sleep(100);
+        } while (System.nanoTime() < deadline);
+        throw new IllegalStateException("pendingRestart|error|reason:retainedOutboundRowsAfterCleanup");
     }
 
     private static void writeRuntimeConfig(Path workDir) throws IOException {

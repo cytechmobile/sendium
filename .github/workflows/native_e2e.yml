@@ -21,24 +21,10 @@ permissions:
   contents: read
 
 jobs:
-  native-e2e:
+  build-native:
     if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'release-please--')
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_DB: sendium
-          POSTGRES_USER: sendium
-          POSTGRES_PASSWORD: sendium-test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U sendium -d sendium"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -74,37 +60,16 @@ jobs:
             echo "::warning::Native image timing unavailable; preserving image exit status."
           fi
           exit "$image_status"
-
-      - name: Run native E2E smoke tests
-        env:
-          SENDIUM_E2E_IMAGE: sendium:native-e2e
-          SENDIUM_E2E_TIMING_FILE: ${{ runner.temp }}/native-scenarios.tsv
-          SENDIUM_E2E_TIMING_RUNTIME: native
-          SENDIUM_POSTGRESQL_JDBC_URL: jdbc:postgresql://host.docker.internal:5432/sendium
-          SENDIUM_POSTGRESQL_USERNAME: sendium
-          SENDIUM_POSTGRESQL_PASSWORD: sendium-test
-        run: |
-          # Isolate the harness so Maven does not wait on dependency-owned daemon threads after main returns.
-          ./mvnw -B -pl sendium-core -DskipTests test-compile org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
-            -Dexec.classpathScope=test \
-            "-Dexec.executable=$JAVA_HOME/bin/java" \
-            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
-          # File mode passes no PostgreSQL settings to the container and uses a retained DLR volume.
-          SENDIUM_E2E_DLR_BACKEND=file ./mvnw -B -pl sendium-core -DskipTests \
-            org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
-            -Dexec.classpathScope=test \
-            "-Dexec.executable=$JAVA_HOME/bin/java" \
-            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
-          # New modes pass neither DLR database credentials nor a DLR file volume.
-          # Run sequentially because the harness uses fixed HTTP/SMPP ports.
-          for backend in memory disabled; do
-            SENDIUM_E2E_DLR_BACKEND="$backend" ./mvnw -B -pl sendium-core -DskipTests test-compile \
-              org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
-              -Dexec.classpathScope=test \
-              "-Dexec.executable=$JAVA_HOME/bin/java" \
-              "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
-          done
-
+      - name: Export native test image
+        run: docker save --output "$RUNNER_TEMP/sendium-native-image.tar" sendium:native-e2e
+      - name: Share native test image
+        uses: actions/upload-artifact@v7
+        with:
+          name: sendium-native-image
+          path: ${{ runner.temp }}/sendium-native-image.tar
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
       - name: Test native timing integration
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -159,6 +124,83 @@ jobs:
           except OSError:
               print("::warning::Native build timing publication failed; verification result unchanged.")
           PY
+      - name: Upload native build timing artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: timing-native-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-timing/
+          if-no-files-found: warn
+          retention-days: 30
+
+  native-e2e:
+    needs: build-native
+    if: always() && !cancelled() && (github.event_name != 'pull_request' || !startsWith(github.head_ref, 'release-please--'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: sendium
+          POSTGRES_USER: sendium
+          POSTGRES_PASSWORD: sendium-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sendium -d sendium"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Require successful native build
+        run: test "${{ needs.build-native.result }}" = success
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Setup Java
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: 25
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download native test image
+        uses: actions/download-artifact@v8
+        with:
+          name: sendium-native-image
+          path: ${{ runner.temp }}/sendium-native-image
+      - name: Load native test image
+        run: docker load --input "$RUNNER_TEMP/sendium-native-image/sendium-native-image.tar"
+      - name: Run native E2E smoke tests
+        env:
+          SENDIUM_E2E_IMAGE: sendium:native-e2e
+          SENDIUM_E2E_TIMING_FILE: ${{ runner.temp }}/native-scenarios.tsv
+          SENDIUM_E2E_TIMING_RUNTIME: native
+          SENDIUM_E2E_REVISION: ${{ github.sha }}
+          SENDIUM_POSTGRESQL_JDBC_URL: jdbc:postgresql://host.docker.internal:5432/sendium
+          SENDIUM_POSTGRESQL_USERNAME: sendium
+          SENDIUM_POSTGRESQL_PASSWORD: sendium-test
+        run: |
+          # Isolate the harness so Maven does not wait on dependency-owned daemon threads after main returns.
+          ./mvnw -B -pl sendium-core -DskipTests test-compile org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
+            -Dexec.classpathScope=test \
+            "-Dexec.executable=$JAVA_HOME/bin/java" \
+            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
+          # File mode passes no PostgreSQL settings to the container and uses a retained DLR volume.
+          SENDIUM_E2E_DLR_BACKEND='file' ./mvnw -B -pl sendium-core -DskipTests \
+            org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
+            -Dexec.classpathScope=test \
+            "-Dexec.executable=$JAVA_HOME/bin/java" \
+            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
+          # New modes pass neither DLR database credentials nor a DLR file volume.
+          # Run sequentially because the harness uses fixed HTTP/SMPP ports.
+          for backend in memory disabled; do
+            SENDIUM_E2E_DLR_BACKEND="$backend" ./mvnw -B -pl sendium-core -DskipTests test-compile \
+              org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
+              -Dexec.classpathScope=test \
+              "-Dexec.executable=$JAVA_HOME/bin/java" \
+              "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
+          done
 
       - name: Publish native scenario timings
         if: always()
@@ -182,3 +224,54 @@ jobs:
           path: ${{ runner.temp }}/native-timing/
           if-no-files-found: warn
           retention-days: 30
+
+  durable-storage-native:
+    needs: build-native
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: sendium
+          POSTGRES_USER: sendium
+          POSTGRES_PASSWORD: sendium-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sendium -d sendium"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Setup Java
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: 25
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download native test image
+        uses: actions/download-artifact@v8
+        with:
+          name: sendium-native-image
+          path: ${{ runner.temp }}/sendium-native-image
+      - name: Load native test image
+        run: docker load --input "$RUNNER_TEMP/sendium-native-image/sendium-native-image.tar"
+      - name: Test durable storage profiles on native
+        env:
+          SENDIUM_E2E_IMAGE: sendium:native-e2e
+          SENDIUM_E2E_REVISION: ${{ github.sha }}
+          SENDIUM_POSTGRESQL_JDBC_URL: jdbc:postgresql://host.docker.internal:5432/sendium
+          SENDIUM_POSTGRESQL_USERNAME: sendium
+          SENDIUM_POSTGRESQL_PASSWORD: sendium-test
+        run: |
+          # Separate runner/database from native-e2e; profiles within this job remain sequential.
+          for profile in file/memory/memory file/file/memory file/memory/file file/file/file \
+              postgresql/memory/memory postgresql/postgresql/memory postgresql/memory/postgresql postgresql/postgresql/postgresql; do
+            SENDIUM_E2E_STORAGE_PROFILE="$profile" SENDIUM_E2E_PENDING_RESTART=true \
+              ./mvnw -B -pl sendium-core -DskipTests test-compile org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
+              -Dexec.classpathScope=test "-Dexec.executable=$JAVA_HOME/bin/java" \
+              "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
+          done

@@ -68,7 +68,7 @@ jobs:
       - name: Test quick-start generator
         run: sh tests/quick-start-test.sh
 
-  tests:
+  build-jvm:
     needs: classify
     permissions:
       contents: read
@@ -124,41 +124,18 @@ jobs:
       - name: Build quick-start test image
         if: needs.classify.outputs.release-only != 'true'
         run: docker build -t sendium:quick-start-test -f sendium-app/src/main/docker/Dockerfile.jvm sendium-app
-      - name: Test generated container startup
+      - name: Export JVM test image
         if: needs.classify.outputs.release-only != 'true'
-        env:
-          SENDIUM_TEST_IMAGE: sendium:quick-start-test
-        run: sh tests/quick-start-test.sh
-      - name: Test packaged DLR modes and default memory capacity on JVM
+        run: docker save --output "$RUNNER_TEMP/sendium-jvm-image.tar" sendium:quick-start-test
+      - name: Share JVM test image
         if: needs.classify.outputs.release-only != 'true'
-        env:
-          SENDIUM_E2E_IMAGE: sendium:quick-start-test
-          SENDIUM_POSTGRESQL_JDBC_URL: jdbc:postgresql://host.docker.internal:5432/sendium
-          SENDIUM_POSTGRESQL_USERNAME: sendium
-          SENDIUM_POSTGRESQL_PASSWORD: sendium-test
-          SENDIUM_E2E_TIMING_FILE: ${{ runner.temp }}/jvm-scenarios.tsv
-          SENDIUM_E2E_TIMING_RUNTIME: jvm
-        run: |
-          # Isolate the harness so Maven does not wait on dependency-owned daemon threads after main returns.
-          ./mvnw -B -pl sendium-core -DskipTests test-compile org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
-            -Dexec.classpathScope=test \
-            "-Dexec.executable=$JAVA_HOME/bin/java" \
-            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
-          # File mode passes no PostgreSQL settings to the container and uses a retained DLR volume.
-          SENDIUM_E2E_DLR_BACKEND=file ./mvnw -B -pl sendium-core -DskipTests test-compile \
-            org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
-            -Dexec.classpathScope=test \
-            "-Dexec.executable=$JAVA_HOME/bin/java" \
-            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
-          # Run sequentially: all modes share the harness HTTP and SMPP ports.
-          # Memory includes the 100,000-entry full-application proof at a fixed 512 MiB G1 heap.
-          for backend in memory disabled; do
-            SENDIUM_E2E_DLR_BACKEND="$backend" ./mvnw -B -pl sendium-core -DskipTests test-compile \
-              org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
-              -Dexec.classpathScope=test \
-              "-Dexec.executable=$JAVA_HOME/bin/java" \
-              "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
-          done
+        uses: actions/upload-artifact@v7
+        with:
+          name: sendium-jvm-image
+          path: ${{ runner.temp }}/sendium-jvm-image.tar
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
       - name: Test JVM timing collectors
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -179,6 +156,95 @@ jobs:
             --output "$RUNNER_TEMP/jvm-timing" \
             --build-seconds "$TIMING_BUILD_SECONDS" \
             --build-outcome "$TIMING_BUILD_OUTCOME"
+      - name: Upload JVM timing artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: timing-jvm-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/jvm-timing/
+          if-no-files-found: warn
+          retention-days: 30
+
+  tests:
+    needs: [classify, build-jvm]
+    # Keep the existing required check failing if the producer fails, rather than silently skipping it.
+    if: always() && !cancelled()
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: sendium
+          POSTGRES_USER: sendium
+          POSTGRES_PASSWORD: sendium-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sendium -d sendium"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Require successful backend build
+        run: test "${{ needs.build-jvm.result }}" = success
+      - name: Checkout code
+        if: needs.classify.outputs.release-only != 'true'
+        uses: actions/checkout@v7
+      - name: Setup Java
+        if: needs.classify.outputs.release-only != 'true'
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: 25
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download JVM test image
+        if: needs.classify.outputs.release-only != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: sendium-jvm-image
+          path: ${{ runner.temp }}/sendium-jvm-image
+      - name: Load JVM test image
+        if: needs.classify.outputs.release-only != 'true'
+        run: docker load --input "$RUNNER_TEMP/sendium-jvm-image/sendium-jvm-image.tar"
+      - name: Test generated container startup
+        if: needs.classify.outputs.release-only != 'true'
+        env:
+          SENDIUM_TEST_IMAGE: sendium:quick-start-test
+        run: sh tests/quick-start-test.sh
+      - name: Test packaged DLR modes and default memory capacity on JVM
+        if: needs.classify.outputs.release-only != 'true'
+        env:
+          SENDIUM_E2E_IMAGE: sendium:quick-start-test
+          SENDIUM_E2E_REVISION: ${{ github.sha }}
+          SENDIUM_POSTGRESQL_JDBC_URL: jdbc:postgresql://host.docker.internal:5432/sendium
+          SENDIUM_POSTGRESQL_USERNAME: sendium
+          SENDIUM_POSTGRESQL_PASSWORD: sendium-test
+          SENDIUM_E2E_TIMING_FILE: ${{ runner.temp }}/jvm-scenarios.tsv
+          SENDIUM_E2E_TIMING_RUNTIME: jvm
+        run: |
+          # Isolate the harness so Maven does not wait on dependency-owned daemon threads after main returns.
+          ./mvnw -B -pl sendium-core -DskipTests test-compile org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
+            -Dexec.classpathScope=test \
+            "-Dexec.executable=$JAVA_HOME/bin/java" \
+            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
+          # File mode passes no PostgreSQL settings to the container and uses a retained DLR volume.
+          SENDIUM_E2E_DLR_BACKEND='file' ./mvnw -B -pl sendium-core -DskipTests test-compile \
+            org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
+            -Dexec.classpathScope=test \
+            "-Dexec.executable=$JAVA_HOME/bin/java" \
+            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
+          # Run sequentially: all modes share the harness HTTP and SMPP ports.
+          # Memory includes the 100,000-entry full-application proof at a fixed 512 MiB G1 heap.
+          for backend in memory disabled; do
+            SENDIUM_E2E_DLR_BACKEND="$backend" ./mvnw -B -pl sendium-core -DskipTests test-compile \
+              org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
+              -Dexec.classpathScope=test \
+              "-Dexec.executable=$JAVA_HOME/bin/java" \
+              "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
+          done
       - name: Publish packaged JVM scenario timings
         if: always() && needs.classify.outputs.release-only != 'true'
         continue-on-error: true
@@ -191,12 +257,12 @@ jobs:
             --output "$RUNNER_TEMP/jvm-timing" \
             --expected-backend postgresql --expected-backend file \
             --expected-backend memory --expected-backend disabled
-      - name: Upload JVM timing artifacts
-        if: always()
+      - name: Upload JVM scenario timing artifacts
+        if: always() && needs.classify.outputs.release-only != 'true'
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: timing-jvm-${{ github.run_id }}-${{ github.run_attempt }}
+          name: timing-jvm-scenarios-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/jvm-timing/
           if-no-files-found: warn
           retention-days: 30
@@ -214,8 +280,62 @@ jobs:
           status: ${{ job.status }}
         if: always()
         continue-on-error: true
+
+  durable-storage-jvm:
+    needs: [classify, build-jvm]
+    if: needs.classify.outputs.release-only != 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: sendium
+          POSTGRES_USER: sendium
+          POSTGRES_PASSWORD: sendium-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sendium -d sendium"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Setup Java
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: 25
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download JVM test image
+        uses: actions/download-artifact@v8
+        with:
+          name: sendium-jvm-image
+          path: ${{ runner.temp }}/sendium-jvm-image
+      - name: Load JVM test image
+        run: docker load --input "$RUNNER_TEMP/sendium-jvm-image/sendium-jvm-image.tar"
+      - name: Test durable storage profiles on JVM
+        env:
+          SENDIUM_E2E_IMAGE: sendium:quick-start-test
+          SENDIUM_E2E_REVISION: ${{ github.sha }}
+          SENDIUM_POSTGRESQL_JDBC_URL: jdbc:postgresql://host.docker.internal:5432/sendium
+          SENDIUM_POSTGRESQL_USERNAME: sendium
+          SENDIUM_POSTGRESQL_PASSWORD: sendium-test
+        run: |
+          # Each job owns its PostgreSQL service; profiles within the job share fixed ports.
+          for profile in file/memory/memory file/file/memory file/memory/file file/file/file \
+              postgresql/memory/memory postgresql/postgresql/memory postgresql/memory/postgresql postgresql/postgresql/postgresql; do
+            SENDIUM_E2E_STORAGE_PROFILE="$profile" SENDIUM_E2E_PENDING_RESTART=true \
+              ./mvnw -B -pl sendium-core -DskipTests test-compile org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
+              -Dexec.classpathScope=test "-Dexec.executable=$JAVA_HOME/bin/java" \
+              "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
+          done
+
   automerge-dependabot:
-    needs: [quick-start, tests]
+    needs: [quick-start, tests, durable-storage-jvm]
     if: success() && github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     permissions:
