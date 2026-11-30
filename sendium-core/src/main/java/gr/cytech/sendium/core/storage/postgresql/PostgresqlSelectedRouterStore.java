@@ -233,13 +233,20 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
             requireReady();
             pending.database.transaction(ROUTER_QUEUE, "selectedCompletion", connection -> {
                 try (var statement = connection.prepareStatement(
-                        "SELECT 1 FROM sendium.message_execution WHERE selection_id = ?")) {
+                        "SELECT 1 FROM sendium.message_execution WHERE selection_id = ? AND status <> 'CLEANED'")) {
                     statement.setObject(1, selection.value());
                     try (var row = statement.executeQuery()) {
                         if (row.next()) {
                             throw invalid("completePendingSourcesFirst");
                         }
                     }
+                }
+                try (var statement = connection.prepareStatement("""
+                        UPDATE sendium.message_execution SET selected_snapshot = NULL
+                        WHERE selection_id = ? AND status = 'CLEANED'
+                        """)) {
+                    statement.setObject(1, selection.value());
+                    statement.executeUpdate();
                 }
                 return null;
             });
@@ -311,12 +318,14 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
     static void validateSnapshots(Connection connection) throws SQLException {
         var codec = new PostgresqlSelectedSnapshotCodec();
         try (var statement = connection.prepareStatement("""
-                SELECT selection_id, selected_snapshot, priority FROM sendium.message_execution WHERE status = 'SELECTED'
+                SELECT selection_id, selected_snapshot, priority, status, cleanup_sources FROM sendium.message_execution
+                WHERE selected_snapshot IS NOT NULL
                 """)) {
             statement.setFetchSize(100);
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    var sources = PostgresqlPendingMessageStore.executionSources(connection, rows.getObject("selection_id", UUID.class));
+                    var sources = PostgresqlRoutedWorkStore.sources(connection, rows,
+                            new SelectionId(rows.getObject("selection_id", UUID.class)));
                     var message = codec.decode(rows.getBytes("selected_snapshot"), sources);
                     if (message.priority != rows.getInt("priority")) {
                         throw corrupt("inconsistentSnapshotPriority");

@@ -107,9 +107,10 @@ settings in `smsg.properties`.
 | `sendium.message.selection-batch-size` | `SENDIUM_MESSAGE_SELECTION_BATCH_SIZE` | `100` |
 
 **`memory/memory/memory`**, **`file/memory/memory`**, **`file/file/memory`**, **`file/memory/file`**, **`file/file/file`**,
-**`postgresql/memory/memory`** and **`postgresql/postgresql/memory`** are selectable. Missing backend settings default to `memory`;
+**`postgresql/memory/memory`**, **`postgresql/postgresql/memory`**, **`postgresql/memory/postgresql`**
+and **`postgresql/postgresql/postgresql`** are selectable. Missing backend settings default to `memory`;
 explicitly empty, unknown, or unsupported values fail startup. Values are case-sensitive. Requests
-such as a file selected/routed backend with memory pending, PostgreSQL routed backends, or file/PostgreSQL mixes fail
+such as a durable selected/routed backend with memory pending, or file/PostgreSQL mixes, fail
 with an error naming the supported profiles and configuration keys. There is no
 fallback to a less durable backend.
 
@@ -119,9 +120,15 @@ for the process lifetime. Size the shared pool for additional DLR/concurrent dat
 Acceptance follows commit; startup reconciliation precedes admission. Memory selected storage repeats
 selection on restart. With `router-queue.backend=postgresql`, committed selected IDs, payloads and
 complete source ownership restore without reselection; runtime release mutations do not overwrite
-the committed restart snapshot. Routed storage remains memory-backed, so routing repeats after restart
-in both profiles and an ambiguously completed send can repeat. Drain outstanding selected work before
-switching to memory selected storage; startup rejects that downgrade while selected checkpoints remain.
+the committed restart snapshot. With memory routed storage, routing repeats after restart.
+With `routed-work.backend=postgresql`, committed work IDs, destinations and routed payloads restore
+without rerouting; these assignments outrank selected scheduling. Terminal authorization resumes cleanup
+without resending. Workers hydrate at most `selection-batch-size` queued plus taken messages per requested
+destination; pre-provider deferral advances bounded traversal past blocked work.
+An ambiguously completed provider send can repeat in every durable profile.
+Drain all retained selected snapshots, including those owned by routed work, before switching selected storage to memory. Drain routed
+assignments and terminal cleanup receipts before switching routed storage to memory; startup rejects
+profiles that would ignore retained checkpoints.
 DLR storage remains independently selected. See [PostgreSQL Outbound Storage](17-postgresql-outbound-storage.md)
 for database durability, backup and drain-before-switch requirements.
 

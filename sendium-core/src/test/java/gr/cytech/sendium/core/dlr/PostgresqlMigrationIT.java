@@ -50,7 +50,7 @@ class PostgresqlMigrationIT {
     @Test
     void freshSharedSchema() throws SQLException {
         assertThat(initialMigration.success).isTrue();
-        assertThat(initialMigration.migrationsExecuted).isEqualTo(4);
+        assertThat(initialMigration.migrationsExecuted).isEqualTo(5);
 
         try (Connection connection = connection()) {
             assertThat(loadNames(connection,
@@ -66,7 +66,8 @@ class PostgresqlMigrationIT {
                             "provider_correlation_gateway_message_idx",
                             "message_source_recovery_idx", "message_execution_ready_idx",
                             "multipart_group_matching_idx", "multipart_group_due_idx", "multipart_member_original_idx",
-                            "multipart_member_group_idx", "multipart_member_duplicates_idx", "message_execution_selected_idx");
+                            "multipart_member_group_idx", "multipart_member_duplicates_idx", "message_execution_selected_idx",
+                            "message_execution_routed_idx", "message_execution_terminal_idx", "message_execution_cleanup_sources_idx");
             assertThat(loadIndexDefinition(connection, "dlr_message_http_due_idx"))
                     .contains("next_attempt_at")
                     .contains("delivery_channel = 'HTTP'")

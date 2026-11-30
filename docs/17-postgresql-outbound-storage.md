@@ -8,9 +8,11 @@ Standalone Sendium supports:
 |---|---|
 | `postgresql/memory/memory` | Recover accepted sources; repeat selection and routing. |
 | `postgresql/postgresql/memory` | Restore committed selection IDs, source membership and payloads; repeat routing. |
+| `postgresql/memory/postgresql` | Restore recorded work IDs, destination and routed payloads; reselect only work not yet routed. |
+| `postgresql/postgresql/postgresql` | Restore selected snapshots and recorded routed assignments; routed work is never rescheduled for routing. |
 
-The five existing memory/file profiles remain available. PostgreSQL routed profiles,
-file/PostgreSQL mixes, online migration and active-active processing are not supported.
+The five existing memory/file profiles remain available. File/PostgreSQL mixes, online migration
+and active-active processing are not supported.
 
 ```properties
 sendium.message.pending.backend=postgresql
@@ -19,7 +21,7 @@ sendium.message.routed-work.backend=memory
 ```
 
 Set `sendium.message.router-queue.backend=postgresql` to retain committed selections.
-Routed work remains `memory` in both profiles.
+Independently set `sendium.message.routed-work.backend=postgresql` to retain recorded assignments.
 
 Supply `SENDIUM_POSTGRESQL_JDBC_URL`, `SENDIUM_POSTGRESQL_USERNAME` and
 `SENDIUM_POSTGRESQL_PASSWORD` through protected configuration. The named `sendium` datasource,
@@ -54,7 +56,7 @@ admission/readiness opens. Indexed due-group polling and bounded ready selection
 waiting multipart payloads for ordinary messages. Payload assembly occurs when selected.
 Unknown/corrupt data fails recovery rather than being skipped or deleted.
 
-With memory selected storage, selection and routing repeat after process replacement. With PostgreSQL
+With memory selected storage and no recorded durable assignment, selection and routing repeat after process replacement. With PostgreSQL
 selected storage, the execution row transitions from `READY` to `SELECTED` with a versioned, full-message
 CBOR snapshot in the same transaction. A bounded batch commits completely or not at all; runtime
 publication happens after commit. Complete ownership stays in `message_execution_source`, not inferred
@@ -65,9 +67,30 @@ configured routing window. A smaller router capacity limits queued plus taken ru
 not the number of committed selections retained in PostgreSQL. Recovered selections keep their IDs
 and committed snapshots without preparing/assembling them again. A runtime release can carry mutations
 within the current process without overwriting that restart snapshot. Taking or marking selected work
-routed does not delete it: routing is volatile and repeats from the committed selection after restart.
-Pending completion deletes the selected checkpoint and its complete source set in one transaction.
-Changing selected storage to memory while selected checkpoints remain is rejected; drain first.
+routed does not delete its source ownership. With memory routed storage, routing repeats from the
+committed selection after restart. Changing selected storage to memory while selected checkpoints
+remain is rejected, including snapshots retained under routed work for later cleanup; drain first.
+
+With PostgreSQL routed storage, recording transitions the execution to `ROUTED` and atomically
+stores one `WorkId`, destination and versioned full-message snapshot. It does not persist a memory
+selection snapshot. Repeating a retained assignment returns the original identity and payload;
+conflicting destination or source ownership is rejected. Restart sends the recorded payload to its
+recorded destination without running routing rules again, even if rules or filters have changed.
+Runtime release mutations stay local; restart and deferral restore the recorded payload.
+
+Workers hydrate only the requested destination's bounded window, using
+`sendium.message.selection-batch-size` as the per-destination prefetch bound (queued plus taken).
+A blocked pre-provider DLR take can relinquish its slot while an indexed sequence cursor advances
+past it, allowing eligible work beyond the first window to progress. Deferral does not complete work,
+release accepted-source ownership or persist retry scheduling.
+
+After terminal provider processing and required handoffs, completion commits `TERMINAL` authorization.
+Pending cleanup then atomically deletes all owned sources/multipart membership and transitions to
+`CLEANED`, retaining only the cleanup source IDs alongside the snapshots until selected cleanup and
+final forgetting succeed. Repeated terminal completion returns those same IDs. Startup pages terminal
+and cleaned receipts and finishes cleanup without returning them to provider workers.
+Changing routed storage to memory while any assignment or cleanup receipt remains is rejected.
+Pending completion without routed storage deletes its execution and sources together.
 
 Accepted envelopes are not overwritten by filter/provider mutations. A crash after provider acceptance but before required handoff/cleanup can
 cause resending on restart: **this is not exactly-once provider delivery**. Provider attempt outcomes,
@@ -103,6 +126,10 @@ Readiness does not prove an empty backlog or that every provider is available.
 Selected operations reuse `sendium.sms.storage.operation` with `backend="postgresql"` and fixed
 `selected_open`, `selected_select`, `selected_take`, `selected_release`, `selected_mark_routed`,
 `selected_complete` and `selected_close` operation labels. Counts are activity, not backlog totals.
+Routed operations use fixed `routed_open`, `routed_attach`, `routed_record`, `routed_take`,
+`routed_release`, `routed_defer`, `routed_complete`, `routed_sources`, `routed_terminal`,
+`routed_forget`, `routed_profile` and `routed_close` labels. Startup source validation is a traversal;
+recurring destination refills are indexed and limited, not a whole-backlog payload load.
 
 ## Packaged JVM restart proof
 
@@ -121,5 +148,5 @@ multipart duplicate ownership, provider payloads, DLR handoffs and terminal clea
 For host-side probes it maps `host.docker.internal` in the JDBC URL to `localhost`.
 This proof is not a native-image matrix, large-backlog qualification or a throughput SLO.
 The current smoke selector still covers only PostgreSQL pending with memory selected/routed stages;
-selected-profile restart behavior is covered by store and standalone integration tests. Packaged
+selected/routed restart behavior is covered by store and standalone integration tests. Packaged
 selected/routed qualification is a separate gate, not a claim made by this pending-only proof.

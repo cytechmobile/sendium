@@ -2,6 +2,7 @@ package gr.cytech.sendium.core.storage.postgresql;
 
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
+import gr.cytech.sendium.core.storage.OutboundStage.Role;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.pending.PendingMessageData;
 import tools.jackson.core.JacksonException;
@@ -21,9 +22,19 @@ import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.UNS
 
 /** Versioned execution snapshot; identity and complete ownership remain relational, not copied here. */
 final class PostgresqlSelectedSnapshotCodec {
+    private final Role role;
+
     private final ObjectMapper mapper = CBORMapper.builder(CBORFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(256).build()).build()).build();
+
+    PostgresqlSelectedSnapshotCodec() {
+        this(ROUTER_QUEUE);
+    }
+
+    PostgresqlSelectedSnapshotCodec(Role role) {
+        this.role = role;
+    }
 
     byte[] encode(StandardMessage message, Set<SourceId> sources) {
         validate(message, sources);
@@ -32,7 +43,7 @@ final class PostgresqlSelectedSnapshotCodec {
         try {
             node.set("message", PendingMessageData.capture(message).toNode());
         } catch (OutboundStorageException failure) {
-            throw new OutboundStorageException(ROUTER_QUEUE, failure.reason(), "selectedSnapshot|error|reason:unsupportedPayload", failure);
+            throw new OutboundStorageException(role, failure.reason(), "executionSnapshot|error|reason:unsupportedPayload", failure);
         }
         try {
             return mapper.writeValueAsBytes(node);
@@ -55,7 +66,7 @@ final class PostgresqlSelectedSnapshotCodec {
                 throw invalid();
             }
             if (version.intValue() != 1) {
-                throw new OutboundStorageException(ROUTER_QUEUE, UNSUPPORTED, "selectedRecovery|error|reason:unsupportedVersion");
+                throw new OutboundStorageException(role, UNSUPPORTED, "executionRecovery|error|reason:unsupportedVersion");
             }
             var message = PendingMessageData.fromNode(node.required("message")).restore();
             validate(message, sources);
@@ -64,14 +75,14 @@ final class PostgresqlSelectedSnapshotCodec {
             // Parser diagnostics can include body text. Expose only the bounded, payload-free reason.
             throw invalid();
         } catch (OutboundStorageException failure) {
-            if (failure.stage() != ROUTER_QUEUE) {
-                throw new OutboundStorageException(ROUTER_QUEUE, failure.reason(), "selectedRecovery|error|reason:invalidPayload", failure);
+            if (failure.stage() != role) {
+                throw new OutboundStorageException(role, failure.reason(), "executionRecovery|error|reason:invalidPayload", failure);
             }
             throw failure;
         }
     }
 
-    private static void validate(StandardMessage message, Set<SourceId> sources) {
+    private void validate(StandardMessage message, Set<SourceId> sources) {
         try {
             if (message.priority < 1 || message.priority > 3 || message.serial == null ||
                     !sources.contains(new SourceId(UUID.fromString(message.serial)))) {
@@ -94,7 +105,7 @@ final class PostgresqlSelectedSnapshotCodec {
         }
     }
 
-    private static OutboundStorageException invalid() {
-        return new OutboundStorageException(ROUTER_QUEUE, UNAVAILABLE, "selectedRecovery|error|reason:invalidSnapshot");
+    private OutboundStorageException invalid() {
+        return new OutboundStorageException(role, UNAVAILABLE, "executionRecovery|error|reason:invalidSnapshot");
     }
 }
