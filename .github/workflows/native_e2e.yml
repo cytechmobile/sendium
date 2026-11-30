@@ -51,18 +51,35 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build native application
+        id: native_build
         run: |
           chmod +x ./mvnw
           # Build core and app together: no preliminary JVM package/install is needed.
           # Full JVM verification runs in Run Tests; compile smoke utilities only when used below.
-          ./mvnw -B package -pl sendium-app -am -Pnative -DskipTests -Dmaven.test.skip=true
+          started_at=$(date +%s)
+          build_status=0
+          ./mvnw -B package -pl sendium-app -am -Pnative -DskipTests -Dmaven.test.skip=true || build_status=$?
+          if ! printf 'elapsed-seconds=%s\n' "$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"; then
+            echo "::warning::Native package timing unavailable; preserving build exit status."
+          fi
+          exit "$build_status"
 
       - name: Build native Docker image
-        run: docker build -t sendium:native-e2e -f sendium-app/src/main/docker/Dockerfile.native sendium-app
+        id: native_image
+        run: |
+          started_at=$(date +%s)
+          image_status=0
+          docker build -t sendium:native-e2e -f sendium-app/src/main/docker/Dockerfile.native sendium-app || image_status=$?
+          if ! printf 'elapsed-seconds=%s\n' "$(( $(date +%s) - started_at ))" >> "$GITHUB_OUTPUT"; then
+            echo "::warning::Native image timing unavailable; preserving image exit status."
+          fi
+          exit "$image_status"
 
       - name: Run native E2E smoke tests
         env:
           SENDIUM_E2E_IMAGE: sendium:native-e2e
+          SENDIUM_E2E_TIMING_FILE: ${{ runner.temp }}/native-scenarios.tsv
+          SENDIUM_E2E_TIMING_RUNTIME: native
           SENDIUM_DLR_POSTGRESQL_JDBC_URL: jdbc:postgresql://host.docker.internal:5432/sendium
           SENDIUM_DLR_POSTGRESQL_USERNAME: sendium
           SENDIUM_DLR_POSTGRESQL_PASSWORD: sendium-test
@@ -83,3 +100,81 @@ jobs:
               -Dexec.classpathScope=test \
               -Dexec.mainClass=utils.NativeE2eSmoke
           done
+
+      - name: Test native timing integration
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest discover -s .github/scripts/timing/tests -p 'test_*.py'
+
+      - name: Publish native build timings
+        if: always()
+        continue-on-error: true
+        env:
+          TIMING_NATIVE_SECONDS: ${{ steps.native_build.outputs.elapsed-seconds }}
+          TIMING_NATIVE_OUTCOME: ${{ steps.native_build.outcome }}
+          TIMING_IMAGE_SECONDS: ${{ steps.native_image.outputs.elapsed-seconds }}
+          TIMING_IMAGE_OUTCOME: ${{ steps.native_image.outcome }}
+          TIMING_RUNNER_LABEL: ubuntu-latest
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, ".github/scripts/timing")
+          import java_reports
+          import report
+
+          data = {"schema_version": 1, "identity": report.identity(os.environ), "steps": [], "issues": []}
+          for label, prefix in (("Native package elapsed (Maven + containerized compilation)", "TIMING_NATIVE"),
+                                ("Docker image packaging", "TIMING_IMAGE")):
+              seconds = None
+              try:
+                  seconds = java_reports.duration(os.environ.get(prefix + "_SECONDS", ""))
+              except ValueError:
+                  data["issues"].append({"source": label, "reason": "timing_unavailable"})
+              data["steps"].append({"name": label, "elapsed_seconds": seconds,
+                                    "outcome": os.environ.get(prefix + "_OUTCOME") or "unavailable"})
+          text = "## Native build timings\n\n**Report data: " + ("incomplete" if data["issues"] else "available") + "**\n\n"
+          text += "\n".join(report.table(["Category", "Seconds", "Outcome"], [
+              [row["name"], f"{row['elapsed_seconds']:.3f}" if row["elapsed_seconds"] is not None else "unavailable",
+               row["outcome"]] for row in data["steps"]]))
+          text += ("\n\nNative package elapsed includes Maven, dependency resolution and containerized build work; "
+                   "it is not isolated compiler time. Image packaging and scenarios are separate intervals.\n"
+                   "This is a partial job snapshot, not final job elapsed, queue time or runner usage.\n")
+          try:
+              output = Path(os.environ["RUNNER_TEMP"]) / "native-timing"
+              output.mkdir(parents=True, exist_ok=True)
+              (output / "native-build.json").write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+              (output / "native-build.md").write_text(text, encoding="utf-8")
+              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as stream:
+                  stream.write(text)
+              if data["issues"]:
+                  print("::warning::Native build timing data incomplete; see timing artifact.")
+          except OSError:
+              print("::warning::Native build timing publication failed; verification result unchanged.")
+          PY
+
+      - name: Publish native scenario timings
+        if: always()
+        continue-on-error: true
+        env:
+          TIMING_RUNNER_LABEL: ubuntu-latest
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 .github/scripts/timing/scenario_reports.py \
+            --input "$RUNNER_TEMP/native-scenarios.tsv" \
+            --output "$RUNNER_TEMP/native-timing" \
+            --expected-backend postgresql --expected-backend file \
+            --expected-backend memory --expected-backend disabled
+
+      - name: Upload native timing artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: timing-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-timing/
+          if-no-files-found: warn
+          retention-days: 30

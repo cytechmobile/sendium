@@ -51,7 +51,7 @@ def collect(path, expected_backends):
 
 
 def summary(data):
-    lines = ["## Packaged JVM scenario timings", "",
+    lines = ["## Packaged scenario timings", "",
              "**Report data: " + ("incomplete" if data["issues"] else "available") + "**", "",
              "Scenario elapsed intervals **overlap** the enclosing `packaged` interval; do not sum them.",
              "`packaged` includes harness setup and cleanup, but excludes Maven startup/compilation.",
