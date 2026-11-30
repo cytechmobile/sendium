@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 import textwrap
@@ -22,6 +23,60 @@ def step(name):
 
 
 class JvmWorkflowTests(unittest.TestCase):
+    def test_durable_reporting_is_advisory_and_covers_each_loop_profile(self):
+        for runtime, filename, label in (("jvm", "run_tests.yml", "JVM"),
+                                         ("native", "native_e2e.yml", "native")):
+            with self.subTest(runtime=runtime):
+                workflow = (WORKFLOW.parent / filename).read_text()
+                body = workflow.split(f"  durable-storage-{runtime}:\n", 1)[1].split("\n  automerge-dependabot:", 1)[0]
+                self.assertIn(f"SENDIUM_E2E_TIMING_RUNTIME: {runtime}", body)
+                self.assertIn(f"SENDIUM_E2E_TIMING_FILE: ${{{{ runner.temp }}}}/durable-{runtime}-scenarios.tsv", body)
+                profiles = shlex.split(body.split("for profile in ", 1)[1].split("; do", 1)[0].replace("\\\n", " "))
+                self.assertEqual(len(profiles), 8)
+                for name in (f"Publish durable {label} scenario timings", f"Upload durable {label} timing artifacts"):
+                    reporting = re.search(r"(?ms)^      - name: " + re.escape(name) + r"\n(.*?)(?=^      - |\Z)", body).group(1)
+                    self.assertIn("if: always()", reporting)
+                    self.assertIn("continue-on-error: true", reporting)
+                self.assertEqual(re.findall(r"--expected-profile (\S+)", body), profiles)
+                self.assertIn(f'--input "$RUNNER_TEMP/durable-{runtime}-scenarios.tsv"', body)
+                self.assertIn(f'--output "$RUNNER_TEMP/durable-{runtime}-timing"', body)
+                self.assertIn(f"name: timing-durable-{runtime}-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}", body)
+                self.assertIn("retention-days: 30", body)
+
+    @unittest.skipUnless(os.name == "posix", "Execute Actions bash on POSIX")
+    def test_durable_loop_preserves_all_profiles_and_stops_on_failure(self):
+        for runtime, filename, name in (("jvm", "run_tests.yml", "Test durable storage profiles on JVM"),
+                                         ("native", "native_e2e.yml", "Test durable storage profiles on native")):
+            workflow = (WORKFLOW.parent / filename).read_text()
+            body = re.search(r"(?ms)^      - name: " + re.escape(name) + r"\n(.*?)(?=^      - |\Z)", workflow).group(1)
+            script = textwrap.dedent(body.split("run: |\n", 1)[1])
+            profiles = shlex.split(script.split("for profile in ", 1)[1].split("; do", 1)[0].replace("\\\n", " "))
+            for failed in ("", profiles[2]):
+                with self.subTest(runtime=runtime, failed=failed), tempfile.TemporaryDirectory() as work:
+                    root = Path(work)
+                    executable = root / "mvnw"
+                    executable.write_text(
+                        "#!/usr/bin/env python3\n"
+                        "import json, os, sys\n"
+                        "profile = os.environ['SENDIUM_E2E_STORAGE_PROFILE']\n"
+                        "assert os.environ['SENDIUM_E2E_PENDING_RESTART'] == 'true'\n"
+                        "with open(os.environ['COMMAND_LOG'], 'a') as stream:\n"
+                        "    stream.write(json.dumps({'profile': profile, 'args': sys.argv[1:]}) + '\\n')\n"
+                        "raise SystemExit(37 if profile == os.environ['FAIL_PROFILE'] else 0)\n")
+                    executable.chmod(0o755)
+                    log = root / "commands.jsonl"
+                    result = subprocess.run(["bash", "-e", "-c", script], cwd=root,
+                                            env={**os.environ, "JAVA_HOME": "/selected java 25",
+                                                 "COMMAND_LOG": str(log), "FAIL_PROFILE": failed},
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 37 if failed else 0, result.stdout + result.stderr)
+                    commands = [json.loads(line) for line in log.read_text().splitlines()]
+                    self.assertEqual([row["profile"] for row in commands], profiles[:3] if failed else profiles)
+                    for row in commands:
+                        self.assertIn("org.codehaus.mojo:exec-maven-plugin:3.5.1:exec", row["args"])
+                        self.assertIn("-Dexec.executable=/selected java 25/bin/java", row["args"])
+                        self.assertIn("-Dexec.args=-classpath %classpath utils.NativeE2eSmoke", row["args"])
+
     @unittest.skipUnless(os.name == "posix", "Execute Actions bash on POSIX")
     def test_isolated_smoke_commands_preserve_modes_and_arguments(self):
         self.check_smoke_scripts(None)

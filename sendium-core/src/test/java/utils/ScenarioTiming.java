@@ -12,16 +12,22 @@ final class ScenarioTiming {
     private final Path output;
     private final String runtime;
     private final String backend;
+    private final String storageProfile;
     private final LongSupplier clock;
 
     ScenarioTiming(Path output, String runtime, String backend, LongSupplier clock) {
+        this(output, runtime, backend, null, clock);
+    }
+
+    ScenarioTiming(Path output, String runtime, String backend, String storageProfile, LongSupplier clock) {
         this.output = output;
         this.runtime = runtime;
         this.backend = backend;
+        this.storageProfile = storageProfile;
         this.clock = clock;
     }
 
-    static ScenarioTiming fromEnvironment(String backend) {
+    static ScenarioTiming fromEnvironment(String backend, String storageProfile) {
         Path output = null;
         String configured = System.getenv("SENDIUM_E2E_TIMING_FILE");
         if (configured != null && !configured.isBlank()) {
@@ -35,7 +41,7 @@ final class ScenarioTiming {
         if (!"jvm".equals(runtime) && !"native".equals(runtime)) {
             runtime = "unknown";
         }
-        return new ScenarioTiming(output, runtime, backend, System::nanoTime);
+        return new ScenarioTiming(output, runtime, backend, storageProfile, System::nanoTime);
     }
 
     void run(String scenario, Action action) throws Exception {
@@ -64,7 +70,8 @@ final class ScenarioTiming {
 
     private void write(String scenario, String outcome, String seconds) {
         try {
-            Files.writeString(output, runtime + "\t" + backend + "\t" + scenario + "\t" + outcome + "\t" + seconds + "\n",
+            Files.writeString(output, runtime + "\t" + backend + "\t" + scenario + "\t" + outcome + "\t" + seconds +
+                            (storageProfile == null ? "" : "\t" + storageProfile) + "\n",
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException | SecurityException failure) {
             warn();
