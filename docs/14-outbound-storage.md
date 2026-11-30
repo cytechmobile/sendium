@@ -12,9 +12,11 @@ committed selections without reselection, but still repeats routing. **`file/mem
 Power-loss durability and exactly-once delivery are not guaranteed.
 **`postgresql/memory/memory`** retains committed accepted sources in PostgreSQL and reconstructs
 multipart work before admission. Selection and routing repeat after restart; provider submission
-can repeat after an ambiguous crash. PostgreSQL routed backends and file/PostgreSQL mixes
-are not selectable. **`postgresql/postgresql/memory`** additionally restores committed selection IDs
-and full selected payloads without reselection, while routing still repeats.
+can repeat after an ambiguous crash. **`postgresql/postgresql/memory`** additionally restores committed
+selection IDs and full selected payloads without reselection, while routing still repeats.
+**`postgresql/memory/postgresql`** and **`postgresql/postgresql/postgresql`** restore recorded routed
+work IDs, payloads and destinations without rerouting; terminal authorization resumes cleanup only.
+File/PostgreSQL mixes are not selectable.
 See [PostgreSQL Outbound Storage](17-postgresql-outbound-storage.md).
 See [Filesystem Pending Storage](16-filesystem-pending-storage.md) for the as-built file architecture,
 deployment, stopped-instance backup/restore and rollback procedures.
@@ -118,8 +120,8 @@ flowchart LR
 | `MultipartKey` / `MultipartMembership` | Match compatible parts and retain each source's assigned group, ordinal, absolute deadline and group creation order. |
 | `PendingSourceRecord` / `PendingMessageData` / `PendingRecordCodec` | Explicit accepted-source representation and versioned Jackson CBOR codec; not a physical backend or automatic memory-store encoding. |
 | `PendingMultipartRecovery` | Shared record-driven assembly/expiry entrypoint using bounded reads; backend/application startup integration is explicit. |
-| `SelectedRouterStore` / `MemorySelectedRouterStore` / `FileSelectedRouterStore` | Own selection and bounded runtime routing work; retain selected ownership after routing. The file implementation restores committed selections from the shared spool. |
-| `RoutedWorkStore` / `MemoryRoutedWorkStore` | Record one destination per selection and schedule its unfinished work by destination. |
+| `SelectedRouterStore` / memory, file and PostgreSQL implementations | Own selection and bounded runtime routing work; durable implementations restore committed selection snapshots. |
+| `RoutedWorkStore` / memory, file and PostgreSQL implementations | Record one destination per selection and schedule unfinished work; durable implementations restore recorded assignments and terminal cleanup authorization. |
 | `DefaultOutboundCoordinator` / `OutboundWork` | Enforce typed source/selection/work ownership, transitions, handoff-dependent completion and retryable cleanup. |
 | `StandardRoutingManager` / `StandardOutboundDispatch` | Resolve rules/filters, retain recording intents and schedule tracked provider attempts. |
 | `SmppClientWorker` / `SmppClientSessionHandler` / `CoordinatedSmppSubmission` | Prepare/send requests, process callbacks once and join part/replacement outcomes. |
@@ -418,7 +420,7 @@ existing router/worker startup. A failing coordinated admission never falls back
 | `file/file/file` | Implemented; explicit pending path required | Restore selected work and recorded destinations. |
 | `postgresql/memory/memory` | Implemented; shared PostgreSQL connection required | Recover committed sources; reselect and reroute. |
 | `postgresql/postgresql/memory` | Implemented; shared PostgreSQL connection required | Restore committed selected IDs, complete source membership and payloads; reroute. |
-| PostgreSQL routed profiles | Not selectable yet | No durable routed PostgreSQL checkpoint is promised. |
+| `postgresql/memory/postgresql`, `postgresql/postgresql/postgresql` | Implemented; shared PostgreSQL connection required | Restore recorded work identity, destination and routed payload; terminal work resumes cleanup, not sending. |
 
 Future profiles are not selectable today. Memory remains the non-durable default; file and PostgreSQL profiles
 are opt-in. The DLR subsystem selects its own backend independently: PostgreSQL by default,
@@ -516,7 +518,7 @@ Embedding applications supply compatible `M extends StandardMessage` stores, sel
 snapshot policy, tracking handoffs and lifecycle orchestration. Constructors are passive; the default
 coordinator requires fresh stages and supports indexed durable pending recovery with memory or file
 selected/routed stores in the supported profiles above. PostgreSQL pending composes with memory or
-PostgreSQL selected storage and memory routed storage. PostgreSQL selected storage shares the same
+PostgreSQL selected storage and memory or PostgreSQL routed storage. PostgreSQL selected/routed storage shares the same
 `PostgresqlPendingMessageStore` physical owner. File selected/routed stores must share the same
 `FilePendingMessageStore` spool owner. The file implementations use the explicit
 `StandardMessage` representation, not arbitrary custom-subtype serialization.

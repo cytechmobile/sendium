@@ -18,6 +18,7 @@ import gr.cytech.sendium.core.storage.memory.MemoryPendingMessageStore;
 import gr.cytech.sendium.core.storage.memory.MemoryRoutedWorkStore;
 import gr.cytech.sendium.core.storage.memory.MemorySelectedRouterStore;
 import gr.cytech.sendium.core.storage.postgresql.PostgresqlPendingMessageStore;
+import gr.cytech.sendium.core.storage.postgresql.PostgresqlRoutedWorkStore;
 import gr.cytech.sendium.core.storage.postgresql.PostgresqlSelectedRouterStore;
 import gr.cytech.sendium.core.worker.ManagedDlrStorage;
 import gr.cytech.sendium.core.worker.OutboundProvider;
@@ -143,6 +144,8 @@ public class StandaloneOutboundPipeline implements HealthCheck {
         RoutedWorkStore<StandardMessage> routed;
         if ("file".equals(profile.routedWork())) {
             routed = new FileRoutedWorkStore((FilePendingMessageStore) pending, sourceCapacity, recoveryBatchSize, metrics);
+        } else if ("postgresql".equals(profile.routedWork())) {
+            routed = new PostgresqlRoutedWorkStore((PostgresqlPendingMessageStore) pending, sourceCapacity, recoveryBatchSize);
         } else {
             var memoryRouted = new MemoryRoutedWorkStore<StandardMessage>(sourceCapacity, StandaloneMessageSnapshot::copy);
             if (metrics != null) {

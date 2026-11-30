@@ -72,11 +72,13 @@ class PostgresqlStorageConfigurationTest {
     }
 
     @Test
-    void pendingAndSelectedPostgresqlProfilesAreAvailable() {
+    void allFourPostgresqlProfilesAreAvailable() {
         assertThat(new MessageStorageProfile("postgresql", "memory", "memory").toString()).isEqualTo("postgresql/memory/memory");
         assertThat(new MessageStorageProfile("postgresql", "postgresql", "memory").toString()).isEqualTo("postgresql/postgresql/memory");
+        assertThat(new MessageStorageProfile("postgresql", "memory", "postgresql").toString()).isEqualTo("postgresql/memory/postgresql");
+        assertThat(new MessageStorageProfile("postgresql", "postgresql", "postgresql").toString()).isEqualTo("postgresql/postgresql/postgresql");
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
-                new MessageStorageProfile("postgresql", "postgresql", "postgresql"))
+                new MessageStorageProfile("postgresql", "file", "postgresql"))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("unsupportedProfile");
     }
 

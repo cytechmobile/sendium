@@ -23,6 +23,7 @@ import gr.cytech.sendium.core.storage.memory.MemoryRoutedWorkStore;
 import gr.cytech.sendium.core.storage.pending.MultipartMembership;
 import gr.cytech.sendium.core.storage.pending.PendingMultipartRecovery;
 import gr.cytech.sendium.core.storage.postgresql.PostgresqlPendingMessageStore;
+import gr.cytech.sendium.core.storage.postgresql.PostgresqlRoutedWorkStore;
 import gr.cytech.sendium.core.storage.postgresql.PostgresqlSelectedRouterStore;
 import gr.cytech.sendium.util.MessageTrace;
 import org.slf4j.Logger;
@@ -136,6 +137,9 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
                 if (pending instanceof FilePendingMessageStore filePending) {
                     filePending.requireRoutedBackend(routed.status().durable());
                 }
+                if (pending instanceof PostgresqlPendingMessageStore postgresql) {
+                    postgresql.requireRoutedBackend(routed instanceof PostgresqlRoutedWorkStore);
+                }
                 reconcileTerminalRouted();
                 restoreAcceptedReservations();
                 lifecycle = Lifecycle.RUNNING;
@@ -204,7 +208,8 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         boolean supportedDurable = role == Role.PENDING && stage instanceof IndexedMultipartSource ||
                 role == Role.ROUTER_QUEUE && stage instanceof FileSelectedRouterStore && pending.status().durable() ||
                 role == Role.ROUTER_QUEUE && stage instanceof PostgresqlSelectedRouterStore && pending instanceof PostgresqlPendingMessageStore ||
-                role == Role.ROUTED_WORK && stage instanceof FileRoutedWorkStore && pending.status().durable();
+                role == Role.ROUTED_WORK && stage instanceof FileRoutedWorkStore && pending.status().durable() ||
+                role == Role.ROUTED_WORK && stage instanceof PostgresqlRoutedWorkStore && pending instanceof PostgresqlPendingMessageStore;
         if (status.durable() && !supportedDurable) {
             throw new OutboundStorageException(role, UNSUPPORTED, "outboundStartup|error|reason:unsupportedDurableStage");
         }
@@ -219,12 +224,14 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
     }
 
     private void reconcileTerminalRouted() {
-        if (!(routed instanceof FileRoutedWorkStore fileRouted)) {
+        if (!(routed instanceof FileRoutedWorkStore) && !(routed instanceof PostgresqlRoutedWorkStore)) {
             return;
         }
         WorkId after = null;
         while (true) {
-            List<WorkId> page = fileRouted.terminalWorkAfter(after, recoveryBatchSize);
+            List<WorkId> page = routed instanceof FileRoutedWorkStore fileRouted ?
+                    fileRouted.terminalWorkAfter(after, recoveryBatchSize) :
+                    ((PostgresqlRoutedWorkStore) routed).terminalWorkAfter(after, recoveryBatchSize);
             if (page.isEmpty()) {
                 return;
             }
@@ -580,7 +587,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
     @Override
     public boolean enforcesDlrPolicy(OutboundDlrPolicy policy) {
         return dlrPolicy == policy && (policy == OutboundDlrPolicy.UNRESTRICTED ||
-                routed instanceof FileRoutedWorkStore || routed instanceof MemoryRoutedWorkStore<?>);
+                routed instanceof FileRoutedWorkStore || routed instanceof PostgresqlRoutedWorkStore || routed instanceof MemoryRoutedWorkStore<?>);
     }
 
     @Override
@@ -702,7 +709,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         execution.take = null;
         execution.exposed = false;
         execution.deferring = false;
-        if (routed instanceof FileRoutedWorkStore) {
+        if (routed instanceof FileRoutedWorkStore || routed instanceof PostgresqlRoutedWorkStore) {
             // Durable ownership can be reconstructed on the next take. Keeping these contexts
             // would gradually hydrate the entire backlog despite the bounded store window.
             var context = execution.context;
@@ -971,8 +978,11 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
 
     private Execution<M> registerTaken(Routed<M> taken) {
         Execution<M> execution = executions.get(taken.id());
-        if (execution == null && routed instanceof FileRoutedWorkStore fileRouted && !selections.containsKey(taken.selection())) {
-            Context<M> restored = new Context<>(new Selected<>(taken.selection(), fileRouted.sourcesFor(taken.id()), taken.message()));
+        if (execution == null && (routed instanceof FileRoutedWorkStore || routed instanceof PostgresqlRoutedWorkStore) &&
+                !selections.containsKey(taken.selection())) {
+            Set<SourceId> sources = routed instanceof FileRoutedWorkStore fileRouted ? fileRouted.sourcesFor(taken.id()) :
+                    ((PostgresqlRoutedWorkStore) routed).sourcesFor(taken.id());
+            Context<M> restored = new Context<>(new Selected<>(taken.selection(), sources, taken.message()));
             for (SourceId source : restored.sources) {
                 if (sourceSelections.containsKey(source)) {
                     throw invalid(Role.ROUTED_WORK, "routedRecovery|error|reason:conflictingRuntimeOwner");

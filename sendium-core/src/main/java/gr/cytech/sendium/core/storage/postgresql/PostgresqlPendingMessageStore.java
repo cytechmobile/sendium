@@ -51,8 +51,8 @@ import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.UNA
 import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.UNSUPPORTED;
 
 /**
- * Immutable accepted sources with indexed ready executions. Only current in-process selection claims
- * are written here; they do not promise durable selected/routed snapshots. Multipart recipes retain
+ * Immutable accepted sources with indexed ready executions. Composed stores add selected/routed
+ * checkpoints on the same physical owner. Multipart recipes retain
  * original source identities, not a second copy of accepted or assembled payloads.
  */
 public final class PostgresqlPendingMessageStore
@@ -75,6 +75,7 @@ public final class PostgresqlPendingMessageStore
     private final UUID claimOwner = UUID.randomUUID();
     private long retained;
     private Object selectorOwner;
+    private Object routedOwner;
     private final MeterRegistry metrics;
     private final Map<String, Timer> timers = new ConcurrentHashMap<>();
 
@@ -146,6 +147,7 @@ public final class PostgresqlPendingMessageStore
                         validateOwnership(connection);
                         multipart.validate(connection);
                         PostgresqlSelectedRouterStore.validateSnapshots(connection);
+                        PostgresqlRoutedWorkStore.validateSnapshots(connection);
                         try (var statement = connection.prepareStatement(
                                 "UPDATE sendium.message_execution SET claim_owner = NULL WHERE claim_owner IS NOT NULL")) {
                             statement.executeUpdate();
@@ -167,7 +169,9 @@ public final class PostgresqlPendingMessageStore
         try (var statement = connection.prepareStatement("""
                 SELECT EXISTS (
                     SELECT 1 FROM sendium.message_execution e
-                    WHERE NOT EXISTS (
+                    WHERE e.status <> 'CLEANED' AND NOT EXISTS (
+                        SELECT 1 FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
+                    OR e.status = 'CLEANED' AND EXISTS (
                         SELECT 1 FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
                 ) OR EXISTS (
                     SELECT 1 FROM sendium.message_source s
@@ -177,7 +181,7 @@ public final class PostgresqlPendingMessageStore
                     SELECT 1 FROM sendium.message_execution e
                     JOIN sendium.message_execution_source m USING (selection_id)
                     JOIN sendium.message_source s USING (source_id)
-                    WHERE e.original_sources IS NULL AND
+                    WHERE e.status IN ('READY', 'SELECTED') AND e.original_sources IS NULL AND
                         (s.initially_held OR s.priority <> e.priority OR
                             (SELECT count(*) FROM sendium.message_execution_source x
                              WHERE x.selection_id = e.selection_id) <> 1)
@@ -249,6 +253,18 @@ public final class PostgresqlPendingMessageStore
     }
 
     void insertSource(Connection connection, PendingSourceRecord record) throws SQLException {
+        try (var statement = connection.prepareStatement("""
+                SELECT 1 FROM sendium.message_execution
+                WHERE status = 'CLEANED' AND cleanup_sources @> ARRAY[?]::uuid[] LIMIT 1
+                """)) {
+            statement.setObject(1, record.source().value());
+            try (var row = statement.executeQuery()) {
+                if (row.next()) {
+                    throw new OutboundStorageException(PENDING, INVALID_TRANSITION,
+                            "pendingAdmission|error|reason:sourceRetainedByTerminalCleanup");
+                }
+            }
+        }
         try (var statement = connection.prepareStatement("""
                 INSERT INTO sendium.message_source (source_id, initially_held, priority, payload) VALUES (?, ?, ?, ?)
                 """)) {
@@ -350,6 +366,19 @@ public final class PostgresqlPendingMessageStore
                 var ids = connection.createArrayOf("uuid", checked.stream().map(SourceId::value).toArray(UUID[]::new));
                 try {
                     var groups = new HashSet<UUID>();
+                    try (var statement = connection.prepareStatement("""
+                            SELECT 1 FROM sendium.message_execution e
+                            JOIN sendium.message_execution_source m USING (selection_id)
+                            WHERE m.source_id = ANY (?) AND e.status = 'ROUTED' LIMIT 1
+                            """)) {
+                        statement.setArray(1, ids);
+                        try (var row = statement.executeQuery()) {
+                            if (row.next()) {
+                                throw new OutboundStorageException(PENDING, INVALID_TRANSITION,
+                                        "pendingComplete|error|reason:nonterminalRoutedWork");
+                            }
+                        }
+                    }
                     try (var statement = connection.prepareStatement(
                             "SELECT DISTINCT group_id FROM sendium.multipart_member WHERE source_id = ANY (?)")) {
                         statement.setArray(1, ids);
@@ -378,8 +407,27 @@ public final class PostgresqlPendingMessageStore
                             }
                         }
                     }
+                    // Move terminal cleanup ownership before deleting accepted envelopes, atomically.
                     try (var statement = connection.prepareStatement("""
-                            DELETE FROM sendium.message_execution WHERE selection_id IN (
+                            UPDATE sendium.message_execution e
+                            SET status = 'CLEANED', cleanup_sources = ARRAY(
+                                SELECT source_id FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
+                            WHERE e.status = 'TERMINAL' AND e.selection_id IN (
+                                SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
+                            """)) {
+                        statement.setArray(1, ids);
+                        statement.executeUpdate();
+                    }
+                    try (var statement = connection.prepareStatement("""
+                            DELETE FROM sendium.message_execution_source m
+                            USING sendium.message_execution e
+                            WHERE m.selection_id = e.selection_id AND e.status = 'CLEANED' AND m.source_id = ANY (?)
+                            """)) {
+                        statement.setArray(1, ids);
+                        statement.executeUpdate();
+                    }
+                    try (var statement = connection.prepareStatement("""
+                            DELETE FROM sendium.message_execution WHERE status IN ('READY', 'SELECTED') AND selection_id IN (
                                 SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
                             """)) {
                         statement.setArray(1, ids);
@@ -511,7 +559,7 @@ public final class PostgresqlPendingMessageStore
             if (!(owner instanceof PostgresqlSelectedRouterStore)) {
                 database.transaction(Role.ROUTER_QUEUE, "selectedRecovery", connection -> {
                     try (var statement = connection.prepareStatement(
-                            "SELECT 1 FROM sendium.message_execution WHERE status = 'SELECTED' LIMIT 1");
+                            "SELECT 1 FROM sendium.message_execution WHERE selected_snapshot IS NOT NULL LIMIT 1");
                          var row = statement.executeQuery()) {
                         if (row.next()) {
                             throw new OutboundStorageException(Role.ROUTER_QUEUE, UNSUPPORTED,
@@ -537,6 +585,35 @@ public final class PostgresqlPendingMessageStore
             try (var row = statement.executeQuery()) {
                 return row.next();
             }
+        }
+    }
+
+    void attachRouted(Object owner) {
+        measured("routed_attach", () -> {
+            requireReady(Role.ROUTED_WORK);
+            if (routedOwner != null && routedOwner != owner) {
+                throw new OutboundStorageException(Role.ROUTED_WORK, OWNERSHIP_CONFLICT,
+                        "routedOwnership|error|reason:routedStoreAlreadyAttached");
+            }
+            routedOwner = Objects.requireNonNull(owner, "owner");
+            return null;
+        });
+    }
+
+    /** Reject a profile that would ignore retained assignments, including terminal cleanup receipts. */
+    public void requireRoutedBackend(boolean durable) {
+        if (!durable) {
+            measured("routed_profile", () -> database.transaction(Role.ROUTED_WORK, "routedRecovery", connection -> {
+                try (var statement = connection.prepareStatement(
+                        "SELECT 1 FROM sendium.message_execution WHERE work_id IS NOT NULL LIMIT 1");
+                     var row = statement.executeQuery()) {
+                    if (row.next()) {
+                        throw new OutboundStorageException(Role.ROUTED_WORK, UNSUPPORTED,
+                                "routedRecovery|error|reason:outstandingRoutedWork|fallback:none");
+                    }
+                }
+                return null;
+            }));
         }
     }
 
