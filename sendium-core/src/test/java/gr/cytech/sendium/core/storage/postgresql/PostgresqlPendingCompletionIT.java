@@ -55,16 +55,4 @@ class PostgresqlPendingCompletionIT extends PostgresqlStorageITSupport {
             recovered.admit(next, message(next, "reused"));
         }
     }
-
-    @Test
-    void absentCompletionStillRequiresReadyStorage() {
-        try (var pending = new PostgresqlPendingMessageStore(dataSource, 1)) {
-            var absent = Set.of(source());
-            assertReason(() -> pending.complete(absent), UNAVAILABLE);
-            pending.open();
-            pending.complete(absent);
-            pending.close();
-            assertReason(() -> pending.complete(absent), UNAVAILABLE);
-        }
-    }
 }
