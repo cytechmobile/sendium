@@ -50,7 +50,7 @@ class PostgresqlMigrationIT {
     @Test
     void freshSharedSchema() throws SQLException {
         assertThat(initialMigration.success).isTrue();
-        assertThat(initialMigration.migrationsExecuted).isEqualTo(5);
+        assertThat(initialMigration.migrationsExecuted).isOne();
 
         try (Connection connection = connection()) {
             assertThat(loadNames(connection,
