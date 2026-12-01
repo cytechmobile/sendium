@@ -76,8 +76,9 @@ class PostgresqlPendingHttpTest {
                 TimeUnit.MILLISECONDS.sleep(20);
             }
             assertThat(retained()).isZero();
+            // Both the accepted batch and the capacity-rejected batch commit ordered per-request outcomes.
             assertThat(metrics.get(PostgresqlPendingMessageStore.OPERATION_METRIC).tag("backend", "postgresql")
-                    .tag("operation", "admit").tag("outcome", "success").timer().count()).isOne();
+                    .tag("operation", "admit_batch").tag("outcome", "success").timer().count()).isEqualTo(2);
             // A real PostgreSQL transaction failure must not produce an HTTP acknowledgement or a memory fallback.
             try (var connection = source.getConnection(); var statement = connection.createStatement()) {
                 statement.execute("""
