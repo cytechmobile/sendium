@@ -6,6 +6,7 @@ import gr.cytech.sendium.core.storage.OutboundStorageException;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 
 /**
  * PostgreSQL-only admission capability, not a bulk contract for other storage backends.
@@ -23,12 +24,23 @@ public final class PostgresqlAdmissionBatch {
      * Messages must not be mutated during this call; retained envelopes are independent snapshots.
      */
     public static List<Outcome> admit(PostgresqlPendingMessageStore pending, List<Request> requests) {
+        return admit(pending, requests, (index, request) -> { });
+    }
+
+    /**
+     * The acceptance hook runs in input order for members that pass storage validation, including
+     * idempotent duplicates, before persistence. It may reject a member with a typed storage exception.
+     * It must not block or call back into storage. The coordinator owns reservation rollback/recovery.
+     */
+    public static List<Outcome> admit(PostgresqlPendingMessageStore pending, List<Request> requests,
+                                      BiConsumer<Integer, Request> beforeAcceptance) {
         Objects.requireNonNull(pending, "pending");
         Objects.requireNonNull(requests, "requests");
+        Objects.requireNonNull(beforeAcceptance, "beforeAcceptance");
         if (requests.isEmpty() || requests.size() > MAX_SIZE) {
             throw new IllegalArgumentException("pendingAdmission|error|reason:invalidBatchSize");
         }
-        return pending.admitBatch(List.copyOf(requests));
+        return pending.admitBatch(List.copyOf(requests), beforeAcceptance);
     }
 
     public record Request(SourceId source, StandardMessage message, boolean held) {
