@@ -277,15 +277,26 @@ class PostgresqlOperationCostIT extends PostgresqlStorageITSupport {
 
     @Test
     void recordsOrdinaryLifecycleCosts() throws Exception {
-        var first = ordinaryLifecycleCosts();
-        var repeated = ordinaryLifecycleCosts();
+        var first = ordinaryLifecycleCosts(false);
+        var repeated = ordinaryLifecycleCosts(false);
         assertThat(repeated).containsOnlyKeys(first.keySet());
         first.forEach((phase, observation) -> assertThat(repeated.get(phase).counts())
                 .usingRecursiveComparison().ignoringFields("jdbcNanos").isEqualTo(observation.counts()));
         writeEvidence("ordinary-100.tsv", first, SOURCE_COUNT);
     }
 
-    private static Map<String, Observation> ordinaryLifecycleCosts() throws Exception {
+    @Test
+    void recordsGroupedLifecycleCosts() throws Exception {
+        var first = ordinaryLifecycleCosts(true);
+        var repeated = ordinaryLifecycleCosts(true);
+        first.forEach((phase, observation) -> assertThat(repeated.get(phase).counts())
+                .usingRecursiveComparison().ignoringFields("jdbcNanos").isEqualTo(observation.counts()));
+        assertThat(first.values().stream().mapToLong(phase -> phase.counts().sqlCalls()).sum()).isEqualTo(1614);
+        assertThat(first.values().stream().mapToLong(phase -> phase.counts().commits()).sum()).isEqualTo(204);
+        writeEvidence("ordinary-grouped-100.tsv", first, SOURCE_COUNT);
+    }
+
+    private static Map<String, Observation> ordinaryLifecycleCosts(boolean grouped) throws Exception {
         var counter = configure(new JdbcOperationCounter());
         var phases = new LinkedHashMap<String, Observation>();
         try (var pending = new PostgresqlPendingMessageStore(counter, 1000);
@@ -297,9 +308,20 @@ class PostgresqlOperationCostIT extends PostgresqlStorageITSupport {
             selected.open();
             routed.open();
             observe(phases, counter, "admission", () -> {
+                var requests = new ArrayList<PostgresqlAdmissionBatch.Request>();
                 for (int index = 0; index < SOURCE_COUNT; index++) {
                     var source = source();
-                    pending.admit(source, message(source, "cost-fixture-private-body"));
+                    var message = message(source, "cost-fixture-private-body");
+                    if (grouped) {
+                        requests.add(new PostgresqlAdmissionBatch.Request(source, message, false));
+                    } else {
+                        pending.admit(source, message);
+                    }
+                }
+                if (grouped) {
+                    // Same bounded PostgreSQL capability as the coordinator, without its queue/poller.
+                    assertThat(PostgresqlAdmissionBatch.admit(pending, requests))
+                            .hasSize(SOURCE_COUNT).allSatisfy(outcome -> assertThat(outcome.failure()).isNull());
                 }
             });
             observe(phases, counter, "selection", () ->
