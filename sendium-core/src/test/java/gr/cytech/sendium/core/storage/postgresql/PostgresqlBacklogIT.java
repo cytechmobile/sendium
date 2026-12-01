@@ -63,10 +63,7 @@ class PostgresqlBacklogIT extends PostgresqlStorageITSupport {
                     WHERE status = 'SELECTED' AND claim_owner IS NULL
                     ORDER BY priority DESC, sequence LIMIT 25 FOR UPDATE
                     """);
-            explain(connection, evidence, "routed", """
-                    SELECT * FROM sendium.message_execution WHERE status = 'ROUTED' AND claim_owner IS NULL
-                        AND destination = 'eligible' AND sequence > 0 ORDER BY sequence LIMIT 25 FOR UPDATE
-                    """);
+            explain(connection, evidence, "routed", PostgresqlRoutedWorkStore.CANDIDATES_SQL, "eligible", 0L, 25);
         }
         var hydration = configure(new HydrationDataSource());
         try (var pending = new PostgresqlPendingMessageStore(hydration, size);

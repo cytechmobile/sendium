@@ -163,6 +163,43 @@ class PostgresqlOperationCostIT extends PostgresqlStorageITSupport {
     }
 
     @Test
+    void routedLookupsAreBoundedPerWindow() throws Exception {
+        var small = routedWindowCosts(10);
+        var large = routedWindowCosts(100);
+        assertThat(large.queries()).as("routed lookups must not grow with each candidate").isEqualTo(small.queries());
+        assertThat(large.queries()).isLessThanOrEqualTo(2);
+        assertThat(small.batches()).isOne();
+        assertThat(small.batchEntries()).isEqualTo(10);
+        assertThat(large.batches()).isOne();
+        assertThat(large.batchEntries()).isEqualTo(100);
+    }
+
+    private static JdbcOperationCounter.Counts routedWindowCosts(int size) throws Exception {
+        var counter = configure(new JdbcOperationCounter());
+        try (var pending = new PostgresqlPendingMessageStore(counter, 1000);
+             var routed = new PostgresqlRoutedWorkStore(pending, 1000, size)) {
+            pending.open();
+            routed.open();
+            for (int index = 0; index < size; index++) {
+                routed.record(PostgresqlRoutedRecoveryIT.admit(pending, "routed-cost"));
+            }
+            var before = counter.snapshot();
+            long started = System.nanoTime();
+            var first = routed.take("provider", Duration.ZERO).orElseThrow();
+            long elapsed = System.nanoTime() - started;
+            var costs = counter.snapshot().since(before);
+            for (int index = 0; index < size; index++) {
+                var item = index == 0 ? first : routed.take("provider", Duration.ZERO).orElseThrow();
+                var completed = routed.complete(item.id());
+                pending.complete(completed.sources());
+                routed.forget(completed.selection());
+            }
+            writeEvidence("routed-" + size + ".tsv", Map.of("routed_prefetch", new Observation(costs, elapsed)), size);
+            return costs;
+        }
+    }
+
+    @Test
     void terminalCleanupUsesOneCommit() throws Exception {
         var counter = configure(new JdbcOperationCounter());
         try (var pending = new PostgresqlPendingMessageStore(counter, 1000);
