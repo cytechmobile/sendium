@@ -6,6 +6,7 @@ import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
+import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -13,6 +14,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -122,6 +124,41 @@ class PostgresqlOperationCostIT extends PostgresqlStorageITSupport {
             assertThat(costs.commits()).as("commits while destination runtime work is ready").isZero();
             // Exhausting the ready queue must still discover work published since the last refill.
             assertThat(routed.take("provider", Duration.ZERO).orElseThrow().id()).isEqualTo(later.id());
+        }
+    }
+
+    @Test
+    void selectionLookupsAreBoundedPerWindow() throws Exception {
+        var small = selectionWindowCosts(10);
+        var large = selectionWindowCosts(100);
+        assertThat(large.queries()).as("selection lookups must not grow with each source").isEqualTo(small.queries());
+        assertThat(large.queries()).isLessThanOrEqualTo(5);
+        assertThat(small.batches()).isOne();
+        assertThat(small.batchEntries()).isEqualTo(10);
+        assertThat(large.batches()).isOne();
+        assertThat(large.batchEntries()).isEqualTo(100);
+    }
+
+    private static JdbcOperationCounter.Counts selectionWindowCosts(int size) throws Exception {
+        var counter = configure(new JdbcOperationCounter());
+        try (var pending = new PostgresqlPendingMessageStore(counter, 1000);
+             var selected = new PostgresqlSelectedRouterStore(pending, 1000)) {
+            pending.open();
+            selected.open();
+            var sources = new HashSet<SourceId>();
+            for (int index = 0; index < size; index++) {
+                var source = source();
+                sources.add(source);
+                pending.admit(source, message(source, "selection-cost"));
+            }
+            var before = counter.snapshot();
+            long started = System.nanoTime();
+            assertThat(selected.selectToRouter(size)).isEqualTo(size);
+            long elapsed = System.nanoTime() - started;
+            var costs = counter.snapshot().since(before);
+            pending.complete(sources);
+            writeEvidence("selection-" + size + ".tsv", Map.of("selection", new Observation(costs, elapsed)), size);
+            return costs;
         }
     }
 

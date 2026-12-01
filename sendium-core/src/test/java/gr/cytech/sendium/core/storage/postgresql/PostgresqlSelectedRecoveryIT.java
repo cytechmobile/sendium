@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.UNAVAILABLE;
 import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.UNSUPPORTED;
@@ -16,6 +15,7 @@ import static gr.cytech.sendium.core.storage.postgresql.PostgresqlMultipartIT.pa
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.spy;
@@ -45,7 +45,7 @@ class PostgresqlSelectedRecoveryIT extends PostgresqlStorageITSupport {
         }
         try (var pending = spy(new PostgresqlPendingMessageStore(dataSource, 3));
              var selected = new PostgresqlSelectedRouterStore(pending, 1)) {
-            doThrow(new AssertionError("committed selection must not be prepared again")).when(pending).prepareNext(any(), any());
+            doThrow(new AssertionError("committed selection must not be prepared again")).when(pending).prepareBatch(any(), any(), anyInt());
             pending.open();
             selected.open();
             assertThat(selected.selectToRouter(1)).isZero();
@@ -68,7 +68,8 @@ class PostgresqlSelectedRecoveryIT extends PostgresqlStorageITSupport {
             selected.open();
             pending.admit(first, message(first, "first"));
             pending.admit(second, message(second, "second"));
-            faults.selectedWritesBeforeFailure.set(2);
+            // Both snapshots now share one prepared JDBC batch; fail its transaction before commit.
+            faults.selectedWritesBeforeFailure.set(1);
             faults.nextSelected.set(FaultDataSource.Failure.BEFORE_COMMIT);
             assertReason(() -> selected.selectToRouter(2), UNAVAILABLE);
             assertThat(selectedCount()).isZero();
@@ -139,7 +140,6 @@ class PostgresqlSelectedRecoveryIT extends PostgresqlStorageITSupport {
 
     @Test
     void fatalPreparationFailureRollsBackAndFencesTheOwner() throws Exception {
-        var prepared = new AtomicInteger();
         try (var pending = spy(new PostgresqlPendingMessageStore(dataSource, 2));
              var selected = new PostgresqlSelectedRouterStore(pending, 2)) {
             pending.open();
@@ -149,11 +149,9 @@ class PostgresqlSelectedRecoveryIT extends PostgresqlStorageITSupport {
             pending.admit(first, message(first, "first"));
             pending.admit(second, message(second, "second"));
             doAnswer(invocation -> {
-                if (prepared.incrementAndGet() == 2) {
-                    throw new AssertionError("injected fatal preparation failure");
-                }
-                return invocation.callRealMethod();
-            }).when(pending).prepareNext(any(), any());
+                invocation.callRealMethod();
+                throw new AssertionError("injected fatal batch preparation failure");
+            }).when(pending).prepareBatch(any(), any(), anyInt());
             assertThatThrownBy(() -> selected.selectToRouter(2)).isInstanceOf(AssertionError.class);
             // A later read must not commit a transaction left active by a fatal preparation error.
             assertReason(() -> pending.find(first), UNAVAILABLE);
