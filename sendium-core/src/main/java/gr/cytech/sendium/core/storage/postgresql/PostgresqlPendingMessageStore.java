@@ -28,6 +28,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -62,8 +63,13 @@ public final class PostgresqlPendingMessageStore
             SELECT selection_id, original_sources, assembled FROM sendium.message_execution
             WHERE status = 'READY' AND claim_owner IS NULL AND priority = ? AND eligible_at <= ?
             ORDER BY eligible_at, sequence
-            LIMIT 1 FOR UPDATE
+            LIMIT ? FOR UPDATE
             """;
+    static final String SOURCE_RECORDS_SQL = """
+            SELECT source_id, payload, initially_held, priority FROM sendium.message_source WHERE source_id = ANY (?)
+            """;
+    static final String EXECUTION_SOURCES_SQL =
+            "SELECT selection_id, source_id FROM sendium.message_execution_source WHERE selection_id = ANY (?)";
     private static final Logger LOGGER = LoggerFactory.getLogger(PostgresqlPendingMessageStore.class);
     private static final String SOURCE_COLUMNS = "source_id, payload, initially_held, priority";
     final PostgresqlOutboundDatabase database;
@@ -487,42 +493,103 @@ public final class PostgresqlPendingMessageStore
 
     /** Prepares one locked READY execution inside the caller's transaction; never commits or claims it. */
     Selected<StandardMessage> prepareNext(Connection connection, Instant now) throws SQLException {
-        UUID identity = null;
-        int selectedPriority = 0;
-        List<SourceId> originals = List.of();
-        boolean assembled = false;
-        for (int priority = 3; priority >= 1 && identity == null; priority--) {
+        var batch = prepareBatch(connection, now, 1);
+        return batch.isEmpty() ? null : batch.getFirst();
+    }
+
+    /** Locks a bounded priority window and loads ordinary envelopes without per-execution queries. */
+    List<Selected<StandardMessage>> prepareBatch(Connection connection, Instant now, int limit) throws SQLException {
+        if (limit <= 0) {
+            throw new IllegalArgumentException("pendingSelection|error|reason:nonPositiveLimit");
+        }
+        var executions = new ArrayList<ReadyExecution>();
+        for (int priority = 3; priority >= 1 && executions.size() < limit; priority--) {
             try (var statement = connection.prepareStatement(NEXT_READY_SQL)) {
                 statement.setInt(1, priority);
                 statement.setObject(2, timestamp(now));
-                try (var row = statement.executeQuery()) {
-                    if (row.next()) {
-                        identity = row.getObject(1, UUID.class);
-                        selectedPriority = priority;
-                        originals = PostgresqlMultipartStore.originals(row);
-                        assembled = row.getBoolean("assembled");
+                statement.setInt(3, limit - executions.size());
+                try (var rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        executions.add(new ReadyExecution(rows.getObject(1, UUID.class), priority,
+                                PostgresqlMultipartStore.originals(rows), rows.getBoolean("assembled")));
                     }
                 }
             }
         }
-        if (identity == null) {
-            return null;
+        if (executions.isEmpty()) {
+            return List.of();
         }
-        StandardMessage message;
-        Set<SourceId> sources = executionSources(connection, identity);
-        if (originals.isEmpty()) {
-            if (sources.size() != 1) {
-                throw invalidState("pendingSelection", "invalidOrdinarySources");
+        var sources = executionSources(connection, executions.stream().map(ReadyExecution::identity).toList());
+        var ordinarySources = new HashSet<SourceId>();
+        for (var execution : executions) {
+            var owned = sources.getOrDefault(execution.identity(), Set.of());
+            if (owned.isEmpty()) {
+                throw invalidState("pendingSelection", "missingExecutionSources");
             }
-            message = findRecord(connection, sources.iterator().next()).orElseThrow(() ->
-                    invalidState("pendingSelection", "missingSource")).message().restore();
-        } else {
-            message = multipart.prepare(connection, originals, assembled);
+            if (execution.originals().isEmpty()) {
+                if (owned.size() != 1) {
+                    throw invalidState("pendingSelection", "invalidOrdinarySources");
+                }
+                ordinarySources.addAll(owned);
+            }
         }
-        if (message.priority != selectedPriority || sources.isEmpty()) {
-            throw invalidState("pendingSelection", "inconsistentPriorityOrSources");
+        var records = findRecords(connection, ordinarySources);
+        var prepared = new ArrayList<Selected<StandardMessage>>();
+        for (var execution : executions) {
+            var owned = sources.get(execution.identity());
+            StandardMessage message;
+            if (execution.originals().isEmpty()) {
+                var record = records.get(owned.iterator().next());
+                if (record == null) {
+                    throw invalidState("pendingSelection", "missingSource");
+                }
+                message = record.message().restore();
+            } else {
+                message = multipart.prepare(connection, execution.originals(), execution.assembled());
+            }
+            if (message.priority != execution.priority()) {
+                throw invalidState("pendingSelection", "inconsistentPriorityOrSources");
+            }
+            prepared.add(new Selected<>(new SelectionId(execution.identity()), owned, message));
         }
-        return new Selected<>(new SelectionId(identity), sources, message);
+        return List.copyOf(prepared);
+    }
+
+    private Map<SourceId, PendingSourceRecord> findRecords(Connection connection, Set<SourceId> sources) throws SQLException {
+        if (sources.isEmpty()) {
+            return Map.of();
+        }
+        var ids = connection.createArrayOf("uuid", sources.stream().map(SourceId::value).toArray(UUID[]::new));
+        try (var statement = connection.prepareStatement(SOURCE_RECORDS_SQL)) {
+            statement.setArray(1, ids);
+            var records = new HashMap<SourceId, PendingSourceRecord>();
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    var record = readSource(rows);
+                    records.put(record.source(), record);
+                }
+            }
+            return records;
+        } finally {
+            ids.free();
+        }
+    }
+
+    static Map<UUID, Set<SourceId>> executionSources(Connection connection, List<UUID> selections) throws SQLException {
+        var ids = connection.createArrayOf("uuid", selections.toArray(UUID[]::new));
+        try (var statement = connection.prepareStatement(EXECUTION_SOURCES_SQL)) {
+            statement.setArray(1, ids);
+            var sources = new HashMap<UUID, Set<SourceId>>();
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    sources.computeIfAbsent(rows.getObject("selection_id", UUID.class), ignored -> new HashSet<>())
+                            .add(new SourceId(rows.getObject("source_id", UUID.class)));
+                }
+            }
+            return sources;
+        } finally {
+            ids.free();
+        }
     }
 
     static Set<SourceId> executionSources(Connection connection, UUID selection) throws SQLException {
@@ -780,4 +847,6 @@ public final class PostgresqlPendingMessageStore
     private static OutboundStorageException invalidState(String operation, String reason) {
         return new OutboundStorageException(PENDING, UNAVAILABLE, operation + "|error|backend:postgresql|reason:" + reason);
     }
+
+    private record ReadyExecution(UUID identity, int priority, List<SourceId> originals, boolean assembled) { }
 }

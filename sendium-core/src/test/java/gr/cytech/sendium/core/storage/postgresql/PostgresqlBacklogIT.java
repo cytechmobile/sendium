@@ -20,6 +20,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -40,11 +41,23 @@ class PostgresqlBacklogIT extends PostgresqlStorageITSupport {
             statement.execute("ANALYZE sendium.message_execution");
             statement.execute("ANALYZE sendium.message_source");
             statement.execute("ANALYZE sendium.message_execution_source");
-            explain(connection, evidence, "pending", """
-                    SELECT selection_id, original_sources, assembled FROM sendium.message_execution
-                    WHERE status = 'READY' AND claim_owner IS NULL AND priority = 2 AND eligible_at <= CURRENT_TIMESTAMP
-                    ORDER BY eligible_at, sequence LIMIT 25 FOR UPDATE
-                    """);
+            explain(connection, evidence, "pending", PostgresqlPendingMessageStore.NEXT_READY_SQL,
+                    2, PostgresqlPendingMessageStore.timestamp(Instant.now()), 25);
+            var executionIds = new ArrayList<UUID>();
+            var sourceIds = new ArrayList<UUID>();
+            for (int index = 1; index <= 25; index++) {
+                executionIds.add(new UUID(1, index * 3L));
+                sourceIds.add(new UUID(0, index * 3L));
+            }
+            var executions = connection.createArrayOf("uuid", executionIds.toArray(UUID[]::new));
+            var sources = connection.createArrayOf("uuid", sourceIds.toArray(UUID[]::new));
+            try {
+                explain(connection, evidence, "pending-membership", PostgresqlPendingMessageStore.EXECUTION_SOURCES_SQL, executions);
+                explain(connection, evidence, "pending-payloads", PostgresqlPendingMessageStore.SOURCE_RECORDS_SQL, sources);
+            } finally {
+                executions.free();
+                sources.free();
+            }
             explain(connection, evidence, "selected", """
                     SELECT selection_id, selected_snapshot, priority FROM sendium.message_execution
                     WHERE status = 'SELECTED' AND claim_owner IS NULL
@@ -104,15 +117,19 @@ class PostgresqlBacklogIT extends PostgresqlStorageITSupport {
         }
     }
 
-    private static void explain(Connection connection, Path evidence, String name, String sql) throws Exception {
-        try (var statement = connection.createStatement();
-             var rows = statement.executeQuery("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql)) {
-            assertThat(rows.next()).isTrue();
-            String json = rows.getString(1);
-            Files.writeString(evidence.resolve(name + "-plan.json"), json);
-            JsonNode plan = JsonMapper.builder().build().readTree(json).get(0).required("Plan");
-            assertBoundedPlan(plan);
-            assertThat(plan.required("Actual Rows").intValue()).isEqualTo(25);
+    private static void explain(Connection connection, Path evidence, String name, String sql, Object... parameters) throws Exception {
+        try (var statement = connection.prepareStatement("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql)) {
+            for (int index = 0; index < parameters.length; index++) {
+                statement.setObject(index + 1, parameters[index]);
+            }
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                String json = rows.getString(1);
+                Files.writeString(evidence.resolve(name + "-plan.json"), json);
+                JsonNode plan = JsonMapper.builder().build().readTree(json).get(0).required("Plan");
+                assertBoundedPlan(plan);
+                assertThat(plan.required("Actual Rows").intValue()).isEqualTo(25);
+            }
         }
     }
 
