@@ -362,90 +362,96 @@ public final class PostgresqlPendingMessageStore
     public void complete(Set<SourceId> sources) {
         Set<SourceId> checked = Set.copyOf(sources);
         measured("complete", () -> {
-            int removed = database.transaction(PENDING, "pendingComplete", connection -> {
-                var ids = connection.createArrayOf("uuid", checked.stream().map(SourceId::value).toArray(UUID[]::new));
-                try {
-                    var groups = new HashSet<UUID>();
-                    try (var statement = connection.prepareStatement("""
-                            SELECT 1 FROM sendium.message_execution e
-                            JOIN sendium.message_execution_source m USING (selection_id)
-                            WHERE m.source_id = ANY (?) AND e.status = 'ROUTED' LIMIT 1
-                            """)) {
-                        statement.setArray(1, ids);
-                        try (var row = statement.executeQuery()) {
-                            if (row.next()) {
-                                throw new OutboundStorageException(PENDING, INVALID_TRANSITION,
-                                        "pendingComplete|error|reason:nonterminalRoutedWork");
-                            }
-                        }
-                    }
-                    try (var statement = connection.prepareStatement(
-                            "SELECT DISTINCT group_id FROM sendium.multipart_member WHERE source_id = ANY (?)")) {
-                        statement.setArray(1, ids);
-                        try (var rows = statement.executeQuery()) {
-                            while (rows.next()) {
-                                groups.add(rows.getObject(1, UUID.class));
-                            }
-                        }
-                    }
-                    if (!groups.isEmpty()) {
-                        multipart.beforeComplete(connection, ids);
-                    }
-                    try (var statement = connection.prepareStatement("""
-                            SELECT 1 FROM sendium.message_execution_source m
-                            WHERE m.selection_id IN (
-                                SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
-                            AND NOT (m.source_id = ANY (?))
-                            LIMIT 1
-                            """)) {
-                        statement.setArray(1, ids);
-                        statement.setArray(2, ids);
-                        try (var row = statement.executeQuery()) {
-                            if (row.next()) {
-                                throw new OutboundStorageException(PENDING, INVALID_TRANSITION,
-                                        "pendingComplete|error|reason:partialExecutionSources");
-                            }
-                        }
-                    }
-                    // Move terminal cleanup ownership before deleting accepted envelopes, atomically.
-                    try (var statement = connection.prepareStatement("""
-                            UPDATE sendium.message_execution e
-                            SET status = 'CLEANED', cleanup_sources = ARRAY(
-                                SELECT source_id FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
-                            WHERE e.status = 'TERMINAL' AND e.selection_id IN (
-                                SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
-                            """)) {
-                        statement.setArray(1, ids);
-                        statement.executeUpdate();
-                    }
-                    try (var statement = connection.prepareStatement("""
-                            DELETE FROM sendium.message_execution_source m
-                            USING sendium.message_execution e
-                            WHERE m.selection_id = e.selection_id AND e.status = 'CLEANED' AND m.source_id = ANY (?)
-                            """)) {
-                        statement.setArray(1, ids);
-                        statement.executeUpdate();
-                    }
-                    try (var statement = connection.prepareStatement("""
-                            DELETE FROM sendium.message_execution WHERE status IN ('READY', 'SELECTED') AND selection_id IN (
-                                SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
-                            """)) {
-                        statement.setArray(1, ids);
-                        statement.executeUpdate();
-                    }
-                    try (var statement = connection.prepareStatement("DELETE FROM sendium.message_source WHERE source_id = ANY (?)")) {
-                        statement.setArray(1, ids);
-                        int count = statement.executeUpdate();
-                        multipart.afterComplete(connection, groups);
-                        return count;
-                    }
-                } finally {
-                    ids.free();
-                }
-            });
-            retained -= removed;
+            int removed = database.transaction(PENDING, "pendingComplete", connection -> completeSources(connection, checked));
+            sourcesCompleted(removed);
             return null;
         });
+    }
+
+    int completeSources(Connection connection, Set<SourceId> checked) throws SQLException {
+        var ids = connection.createArrayOf("uuid", checked.stream().map(SourceId::value).toArray(UUID[]::new));
+        try {
+            var groups = new HashSet<UUID>();
+            try (var statement = connection.prepareStatement("""
+                    SELECT 1 FROM sendium.message_execution e
+                    JOIN sendium.message_execution_source m USING (selection_id)
+                    WHERE m.source_id = ANY (?) AND e.status = 'ROUTED' LIMIT 1
+                    """)) {
+                statement.setArray(1, ids);
+                try (var row = statement.executeQuery()) {
+                    if (row.next()) {
+                        throw new OutboundStorageException(PENDING, INVALID_TRANSITION,
+                                "pendingComplete|error|reason:nonterminalRoutedWork");
+                    }
+                }
+            }
+            try (var statement = connection.prepareStatement(
+                    "SELECT DISTINCT group_id FROM sendium.multipart_member WHERE source_id = ANY (?)")) {
+                statement.setArray(1, ids);
+                try (var rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        groups.add(rows.getObject(1, UUID.class));
+                    }
+                }
+            }
+            if (!groups.isEmpty()) {
+                multipart.beforeComplete(connection, ids);
+            }
+            try (var statement = connection.prepareStatement("""
+                    SELECT 1 FROM sendium.message_execution_source m
+                    WHERE m.selection_id IN (
+                        SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
+                    AND NOT (m.source_id = ANY (?))
+                    LIMIT 1
+                    """)) {
+                statement.setArray(1, ids);
+                statement.setArray(2, ids);
+                try (var row = statement.executeQuery()) {
+                    if (row.next()) {
+                        throw new OutboundStorageException(PENDING, INVALID_TRANSITION,
+                                "pendingComplete|error|reason:partialExecutionSources");
+                    }
+                }
+            }
+            // Move terminal cleanup ownership before deleting accepted envelopes, atomically.
+            try (var statement = connection.prepareStatement("""
+                    UPDATE sendium.message_execution e
+                    SET status = 'CLEANED', cleanup_sources = ARRAY(
+                        SELECT source_id FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
+                    WHERE e.status = 'TERMINAL' AND e.selection_id IN (
+                        SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
+                    """)) {
+                statement.setArray(1, ids);
+                statement.executeUpdate();
+            }
+            try (var statement = connection.prepareStatement("""
+                    DELETE FROM sendium.message_execution_source m
+                    USING sendium.message_execution e
+                    WHERE m.selection_id = e.selection_id AND e.status = 'CLEANED' AND m.source_id = ANY (?)
+                    """)) {
+                statement.setArray(1, ids);
+                statement.executeUpdate();
+            }
+            try (var statement = connection.prepareStatement("""
+                    DELETE FROM sendium.message_execution WHERE status IN ('READY', 'SELECTED') AND selection_id IN (
+                        SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
+                    """)) {
+                statement.setArray(1, ids);
+                statement.executeUpdate();
+            }
+            try (var statement = connection.prepareStatement("DELETE FROM sendium.message_source WHERE source_id = ANY (?)")) {
+                statement.setArray(1, ids);
+                int count = statement.executeUpdate();
+                multipart.afterComplete(connection, groups);
+                return count;
+            }
+        } finally {
+            ids.free();
+        }
+    }
+
+    void sourcesCompleted(int removed) {
+        retained -= removed;
     }
 
     @Override

@@ -45,6 +45,10 @@ class PostgresqlSelectedWindowIT extends PostgresqlStorageITSupport {
                 assertThat(taken.id()).isEqualTo(ids.get(index));
                 selected.markRouted(taken.id());
             }
+            // Return the valid ready checkpoint before looking beyond the current window.
+            var fourth = selected.take(Duration.ZERO).orElseThrow();
+            assertThat(fourth.id()).isEqualTo(ids.get(3));
+            selected.markRouted(fourth.id());
             assertThatThrownBy(() -> selected.take(Duration.ZERO)).isInstanceOfSatisfying(
                     gr.cytech.sendium.core.storage.OutboundStorageException.class,
                     failure -> assertThat(failure.reason()).isEqualTo(UNAVAILABLE));

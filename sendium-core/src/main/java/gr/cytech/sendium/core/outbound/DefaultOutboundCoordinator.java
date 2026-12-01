@@ -822,7 +822,18 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
             identifyDlrSources(context);
         }
         if (context.workId != null && !context.destinationCompleted) {
-            Completed completed = routed.complete(context.workId);
+            Completed completed;
+            if (pending instanceof PostgresqlPendingMessageStore postgresqlPending &&
+                    router instanceof PostgresqlSelectedRouterStore postgresqlSelected &&
+                    routed instanceof PostgresqlRoutedWorkStore postgresqlRouted) {
+                completed = postgresqlRouted.completeAndForget(context.workId, context.id, context.sources,
+                        postgresqlPending, postgresqlSelected);
+                context.pendingCompleted = true;
+                context.selectedCompleted = true;
+                context.routedForgotten = true;
+            } else {
+                completed = routed.complete(context.workId);
+            }
             if (!completed.selection().equals(context.id) || !completed.sources().equals(context.sources)) {
                 throw invalid(Role.ROUTED_WORK, "Completion does not match owned source identities");
             }
@@ -837,8 +848,9 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
             router.complete(context.id);
             context.selectedCompleted = true;
         }
-        if (context.workId != null) {
+        if (context.workId != null && !context.routedForgotten) {
             routed.forget(context.id);
+            context.routedForgotten = true;
         }
         dlrPolicy.releaseOutbound(context.sources, context.dlrSources == null ? Set.of() : context.dlrSources);
         if (context.workId != null) {
@@ -1080,6 +1092,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         private boolean markedRouted;
         private boolean finishing;
         private boolean handoffAccepted;
+        private boolean routedForgotten;
         private boolean destinationCompleted;
         private boolean pendingCompleted;
         private boolean selectedCompleted;

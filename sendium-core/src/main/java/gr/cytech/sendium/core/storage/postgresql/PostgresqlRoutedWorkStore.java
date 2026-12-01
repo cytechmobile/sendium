@@ -230,8 +230,11 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
         try {
             while (true) {
                 requireReady();
-                refill(destination);
                 var queue = ready.get(destination);
+                if (queue == null || queue.isEmpty()) {
+                    refill(destination);
+                    queue = ready.get(destination);
+                }
                 if (queue != null && !queue.isEmpty()) {
                     Entry entry = queue.peekFirst();
                     entry.inFlight = projection(entry.work, entry.message);
@@ -322,6 +325,59 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
             active.remove(id);
             pending.selectionChanged().signalAll();
             return result;
+        });
+    }
+
+    /**
+     * Completes co-located ownership after the coordinator has authorized terminal handoffs.
+     * SQL and runtime counters remain store-owned; no memory state is retired before commit.
+     */
+    public Completed completeAndForget(WorkId id, SelectionId selection, Set<SourceId> sources,
+                                      PostgresqlPendingMessageStore owner, PostgresqlSelectedRouterStore selected) {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(selection, "selection");
+        Set<SourceId> expectedSources = Set.copyOf(sources);
+        if (pending != owner || !selected.sharesPending(pending)) {
+            throw invalid("unsharedPendingOwner");
+        }
+        return pending.measured("routed_complete", () -> {
+            requireReady();
+            var result = pending.database.transaction(ROUTED_WORK, "outboundCompletion", connection -> {
+                var found = findWork(connection, id);
+                if (found == null || !found.work.selection().equals(selection) || !found.sources.equals(expectedSources)) {
+                    throw invalid("conflictingCompletionOwnership");
+                }
+                if ("ROUTED".equals(found.status)) {
+                    Entry entry = active.get(id);
+                    if (entry == null || entry.inFlight == null) {
+                        throw invalid("notTaken");
+                    }
+                    try (var statement = connection.prepareStatement("""
+                            UPDATE sendium.message_execution SET status = 'TERMINAL', claim_owner = NULL WHERE work_id = ?
+                            """)) {
+                        statement.setObject(1, id.value());
+                        statement.executeUpdate();
+                    }
+                }
+                int removed = pending.completeSources(connection, expectedSources);
+                selected.completeStored(connection, selection);
+                try (var statement = connection.prepareStatement("""
+                        DELETE FROM sendium.message_execution
+                        WHERE selection_id = ? AND status = 'CLEANED' AND selected_snapshot IS NULL
+                        """)) {
+                    statement.setObject(1, selection.value());
+                    if (statement.executeUpdate() != 1) {
+                        throw invalid("completeEarlierSourcesFirst");
+                    }
+                }
+                return new AtomicCompletion(new Completed(selection, expectedSources), removed);
+            });
+            pending.sourcesCompleted(result.removedSources());
+            selected.completeRuntime(selection);
+            active.remove(id);
+            retained--;
+            pending.selectionChanged().signalAll();
+            return result.completed();
         });
     }
 
@@ -573,6 +629,8 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
     }
 
     private record Stored(Routed<StandardMessage> work, Set<SourceId> sources, String status, long sequence, boolean selectedRetained) { }
+
+    private record AtomicCompletion(Completed completed, int removedSources) { }
 
     private static final class Entry {
         private final Routed<StandardMessage> work;
