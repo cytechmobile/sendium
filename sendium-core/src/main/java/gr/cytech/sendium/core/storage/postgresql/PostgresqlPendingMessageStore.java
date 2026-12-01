@@ -22,12 +22,14 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -62,8 +65,13 @@ public final class PostgresqlPendingMessageStore
             SELECT selection_id, original_sources, assembled FROM sendium.message_execution
             WHERE status = 'READY' AND claim_owner IS NULL AND priority = ? AND eligible_at <= ?
             ORDER BY eligible_at, sequence
-            LIMIT 1 FOR UPDATE
+            LIMIT ? FOR UPDATE
             """;
+    static final String SOURCE_RECORDS_SQL = """
+            SELECT source_id, payload, initially_held, priority FROM sendium.message_source WHERE source_id = ANY (?)
+            """;
+    static final String EXECUTION_SOURCES_SQL =
+            "SELECT selection_id, source_id FROM sendium.message_execution_source WHERE selection_id = ANY (?)";
     private static final Logger LOGGER = LoggerFactory.getLogger(PostgresqlPendingMessageStore.class);
     private static final String SOURCE_COLUMNS = "source_id, payload, initially_held, priority";
     final PostgresqlOutboundDatabase database;
@@ -252,6 +260,148 @@ public final class PostgresqlPendingMessageStore
         });
     }
 
+    List<PostgresqlAdmissionBatch.Outcome> admitBatch(List<PostgresqlAdmissionBatch.Request> requests,
+                                                    BiConsumer<Integer, PostgresqlAdmissionBatch.Request> beforeAcceptance) {
+        return measured("admit_batch", () -> withLock(() -> {
+            var prepared = new ArrayList<PreparedAdmission>();
+            var outcomes = database.transaction(PENDING, "pendingAdmission", connection -> {
+                var existing = new HashSet<SourceId>();
+                var terminal = new HashSet<SourceId>();
+                var ids = connection.createArrayOf("uuid", requests.stream().map(request -> request.source().value()).toArray(UUID[]::new));
+                try {
+                    try (var statement = connection.prepareStatement(
+                            "SELECT source_id FROM sendium.message_source WHERE source_id = ANY (?)")) {
+                        statement.setArray(1, ids);
+                        try (var rows = statement.executeQuery()) {
+                            while (rows.next()) {
+                                existing.add(new SourceId(rows.getObject(1, UUID.class)));
+                            }
+                        }
+                    }
+                    try (var statement = connection.prepareStatement("""
+                            SELECT source_id FROM unnest(?::uuid[]) AS requested(source_id)
+                            WHERE EXISTS (SELECT 1 FROM sendium.message_execution
+                                WHERE status = 'CLEANED' AND cleanup_sources @> ARRAY[requested.source_id]::uuid[])
+                            """)) {
+                        statement.setArray(1, ids);
+                        try (var rows = statement.executeQuery()) {
+                            while (rows.next()) {
+                                terminal.add(new SourceId(rows.getObject(1, UUID.class)));
+                            }
+                        }
+                    }
+                } finally {
+                    ids.free();
+                }
+                var results = new ArrayList<PostgresqlAdmissionBatch.Outcome>();
+                for (int index = 0; index < requests.size(); index++) {
+                    var request = requests.get(index);
+                    var source = request.source();
+                    OutboundStorageException failure = null;
+                    if (existing.contains(source)) {
+                        failure = admissionFailure(beforeAcceptance, index, request);
+                    } else {
+                        if (retained + prepared.size() >= capacity) {
+                            failure = new OutboundStorageException(PENDING, CAPACITY_EXCEEDED,
+                                    "pendingAdmission|error|sourceId:" + source.value() + "|reason:capacityExceeded");
+                        } else {
+                            try {
+                                var record = capture(source, request.message(), request.held());
+                                var available = request.held() ? null : eligibility(record.message().restore());
+                                if (terminal.contains(source)) {
+                                    failure = new OutboundStorageException(PENDING, INVALID_TRANSITION,
+                                            "pendingAdmission|error|reason:sourceRetainedByTerminalCleanup");
+                                } else {
+                                    var item = new PreparedAdmission(record, codec.encode(record), available,
+                                            request.held() ? null : UUID.randomUUID());
+                                    failure = admissionFailure(beforeAcceptance, index, request);
+                                    if (failure == null) {
+                                        prepared.add(item);
+                                        existing.add(source);
+                                    }
+                                }
+                            } catch (OutboundStorageException unsupported) {
+                                if (unsupported.reason() != UNSUPPORTED) {
+                                    throw unsupported;
+                                }
+                                failure = unsupported;
+                            }
+                        }
+                    }
+                    results.add(new PostgresqlAdmissionBatch.Outcome(source, failure));
+                }
+                insertAdmissions(connection, prepared);
+                return List.copyOf(results);
+            });
+            // Neither capacity accounting nor any caller-visible success is published before commit.
+            if (!prepared.isEmpty()) {
+                retained += prepared.size();
+                database.changed.signalAll();
+            }
+            return outcomes;
+        }));
+    }
+
+    private static OutboundStorageException admissionFailure(
+            BiConsumer<Integer, PostgresqlAdmissionBatch.Request> beforeAcceptance, int index, PostgresqlAdmissionBatch.Request request) {
+        try {
+            beforeAcceptance.accept(index, request);
+            return null;
+        } catch (OutboundStorageException rejected) {
+            return rejected;
+        }
+    }
+
+    private static void insertAdmissions(Connection connection, List<PreparedAdmission> prepared) throws SQLException {
+        if (prepared.isEmpty()) {
+            return;
+        }
+        try (var sources = connection.prepareStatement("""
+                INSERT INTO sendium.message_source (source_id, initially_held, priority, payload) VALUES (?, ?, ?, ?)
+                """);
+             var executions = connection.prepareStatement("""
+                     INSERT INTO sendium.message_execution (selection_id, priority, eligible_at) VALUES (?, ?, ?)
+                     """);
+             var memberships = connection.prepareStatement("""
+                     INSERT INTO sendium.message_execution_source (selection_id, source_id) VALUES (?, ?)
+                     """)) {
+            int ready = 0;
+            for (var item : prepared) {
+                sources.setObject(1, item.record().source().value());
+                sources.setBoolean(2, item.selection() == null);
+                sources.setInt(3, item.record().message().priority());
+                sources.setBytes(4, item.payload());
+                sources.addBatch();
+                if (item.selection() != null) {
+                    executions.setObject(1, item.selection());
+                    executions.setInt(2, item.record().message().priority());
+                    executions.setObject(3, item.available());
+                    executions.addBatch();
+                    memberships.setObject(1, item.selection());
+                    memberships.setObject(2, item.record().source().value());
+                    memberships.addBatch();
+                    ready++;
+                }
+            }
+            requireInserted(sources.executeBatch(), prepared.size());
+            if (ready > 0) {
+                requireInserted(executions.executeBatch(), ready);
+                requireInserted(memberships.executeBatch(), ready);
+            }
+        }
+    }
+
+    private static void requireInserted(int[] counts, int expected) {
+        if (counts.length != expected) {
+            throw invalidState("pendingAdmission", "incompleteBatch");
+        }
+        for (int count : counts) {
+            if (count != 1 && count != Statement.SUCCESS_NO_INFO) {
+                throw invalidState("pendingAdmission", "incompleteBatch");
+            }
+        }
+    }
+
     void insertSource(Connection connection, PendingSourceRecord record) throws SQLException {
         try (var statement = connection.prepareStatement("""
                 SELECT 1 FROM sendium.message_execution
@@ -362,90 +512,96 @@ public final class PostgresqlPendingMessageStore
     public void complete(Set<SourceId> sources) {
         Set<SourceId> checked = Set.copyOf(sources);
         measured("complete", () -> {
-            int removed = database.transaction(PENDING, "pendingComplete", connection -> {
-                var ids = connection.createArrayOf("uuid", checked.stream().map(SourceId::value).toArray(UUID[]::new));
-                try {
-                    var groups = new HashSet<UUID>();
-                    try (var statement = connection.prepareStatement("""
-                            SELECT 1 FROM sendium.message_execution e
-                            JOIN sendium.message_execution_source m USING (selection_id)
-                            WHERE m.source_id = ANY (?) AND e.status = 'ROUTED' LIMIT 1
-                            """)) {
-                        statement.setArray(1, ids);
-                        try (var row = statement.executeQuery()) {
-                            if (row.next()) {
-                                throw new OutboundStorageException(PENDING, INVALID_TRANSITION,
-                                        "pendingComplete|error|reason:nonterminalRoutedWork");
-                            }
-                        }
-                    }
-                    try (var statement = connection.prepareStatement(
-                            "SELECT DISTINCT group_id FROM sendium.multipart_member WHERE source_id = ANY (?)")) {
-                        statement.setArray(1, ids);
-                        try (var rows = statement.executeQuery()) {
-                            while (rows.next()) {
-                                groups.add(rows.getObject(1, UUID.class));
-                            }
-                        }
-                    }
-                    if (!groups.isEmpty()) {
-                        multipart.beforeComplete(connection, ids);
-                    }
-                    try (var statement = connection.prepareStatement("""
-                            SELECT 1 FROM sendium.message_execution_source m
-                            WHERE m.selection_id IN (
-                                SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
-                            AND NOT (m.source_id = ANY (?))
-                            LIMIT 1
-                            """)) {
-                        statement.setArray(1, ids);
-                        statement.setArray(2, ids);
-                        try (var row = statement.executeQuery()) {
-                            if (row.next()) {
-                                throw new OutboundStorageException(PENDING, INVALID_TRANSITION,
-                                        "pendingComplete|error|reason:partialExecutionSources");
-                            }
-                        }
-                    }
-                    // Move terminal cleanup ownership before deleting accepted envelopes, atomically.
-                    try (var statement = connection.prepareStatement("""
-                            UPDATE sendium.message_execution e
-                            SET status = 'CLEANED', cleanup_sources = ARRAY(
-                                SELECT source_id FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
-                            WHERE e.status = 'TERMINAL' AND e.selection_id IN (
-                                SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
-                            """)) {
-                        statement.setArray(1, ids);
-                        statement.executeUpdate();
-                    }
-                    try (var statement = connection.prepareStatement("""
-                            DELETE FROM sendium.message_execution_source m
-                            USING sendium.message_execution e
-                            WHERE m.selection_id = e.selection_id AND e.status = 'CLEANED' AND m.source_id = ANY (?)
-                            """)) {
-                        statement.setArray(1, ids);
-                        statement.executeUpdate();
-                    }
-                    try (var statement = connection.prepareStatement("""
-                            DELETE FROM sendium.message_execution WHERE status IN ('READY', 'SELECTED') AND selection_id IN (
-                                SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
-                            """)) {
-                        statement.setArray(1, ids);
-                        statement.executeUpdate();
-                    }
-                    try (var statement = connection.prepareStatement("DELETE FROM sendium.message_source WHERE source_id = ANY (?)")) {
-                        statement.setArray(1, ids);
-                        int count = statement.executeUpdate();
-                        multipart.afterComplete(connection, groups);
-                        return count;
-                    }
-                } finally {
-                    ids.free();
-                }
-            });
-            retained -= removed;
+            int removed = database.transaction(PENDING, "pendingComplete", connection -> completeSources(connection, checked));
+            sourcesCompleted(removed);
             return null;
         });
+    }
+
+    int completeSources(Connection connection, Set<SourceId> checked) throws SQLException {
+        var ids = connection.createArrayOf("uuid", checked.stream().map(SourceId::value).toArray(UUID[]::new));
+        try {
+            var groups = new HashSet<UUID>();
+            try (var statement = connection.prepareStatement("""
+                    SELECT 1 FROM sendium.message_execution e
+                    JOIN sendium.message_execution_source m USING (selection_id)
+                    WHERE m.source_id = ANY (?) AND e.status = 'ROUTED' LIMIT 1
+                    """)) {
+                statement.setArray(1, ids);
+                try (var row = statement.executeQuery()) {
+                    if (row.next()) {
+                        throw new OutboundStorageException(PENDING, INVALID_TRANSITION,
+                                "pendingComplete|error|reason:nonterminalRoutedWork");
+                    }
+                }
+            }
+            try (var statement = connection.prepareStatement(
+                    "SELECT DISTINCT group_id FROM sendium.multipart_member WHERE source_id = ANY (?)")) {
+                statement.setArray(1, ids);
+                try (var rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        groups.add(rows.getObject(1, UUID.class));
+                    }
+                }
+            }
+            if (!groups.isEmpty()) {
+                multipart.beforeComplete(connection, ids);
+            }
+            try (var statement = connection.prepareStatement("""
+                    SELECT 1 FROM sendium.message_execution_source m
+                    WHERE m.selection_id IN (
+                        SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
+                    AND NOT (m.source_id = ANY (?))
+                    LIMIT 1
+                    """)) {
+                statement.setArray(1, ids);
+                statement.setArray(2, ids);
+                try (var row = statement.executeQuery()) {
+                    if (row.next()) {
+                        throw new OutboundStorageException(PENDING, INVALID_TRANSITION,
+                                "pendingComplete|error|reason:partialExecutionSources");
+                    }
+                }
+            }
+            // Move terminal cleanup ownership before deleting accepted envelopes, atomically.
+            try (var statement = connection.prepareStatement("""
+                    UPDATE sendium.message_execution e
+                    SET status = 'CLEANED', cleanup_sources = ARRAY(
+                        SELECT source_id FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
+                    WHERE e.status = 'TERMINAL' AND e.selection_id IN (
+                        SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
+                    """)) {
+                statement.setArray(1, ids);
+                statement.executeUpdate();
+            }
+            try (var statement = connection.prepareStatement("""
+                    DELETE FROM sendium.message_execution_source m
+                    USING sendium.message_execution e
+                    WHERE m.selection_id = e.selection_id AND e.status = 'CLEANED' AND m.source_id = ANY (?)
+                    """)) {
+                statement.setArray(1, ids);
+                statement.executeUpdate();
+            }
+            try (var statement = connection.prepareStatement("""
+                    DELETE FROM sendium.message_execution WHERE status IN ('READY', 'SELECTED') AND selection_id IN (
+                        SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
+                    """)) {
+                statement.setArray(1, ids);
+                statement.executeUpdate();
+            }
+            try (var statement = connection.prepareStatement("DELETE FROM sendium.message_source WHERE source_id = ANY (?)")) {
+                statement.setArray(1, ids);
+                int count = statement.executeUpdate();
+                multipart.afterComplete(connection, groups);
+                return count;
+            }
+        } finally {
+            ids.free();
+        }
+    }
+
+    void sourcesCompleted(int removed) {
+        retained -= removed;
     }
 
     @Override
@@ -481,42 +637,103 @@ public final class PostgresqlPendingMessageStore
 
     /** Prepares one locked READY execution inside the caller's transaction; never commits or claims it. */
     Selected<StandardMessage> prepareNext(Connection connection, Instant now) throws SQLException {
-        UUID identity = null;
-        int selectedPriority = 0;
-        List<SourceId> originals = List.of();
-        boolean assembled = false;
-        for (int priority = 3; priority >= 1 && identity == null; priority--) {
+        var batch = prepareBatch(connection, now, 1);
+        return batch.isEmpty() ? null : batch.getFirst();
+    }
+
+    /** Locks a bounded priority window and loads ordinary envelopes without per-execution queries. */
+    List<Selected<StandardMessage>> prepareBatch(Connection connection, Instant now, int limit) throws SQLException {
+        if (limit <= 0) {
+            throw new IllegalArgumentException("pendingSelection|error|reason:nonPositiveLimit");
+        }
+        var executions = new ArrayList<ReadyExecution>();
+        for (int priority = 3; priority >= 1 && executions.size() < limit; priority--) {
             try (var statement = connection.prepareStatement(NEXT_READY_SQL)) {
                 statement.setInt(1, priority);
                 statement.setObject(2, timestamp(now));
-                try (var row = statement.executeQuery()) {
-                    if (row.next()) {
-                        identity = row.getObject(1, UUID.class);
-                        selectedPriority = priority;
-                        originals = PostgresqlMultipartStore.originals(row);
-                        assembled = row.getBoolean("assembled");
+                statement.setInt(3, limit - executions.size());
+                try (var rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        executions.add(new ReadyExecution(rows.getObject(1, UUID.class), priority,
+                                PostgresqlMultipartStore.originals(rows), rows.getBoolean("assembled")));
                     }
                 }
             }
         }
-        if (identity == null) {
-            return null;
+        if (executions.isEmpty()) {
+            return List.of();
         }
-        StandardMessage message;
-        Set<SourceId> sources = executionSources(connection, identity);
-        if (originals.isEmpty()) {
-            if (sources.size() != 1) {
-                throw invalidState("pendingSelection", "invalidOrdinarySources");
+        var sources = executionSources(connection, executions.stream().map(ReadyExecution::identity).toList());
+        var ordinarySources = new HashSet<SourceId>();
+        for (var execution : executions) {
+            var owned = sources.getOrDefault(execution.identity(), Set.of());
+            if (owned.isEmpty()) {
+                throw invalidState("pendingSelection", "missingExecutionSources");
             }
-            message = findRecord(connection, sources.iterator().next()).orElseThrow(() ->
-                    invalidState("pendingSelection", "missingSource")).message().restore();
-        } else {
-            message = multipart.prepare(connection, originals, assembled);
+            if (execution.originals().isEmpty()) {
+                if (owned.size() != 1) {
+                    throw invalidState("pendingSelection", "invalidOrdinarySources");
+                }
+                ordinarySources.addAll(owned);
+            }
         }
-        if (message.priority != selectedPriority || sources.isEmpty()) {
-            throw invalidState("pendingSelection", "inconsistentPriorityOrSources");
+        var records = findRecords(connection, ordinarySources);
+        var prepared = new ArrayList<Selected<StandardMessage>>();
+        for (var execution : executions) {
+            var owned = sources.get(execution.identity());
+            StandardMessage message;
+            if (execution.originals().isEmpty()) {
+                var record = records.get(owned.iterator().next());
+                if (record == null) {
+                    throw invalidState("pendingSelection", "missingSource");
+                }
+                message = record.message().restore();
+            } else {
+                message = multipart.prepare(connection, execution.originals(), execution.assembled());
+            }
+            if (message.priority != execution.priority()) {
+                throw invalidState("pendingSelection", "inconsistentPriorityOrSources");
+            }
+            prepared.add(new Selected<>(new SelectionId(execution.identity()), owned, message));
         }
-        return new Selected<>(new SelectionId(identity), sources, message);
+        return List.copyOf(prepared);
+    }
+
+    private Map<SourceId, PendingSourceRecord> findRecords(Connection connection, Set<SourceId> sources) throws SQLException {
+        if (sources.isEmpty()) {
+            return Map.of();
+        }
+        var ids = connection.createArrayOf("uuid", sources.stream().map(SourceId::value).toArray(UUID[]::new));
+        try (var statement = connection.prepareStatement(SOURCE_RECORDS_SQL)) {
+            statement.setArray(1, ids);
+            var records = new HashMap<SourceId, PendingSourceRecord>();
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    var record = readSource(rows);
+                    records.put(record.source(), record);
+                }
+            }
+            return records;
+        } finally {
+            ids.free();
+        }
+    }
+
+    static Map<UUID, Set<SourceId>> executionSources(Connection connection, List<UUID> selections) throws SQLException {
+        var ids = connection.createArrayOf("uuid", selections.toArray(UUID[]::new));
+        try (var statement = connection.prepareStatement(EXECUTION_SOURCES_SQL)) {
+            statement.setArray(1, ids);
+            var sources = new HashMap<UUID, Set<SourceId>>();
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    sources.computeIfAbsent(rows.getObject("selection_id", UUID.class), ignored -> new HashSet<>())
+                            .add(new SourceId(rows.getObject("source_id", UUID.class)));
+                }
+            }
+            return sources;
+        } finally {
+            ids.free();
+        }
     }
 
     static Set<SourceId> executionSources(Connection connection, UUID selection) throws SQLException {
@@ -774,4 +991,8 @@ public final class PostgresqlPendingMessageStore
     private static OutboundStorageException invalidState(String operation, String reason) {
         return new OutboundStorageException(PENDING, UNAVAILABLE, operation + "|error|backend:postgresql|reason:" + reason);
     }
+
+    private record ReadyExecution(UUID identity, int priority, List<SourceId> originals, boolean assembled) { }
+
+    private record PreparedAdmission(PendingSourceRecord record, byte[] payload, OffsetDateTime available, UUID selection) { }
 }

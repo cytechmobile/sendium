@@ -8,6 +8,7 @@ import gr.cytech.sendium.core.storage.SelectedRouterStore;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -94,27 +95,32 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
                 return 0;
             }
             var published = pending.database.transaction(ROUTER_QUEUE, "selectedPublication", connection -> {
-                var batch = new ArrayList<Selected<StandardMessage>>();
-                for (int index = 0; index < space; index++) {
-                    var selected = pending.prepareNext(connection, clock.instant());
-                    if (selected == null) {
-                        break;
-                    }
-                    try (var statement = connection.prepareStatement("""
-                            UPDATE sendium.message_execution
-                            SET status = 'SELECTED', selected_snapshot = ?, claim_owner = ?
-                            WHERE selection_id = ? AND status = 'READY'
-                            """)) {
+                var batch = pending.prepareBatch(connection, clock.instant(), space);
+                if (batch.isEmpty()) {
+                    return batch;
+                }
+                try (var statement = connection.prepareStatement("""
+                        UPDATE sendium.message_execution
+                        SET status = 'SELECTED', selected_snapshot = ?, claim_owner = ?
+                        WHERE selection_id = ? AND status = 'READY'
+                        """)) {
+                    for (var selected : batch) {
                         statement.setBytes(1, codec.encode(selected.message(), selected.sources()));
                         statement.setObject(2, claimOwner);
                         statement.setObject(3, selected.id().value());
-                        if (statement.executeUpdate() != 1) {
+                        statement.addBatch();
+                    }
+                    int[] counts = statement.executeBatch();
+                    if (counts.length != batch.size()) {
+                        throw corrupt("incompleteReadyBatch");
+                    }
+                    for (int count : counts) {
+                        if (count != 1 && count != Statement.SUCCESS_NO_INFO) {
                             throw corrupt("missingReadyExecution");
                         }
                     }
-                    batch.add(selected);
                 }
-                return List.copyOf(batch);
+                return batch;
             });
             // No selected runtime projection is published before the entire bounded batch commits.
             install(published);
@@ -153,7 +159,9 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
         try {
             while (true) {
                 requireReady();
-                refill();
+                if (ready.isEmpty()) {
+                    refill();
+                }
                 Entry entry = ready.peekFirst();
                 if (entry != null) {
                     entry.inFlight = new Selected<>(entry.selected.id(), entry.selected.sources(),
@@ -232,29 +240,42 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
         pending.measured("selected_complete", () -> {
             requireReady();
             pending.database.transaction(ROUTER_QUEUE, "selectedCompletion", connection -> {
-                try (var statement = connection.prepareStatement(
-                        "SELECT 1 FROM sendium.message_execution WHERE selection_id = ? AND status <> 'CLEANED'")) {
-                    statement.setObject(1, selection.value());
-                    try (var row = statement.executeQuery()) {
-                        if (row.next()) {
-                            throw invalid("completePendingSourcesFirst");
-                        }
-                    }
-                }
-                try (var statement = connection.prepareStatement("""
-                        UPDATE sendium.message_execution SET selected_snapshot = NULL
-                        WHERE selection_id = ? AND status = 'CLEANED'
-                        """)) {
-                    statement.setObject(1, selection.value());
-                    statement.executeUpdate();
-                }
+                completeStored(connection, selection);
                 return null;
             });
-            Entry removed = active.remove(selection);
-            ready.remove(removed);
-            pending.selectionChanged().signalAll();
+            completeRuntime(selection);
             return null;
         });
+    }
+
+    boolean sharesPending(PostgresqlPendingMessageStore owner) {
+        return pending == owner;
+    }
+
+    void completeStored(Connection connection, SelectionId selection) throws SQLException {
+        requireReady();
+        try (var statement = connection.prepareStatement(
+                "SELECT 1 FROM sendium.message_execution WHERE selection_id = ? AND status <> 'CLEANED'")) {
+            statement.setObject(1, selection.value());
+            try (var row = statement.executeQuery()) {
+                if (row.next()) {
+                    throw invalid("completePendingSourcesFirst");
+                }
+            }
+        }
+        try (var statement = connection.prepareStatement("""
+                UPDATE sendium.message_execution SET selected_snapshot = NULL
+                WHERE selection_id = ? AND status = 'CLEANED'
+                """)) {
+            statement.setObject(1, selection.value());
+            statement.executeUpdate();
+        }
+    }
+
+    void completeRuntime(SelectionId selection) {
+        Entry removed = active.remove(selection);
+        ready.remove(removed);
+        pending.selectionChanged().signalAll();
     }
 
     private void refill() {

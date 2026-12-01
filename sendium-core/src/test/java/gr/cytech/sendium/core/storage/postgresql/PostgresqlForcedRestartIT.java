@@ -14,16 +14,21 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -88,6 +93,42 @@ class PostgresqlForcedRestartIT extends PostgresqlStorageITSupport {
                 "|cut:" + cut + "|providerEffects:" + effects + "|remainingSources:0");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"postgresql/memory/memory", "postgresql/postgresql/memory",
+            "postgresql/memory/postgresql", "postgresql/postgresql/postgresql"})
+    void acknowledgedGroupRecoversEverySource(String profile) throws Exception {
+        forceWriter(profile, Cut.GROUP_ACCEPTANCE);
+        assertThat(count("message_source")).isEqualTo(3);
+        assertThat(count("message_execution")).isEqualTo(3);
+        var remaining = new HashSet<>(groupedSources());
+        try (var recovered = new Harness(dataSource, profile)) {
+            recovered.coordinator.start();
+            for (int index = 0; index < groupedSources().size(); index++) {
+                assertThat(recovered.pending.find(groupedSources().get(index)).orElseThrow().body).isEqualTo("grouped-" + index);
+            }
+            for (int index = 0; index < 3; index++) {
+                assertThat(recovered.coordinator.selectToRouter(1)).isOne();
+                var selected = recovered.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
+                assertThat(selected.sources()).hasSize(1);
+                assertThat(remaining.remove(selected.sources().iterator().next())).isTrue();
+                recovered.coordinator.recordToRouted(selected, new Destination<>("new-provider", selected.message()));
+                var work = recovered.coordinator.takeFromRouted("new-provider", Duration.ZERO).orElseThrow();
+                recordEffect();
+                recovered.coordinator.complete(work.id(), CompletableFuture.completedStage(null)).toCompletableFuture().join();
+            }
+            assertThat(remaining).isEmpty();
+            for (String table : List.of("message_source", "message_execution", "message_execution_source", "multipart_group", "multipart_member")) {
+                assertThat(count(table)).as(table).isZero();
+            }
+        }
+        assertThat(Files.readAllLines(root.resolve("provider-effects"))).hasSize(3);
+    }
+
+    private static List<SourceId> groupedSources() {
+        return List.of(SOURCE, new SourceId(UUID.fromString("a1000000-0000-0000-0000-000000000002")),
+                new SourceId(UUID.fromString("a1000000-0000-0000-0000-000000000003")));
+    }
+
     private void recordEffect() throws Exception {
         Files.writeString(root.resolve("provider-effects"), "submitted\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
@@ -120,12 +161,14 @@ class PostgresqlForcedRestartIT extends PostgresqlStorageITSupport {
     static Stream<Arguments> cuts() {
         return List.of("postgresql/memory/memory", "postgresql/postgresql/memory",
                 "postgresql/memory/postgresql", "postgresql/postgresql/postgresql").stream()
-                .flatMap(profile -> Stream.of(Cut.values()).map(cut -> Arguments.of(profile, cut)));
+                .flatMap(profile -> Stream.of(Cut.values()).filter(cut -> cut != Cut.GROUP_ACCEPTANCE)
+                        .map(cut -> Arguments.of(profile, cut)));
     }
 
     enum Cut {
         ACCEPTANCE, MULTIPART_PUBLICATION, SELECTION, ROUTER_TAKE, ASSIGNMENT,
-        PROVIDER_AMBIGUITY, HANDOFF_FAILURE, TERMINAL, SOURCE_CLEANUP, SELECTED_CLEANUP
+        PROVIDER_AMBIGUITY, HANDOFF_FAILURE, TERMINAL, SOURCE_CLEANUP, SELECTED_CLEANUP,
+        GROUP_ACCEPTANCE
     }
 
     public static final class CrashWriter {
@@ -138,7 +181,19 @@ class PostgresqlForcedRestartIT extends PostgresqlStorageITSupport {
             source.setPassword(args[5]);
             var harness = new Harness(source, args[1]);
             harness.coordinator.start();
-            if (cut == Cut.MULTIPART_PUBLICATION) {
+            if (cut == Cut.GROUP_ACCEPTANCE) {
+                try (var callers = Executors.newVirtualThreadPerTaskExecutor()) {
+                    var results = new ArrayList<Future<SourceId>>();
+                    for (int index = 0; index < groupedSources().size(); index++) {
+                        var identity = groupedSources().get(index);
+                        var message = message(identity, "grouped-" + index);
+                        results.add(callers.submit(() -> harness.coordinator.accept(identity, message)));
+                    }
+                    for (var result : results) {
+                        assertThat(result.get(5, TimeUnit.SECONDS)).isIn(groupedSources());
+                    }
+                }
+            } else if (cut == Cut.MULTIPART_PUBLICATION) {
                 var first = accept(harness.pending, part(2, 1, "A"));
                 accept(harness.pending, part(2, 1, "duplicate"));
                 var second = accept(harness.pending, part(2, 2, "B"));

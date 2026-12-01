@@ -189,6 +189,36 @@ backlog and returns the newly staged count; it does not evaluate routing rules.
 
 ## Pending Sources and Multipart Groups
 
+### PostgreSQL admission collection
+
+Ordinary submissions through a PostgreSQL-backed coordinator share committed source-admission
+transactions when concurrent requests overlap. A coordinator-owned collector uses these fixed limits:
+
+- **100 requests per batch:** dispatch earlier when the batch fills.
+- **100 ms collection window:** starts with the first queued request; later arrivals do not restart it.
+  At low traffic, a partial batch still dispatches when its window expires.
+- **1,000 waiting requests:** separate from retained-source capacity and the batch currently being written.
+  A full collection queue returns the existing capacity failure: HTTP 503 or SMPP `STATUS_THROTTLED`.
+
+**The collection window is not a total response-time limit.** Waiting behind an in-flight batch,
+shared-lock contention and database service add latency. A sequential client may pay the collection
+delay on each submission; larger batches require overlapping requests. For example, steady arrivals
+at 150 requests/s might collect roughly 15 requests in 100 ms when the writer is available, but this
+is not a throughput guarantee.
+
+HTTP 202 and SMPP success remain **after durable commit**, never after merely entering the queue.
+Unsupported envelopes, DLR policy rejection and source-capacity failures keep per-request outcomes;
+an invalid member does not consume a valid peer's DLR reservation. Database/commit failures fail the
+affected batch closed, including an uncertain lost commit response. Do not blindly retry such a
+failure as if storage had established that the source was absent.
+
+Shutdown stops collection and explicitly fails queued callers, then waits outside shared locks for
+an in-flight writer before closing storage. Held/multipart admission and memory/file profiles retain
+their direct paths. Low-level single-source store calls are not automatically coalesced. The limits
+are independent of `sendium.message.selection-batch-size`; no early-ack mode is introduced.
+
+### Source and multipart ownership
+
 `PendingMessageStore.admit` and `admitHeld` return the supplied stable `SourceId` only after acceptance.
 `OutboundCoordinator.accept` and `acceptHeld` propagate that confirmed handle. A null or substituted
 backend result is an ownership failure, never permission to acknowledge untracked work. `acceptPart`
@@ -438,6 +468,13 @@ Durable provider
 outcome/retry checkpoints remain outside this delivery.
 
 ### Storage readiness and metrics
+
+For PostgreSQL collection, `sendium.sms.storage.operation` with `backend=postgresql` and
+`operation=admit_batch` measures batch attempts, including storage-lock wait—not individual
+accepted submissions or the earlier collection window. A successful batch can contain per-request
+rejections; `outcome=error` records failed batch operations. Use ingress submission metrics/statuses
+for accepted/rejected message counts. Direct
+single-source store calls retain their `admit` operation.
 
 `/q/health/ready` includes `sendium-sms-storage`. It is UP only while the shared coordinator
 is running, all selected stores report READY, and any coordinator-owned multipart recovery is safe.
