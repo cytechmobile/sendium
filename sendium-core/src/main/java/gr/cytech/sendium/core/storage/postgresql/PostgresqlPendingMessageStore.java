@@ -22,6 +22,7 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -256,6 +257,130 @@ public final class PostgresqlPendingMessageStore
             }
             return source;
         });
+    }
+
+    List<PostgresqlAdmissionBatch.Outcome> admitBatch(List<PostgresqlAdmissionBatch.Request> requests) {
+        return measured("admit_batch", () -> withLock(() -> {
+            var prepared = new ArrayList<PreparedAdmission>();
+            var outcomes = database.transaction(PENDING, "pendingAdmission", connection -> {
+                var existing = new HashSet<SourceId>();
+                var terminal = new HashSet<SourceId>();
+                var ids = connection.createArrayOf("uuid", requests.stream().map(request -> request.source().value()).toArray(UUID[]::new));
+                try {
+                    try (var statement = connection.prepareStatement(
+                            "SELECT source_id FROM sendium.message_source WHERE source_id = ANY (?)")) {
+                        statement.setArray(1, ids);
+                        try (var rows = statement.executeQuery()) {
+                            while (rows.next()) {
+                                existing.add(new SourceId(rows.getObject(1, UUID.class)));
+                            }
+                        }
+                    }
+                    try (var statement = connection.prepareStatement("""
+                            SELECT source_id FROM unnest(?::uuid[]) AS requested(source_id)
+                            WHERE EXISTS (SELECT 1 FROM sendium.message_execution
+                                WHERE status = 'CLEANED' AND cleanup_sources @> ARRAY[requested.source_id]::uuid[])
+                            """)) {
+                        statement.setArray(1, ids);
+                        try (var rows = statement.executeQuery()) {
+                            while (rows.next()) {
+                                terminal.add(new SourceId(rows.getObject(1, UUID.class)));
+                            }
+                        }
+                    }
+                } finally {
+                    ids.free();
+                }
+                var results = new ArrayList<PostgresqlAdmissionBatch.Outcome>();
+                for (var request : requests) {
+                    var source = request.source();
+                    OutboundStorageException failure = null;
+                    if (!existing.contains(source)) {
+                        if (retained + prepared.size() >= capacity) {
+                            failure = new OutboundStorageException(PENDING, CAPACITY_EXCEEDED,
+                                    "pendingAdmission|error|sourceId:" + source.value() + "|reason:capacityExceeded");
+                        } else {
+                            try {
+                                var record = capture(source, request.message(), request.held());
+                                var available = request.held() ? null : eligibility(record.message().restore());
+                                if (terminal.contains(source)) {
+                                    failure = new OutboundStorageException(PENDING, INVALID_TRANSITION,
+                                            "pendingAdmission|error|reason:sourceRetainedByTerminalCleanup");
+                                } else {
+                                    prepared.add(new PreparedAdmission(record, codec.encode(record), available,
+                                            request.held() ? null : UUID.randomUUID()));
+                                    existing.add(source);
+                                }
+                            } catch (OutboundStorageException unsupported) {
+                                if (unsupported.reason() != UNSUPPORTED) {
+                                    throw unsupported;
+                                }
+                                failure = unsupported;
+                            }
+                        }
+                    }
+                    results.add(new PostgresqlAdmissionBatch.Outcome(source, failure));
+                }
+                insertAdmissions(connection, prepared);
+                return List.copyOf(results);
+            });
+            // Neither capacity accounting nor any caller-visible success is published before commit.
+            if (!prepared.isEmpty()) {
+                retained += prepared.size();
+                database.changed.signalAll();
+            }
+            return outcomes;
+        }));
+    }
+
+    private static void insertAdmissions(Connection connection, List<PreparedAdmission> prepared) throws SQLException {
+        if (prepared.isEmpty()) {
+            return;
+        }
+        try (var sources = connection.prepareStatement("""
+                INSERT INTO sendium.message_source (source_id, initially_held, priority, payload) VALUES (?, ?, ?, ?)
+                """);
+             var executions = connection.prepareStatement("""
+                     INSERT INTO sendium.message_execution (selection_id, priority, eligible_at) VALUES (?, ?, ?)
+                     """);
+             var memberships = connection.prepareStatement("""
+                     INSERT INTO sendium.message_execution_source (selection_id, source_id) VALUES (?, ?)
+                     """)) {
+            int ready = 0;
+            for (var item : prepared) {
+                sources.setObject(1, item.record().source().value());
+                sources.setBoolean(2, item.selection() == null);
+                sources.setInt(3, item.record().message().priority());
+                sources.setBytes(4, item.payload());
+                sources.addBatch();
+                if (item.selection() != null) {
+                    executions.setObject(1, item.selection());
+                    executions.setInt(2, item.record().message().priority());
+                    executions.setObject(3, item.available());
+                    executions.addBatch();
+                    memberships.setObject(1, item.selection());
+                    memberships.setObject(2, item.record().source().value());
+                    memberships.addBatch();
+                    ready++;
+                }
+            }
+            requireInserted(sources.executeBatch(), prepared.size());
+            if (ready > 0) {
+                requireInserted(executions.executeBatch(), ready);
+                requireInserted(memberships.executeBatch(), ready);
+            }
+        }
+    }
+
+    private static void requireInserted(int[] counts, int expected) {
+        if (counts.length != expected) {
+            throw invalidState("pendingAdmission", "incompleteBatch");
+        }
+        for (int count : counts) {
+            if (count != 1 && count != Statement.SUCCESS_NO_INFO) {
+                throw invalidState("pendingAdmission", "incompleteBatch");
+            }
+        }
     }
 
     void insertSource(Connection connection, PendingSourceRecord record) throws SQLException {
@@ -849,4 +974,6 @@ public final class PostgresqlPendingMessageStore
     }
 
     private record ReadyExecution(UUID identity, int priority, List<SourceId> originals, boolean assembled) { }
+
+    private record PreparedAdmission(PendingSourceRecord record, byte[] payload, OffsetDateTime available, UUID selection) { }
 }

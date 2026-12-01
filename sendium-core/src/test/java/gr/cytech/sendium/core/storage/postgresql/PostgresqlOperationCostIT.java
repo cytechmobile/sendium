@@ -200,6 +200,42 @@ class PostgresqlOperationCostIT extends PostgresqlStorageITSupport {
     }
 
     @Test
+    void admissionCostsAreBoundedPerGroup() throws Exception {
+        var small = admissionGroupCosts(10);
+        var large = admissionGroupCosts(100);
+        assertThat(large.queries()).isEqualTo(small.queries()).isEqualTo(2);
+        assertThat(large.batches()).isEqualTo(small.batches()).isEqualTo(3);
+        assertThat(large.sqlCalls()).isEqualTo(5);
+        assertThat(small.batchEntries()).isEqualTo(30);
+        assertThat(large.batchEntries()).isEqualTo(300);
+        assertThat(small.commits()).isOne();
+        assertThat(large.commits()).isOne();
+        assertThat(large.connections()).isZero();
+        assertThat(large.rollbacks()).isZero();
+    }
+
+    private static JdbcOperationCounter.Counts admissionGroupCosts(int size) throws Exception {
+        var counter = configure(new JdbcOperationCounter());
+        try (var pending = new PostgresqlPendingMessageStore(counter, 1000)) {
+            pending.open();
+            var requests = new ArrayList<PostgresqlAdmissionBatch.Request>();
+            for (int index = 0; index < size; index++) {
+                var source = source();
+                requests.add(new PostgresqlAdmissionBatch.Request(source, message(source, "group-cost"), false));
+            }
+            var before = counter.snapshot();
+            long started = System.nanoTime();
+            var outcomes = PostgresqlAdmissionBatch.admit(pending, requests);
+            long elapsed = System.nanoTime() - started;
+            var costs = counter.snapshot().since(before);
+            assertThat(outcomes).hasSize(size).allSatisfy(outcome -> assertThat(outcome.failure()).isNull());
+            writeEvidence("admission-group-" + size + ".tsv", Map.of("admission", new Observation(costs, elapsed)), size);
+            pending.complete(requests.stream().map(PostgresqlAdmissionBatch.Request::source).collect(Collectors.toSet()));
+            return costs;
+        }
+    }
+
+    @Test
     void terminalCleanupUsesOneCommit() throws Exception {
         var counter = configure(new JdbcOperationCounter());
         try (var pending = new PostgresqlPendingMessageStore(counter, 1000);
