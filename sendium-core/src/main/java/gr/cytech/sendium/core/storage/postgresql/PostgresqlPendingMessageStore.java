@@ -41,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -259,7 +260,8 @@ public final class PostgresqlPendingMessageStore
         });
     }
 
-    List<PostgresqlAdmissionBatch.Outcome> admitBatch(List<PostgresqlAdmissionBatch.Request> requests) {
+    List<PostgresqlAdmissionBatch.Outcome> admitBatch(List<PostgresqlAdmissionBatch.Request> requests,
+                                                    BiConsumer<Integer, PostgresqlAdmissionBatch.Request> beforeAcceptance) {
         return measured("admit_batch", () -> withLock(() -> {
             var prepared = new ArrayList<PreparedAdmission>();
             var outcomes = database.transaction(PENDING, "pendingAdmission", connection -> {
@@ -292,10 +294,13 @@ public final class PostgresqlPendingMessageStore
                     ids.free();
                 }
                 var results = new ArrayList<PostgresqlAdmissionBatch.Outcome>();
-                for (var request : requests) {
+                for (int index = 0; index < requests.size(); index++) {
+                    var request = requests.get(index);
                     var source = request.source();
                     OutboundStorageException failure = null;
-                    if (!existing.contains(source)) {
+                    if (existing.contains(source)) {
+                        failure = admissionFailure(beforeAcceptance, index, request);
+                    } else {
                         if (retained + prepared.size() >= capacity) {
                             failure = new OutboundStorageException(PENDING, CAPACITY_EXCEEDED,
                                     "pendingAdmission|error|sourceId:" + source.value() + "|reason:capacityExceeded");
@@ -307,9 +312,13 @@ public final class PostgresqlPendingMessageStore
                                     failure = new OutboundStorageException(PENDING, INVALID_TRANSITION,
                                             "pendingAdmission|error|reason:sourceRetainedByTerminalCleanup");
                                 } else {
-                                    prepared.add(new PreparedAdmission(record, codec.encode(record), available,
-                                            request.held() ? null : UUID.randomUUID()));
-                                    existing.add(source);
+                                    var item = new PreparedAdmission(record, codec.encode(record), available,
+                                            request.held() ? null : UUID.randomUUID());
+                                    failure = admissionFailure(beforeAcceptance, index, request);
+                                    if (failure == null) {
+                                        prepared.add(item);
+                                        existing.add(source);
+                                    }
                                 }
                             } catch (OutboundStorageException unsupported) {
                                 if (unsupported.reason() != UNSUPPORTED) {
@@ -331,6 +340,16 @@ public final class PostgresqlPendingMessageStore
             }
             return outcomes;
         }));
+    }
+
+    private static OutboundStorageException admissionFailure(
+            BiConsumer<Integer, PostgresqlAdmissionBatch.Request> beforeAcceptance, int index, PostgresqlAdmissionBatch.Request request) {
+        try {
+            beforeAcceptance.accept(index, request);
+            return null;
+        } catch (OutboundStorageException rejected) {
+            return rejected;
+        }
     }
 
     private static void insertAdmissions(Connection connection, List<PreparedAdmission> prepared) throws SQLException {

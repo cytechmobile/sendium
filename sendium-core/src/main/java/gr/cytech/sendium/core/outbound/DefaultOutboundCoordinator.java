@@ -22,6 +22,7 @@ import gr.cytech.sendium.core.storage.internal.IndexedMultipartSource;
 import gr.cytech.sendium.core.storage.memory.MemoryRoutedWorkStore;
 import gr.cytech.sendium.core.storage.pending.MultipartMembership;
 import gr.cytech.sendium.core.storage.pending.PendingMultipartRecovery;
+import gr.cytech.sendium.core.storage.postgresql.PostgresqlAdmissionBatch;
 import gr.cytech.sendium.core.storage.postgresql.PostgresqlPendingMessageStore;
 import gr.cytech.sendium.core.storage.postgresql.PostgresqlRoutedWorkStore;
 import gr.cytech.sendium.core.storage.postgresql.PostgresqlSelectedRouterStore;
@@ -77,6 +78,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
     private ScheduledExecutorService recoveryScheduler;
     private Lifecycle lifecycle = Lifecycle.NEW;
     private volatile boolean startupComplete;
+    private volatile PostgresqlAdmissionCoalescer admissionCoalescer;
 
     public DefaultOutboundCoordinator(PendingMessageStore<M> pending, SelectedRouterStore<M> router, RoutedWorkStore<M> routed) {
         this(pending, router, routed, 100);
@@ -148,6 +150,9 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
                     multipartRecovery = new PendingMultipartRecovery<>(pending, recoveryClock, recoveryScheduler, this::makeHeldReady);
                     multipartRecovery.reconstruct(recoveryBatchSize);
                 }
+                if (pending instanceof PostgresqlPendingMessageStore postgresql) {
+                    admissionCoalescer = new PostgresqlAdmissionCoalescer(requests -> admitGroup(postgresql, requests));
+                }
                 startupComplete = true;
             } catch (RuntimeException | Error failure) {
                 lifecycle = Lifecycle.CLOSED;
@@ -197,6 +202,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         try {
             return lifecycle == Lifecycle.RUNNING && pending.status().state() == OutboundStage.State.READY &&
                     router.status().state() == OutboundStage.State.READY && routed.status().state() == OutboundStage.State.READY &&
+                    (admissionCoalescer == null || admissionCoalescer.isReady()) &&
                     (multipartRecovery == null || multipartRecovery.isReady());
         } finally {
             lock.unlock();
@@ -295,6 +301,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
 
     @Override
     public void beginShutdown() {
+        stopAdmissions();
         lock.lock();
         try {
             if (lifecycle == Lifecycle.RUNNING) {
@@ -306,6 +313,8 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         } finally {
             lock.unlock();
         }
+        stopAdmissions(); // Also covers a concurrent start that installed the collector while we waited.
+        awaitAdmissions();
         stopRecovery();
     }
 
@@ -317,6 +326,21 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
     private SourceId accept(SourceId source, M message, boolean held) {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(message, "message");
+        var coalescer = admissionCoalescer;
+        if (!held && coalescer != null) {
+            StandardMessage snapshot;
+            try {
+                snapshot = ((PostgresqlPendingMessageStore) pending).snapshot(message, Role.PENDING);
+            } catch (OutboundStorageException unsupported) {
+                // Preserve idempotent replay/capacity precedence even for an uncapturable duplicate.
+                return acceptDirect(source, message, false);
+            }
+            return coalescer.admit(new PostgresqlAdmissionBatch.Request(source, snapshot, false));
+        }
+        return acceptDirect(source, message, held);
+    }
+
+    private SourceId acceptDirect(SourceId source, M message, boolean held) {
         lock.lock();
         try {
             requireRunning(Role.PENDING);
@@ -374,21 +398,76 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         try {
             return admission.get();
         } catch (RuntimeException | Error failure) {
-            if (reservation != OutboundDlrPolicy.Reservation.UNCHANGED) {
-                try {
-                    // An exception may follow publication. Only a ready store can establish absence.
-                    // No memory-owner lock is held during these reads.
-                    if (pending.status().state() == OutboundStage.State.READY &&
-                            pending.find(source).isEmpty() && pending.status().state() == OutboundStage.State.READY) {
-                        reservation.rollback();
-                    }
-                } catch (RuntimeException | Error readbackFailure) {
-                    if (readbackFailure != failure) {
-                        failure.addSuppressed(readbackFailure);
-                    }
+            rollbackAdmission(source, reservation, failure);
+            throw failure;
+        }
+    }
+
+    private void rollbackAdmission(SourceId source, OutboundDlrPolicy.Reservation reservation, Throwable failure) {
+        if (reservation != OutboundDlrPolicy.Reservation.UNCHANGED) {
+            try {
+                // An exception may follow publication. Only a ready store can establish absence.
+                // No memory-owner lock is held during these reads.
+                if (pending.status().state() == OutboundStage.State.READY &&
+                        pending.find(source).isEmpty() && pending.status().state() == OutboundStage.State.READY) {
+                    reservation.rollback();
+                }
+            } catch (RuntimeException | Error readbackFailure) {
+                if (readbackFailure != failure) {
+                    failure.addSuppressed(readbackFailure);
                 }
             }
+        }
+    }
+
+    private List<PostgresqlAdmissionBatch.Outcome> admitGroup(PostgresqlPendingMessageStore postgresql,
+                                                             List<PostgresqlAdmissionBatch.Request> requests) {
+        lock.lock();
+        var reservations = new ArrayList<>(java.util.Collections.nCopies(requests.size(), OutboundDlrPolicy.Reservation.UNCHANGED));
+        try {
+            requireRunning(Role.PENDING);
+            var outcomes = new ArrayList<PostgresqlAdmissionBatch.Outcome>();
+            var storageRequests = new ArrayList<PostgresqlAdmissionBatch.Request>();
+            var storageIndices = new ArrayList<Integer>();
+            for (int index = 0; index < requests.size(); index++) {
+                var request = requests.get(index);
+                if (sourceSelections.containsKey(request.source())) {
+                    try {
+                        reservations.set(index, Objects.requireNonNull(dlrPolicy.reserveAdmission(request.source(), request.message()),
+                                "dlrAdmission|error|reason:missingReservation"));
+                        outcomes.add(new PostgresqlAdmissionBatch.Outcome(request.source(), null));
+                    } catch (OutboundStorageException rejected) {
+                        outcomes.add(new PostgresqlAdmissionBatch.Outcome(request.source(), rejected));
+                    }
+                } else {
+                    outcomes.add(null);
+                    storageRequests.add(request);
+                    storageIndices.add(index);
+                }
+            }
+            if (!storageRequests.isEmpty()) {
+                var committed = PostgresqlAdmissionBatch.admit(postgresql, storageRequests, (index, request) ->
+                        reservations.set(storageIndices.get(index), Objects.requireNonNull(
+                                dlrPolicy.reserveAdmission(request.source(), request.message()),
+                                "dlrAdmission|error|reason:missingReservation")));
+                for (int index = 0; index < committed.size(); index++) {
+                    outcomes.set(storageIndices.get(index), committed.get(index));
+                }
+            }
+            for (int index = 0; index < requests.size(); index++) {
+                var outcome = outcomes.get(index);
+                if (outcome.failure() != null) {
+                    rollbackAdmission(outcome.source(), reservations.get(index), outcome.failure());
+                }
+            }
+            return List.copyOf(outcomes);
+        } catch (RuntimeException | Error failure) {
+            for (int index = 0; index < reservations.size(); index++) {
+                rollbackAdmission(requests.get(index).source(), reservations.get(index), failure);
+            }
             throw failure;
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -862,6 +941,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
 
     @Override
     public void close() {
+        stopAdmissions();
         lock.lock();
         try {
             if (lifecycle == Lifecycle.CLOSED) {
@@ -876,6 +956,8 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         } finally {
             lock.unlock();
         }
+        stopAdmissions();
+        awaitAdmissions();
         stopRecovery();
         lock.lock();
         try {
@@ -963,6 +1045,20 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         }
     }
 
+    private void stopAdmissions() {
+        var coalescer = admissionCoalescer;
+        if (coalescer != null) {
+            coalescer.stop();
+        }
+    }
+
+    private void awaitAdmissions() {
+        var coalescer = admissionCoalescer;
+        if (coalescer != null) {
+            coalescer.awaitStopped();
+        }
+    }
+
     private static void rethrow(Throwable failure) {
         if (failure instanceof RuntimeException runtimeFailure) {
             throw runtimeFailure;
@@ -1040,6 +1136,9 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
     private void requireRunning(Role role) {
         if (lifecycle != Lifecycle.RUNNING) {
             throw unavailable(role, "outboundLifecycle|error|reason:notAcceptingNewWork");
+        }
+        if (admissionCoalescer != null && !admissionCoalescer.isReady()) {
+            throw unavailable(role, "outboundLifecycle|error|reason:admissionNotReady");
         }
         if (multipartRecovery != null && !multipartRecovery.isReady()) {
             throw unavailable(role, "outboundLifecycle|error|reason:pendingRecoveryNotReady");
