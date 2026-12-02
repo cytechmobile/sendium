@@ -97,6 +97,12 @@ jobs:
           java-version: 25
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Cache Maven distribution
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Build Backend
         id: backend_build
         run: |

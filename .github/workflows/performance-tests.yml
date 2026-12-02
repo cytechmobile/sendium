@@ -364,56 +364,17 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
+          cache: maven
+          cache-dependency-path: application/**/pom.xml
       - name: Install preparation dependencies
         run: python -m pip install -r control/performance/contracts/requirements-dev.txt
       - name: Cache application Maven distribution
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.m2/wrapper/dists
-          key: performance-maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('application/.mvn/wrapper/maven-wrapper.properties') }}
-      - name: Bootstrap pinned Maven with download backoff
-        working-directory: application
-        run: &bootstrap-maven |
-          set -euo pipefail
-          # Match the wrapper's URL hash/cache layout without changing its version or repository.
-          mapfile -t distribution < <(python - <<'PY'
-          from pathlib import Path
-          properties = dict(line.split("=", 1) for line in
-                            Path(".mvn/wrapper/maven-wrapper.properties").read_text().splitlines()
-                            if "=" in line and not line.startswith("#"))
-          url = properties["distributionUrl"].strip()
-          assert url.startswith("https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/")
-          assert url.endswith("-bin.zip")
-          value = 0
-          for char in url:
-              value = (value * 31 + ord(char)) & 0xffffffff
-          print(url)
-          print(url.rsplit("/", 1)[1].removesuffix("-bin.zip"))
-          print(format(value, "x"))
-          print(properties.get("distributionSha256Sum", "").strip())
-          PY
-          )
-          url="${distribution[0]}"
-          name="${distribution[1]}"
-          target="$HOME/.m2/wrapper/dists/$name/${distribution[2]}"
-          if [ -x "$target/bin/mvn" ]; then
-            exit 0
-          fi
-          staging="$(mktemp -d)"
-          trap 'rm -rf -- "$staging"' EXIT
-          # curl honors Retry-After; otherwise its retry delay grows exponentially.
-          curl --fail --location --show-error --retry 4 --retry-max-time 600 \
-            --connect-timeout 20 --max-time 120 --output "$staging/maven.zip" "$url" || exit "$?"
-          if [ -n "${distribution[3]:-}" ]; then
-            printf '%s  %s\n' "${distribution[3]}" "$staging/maven.zip" | sha256sum --check -
-          fi
-          unzip -q "$staging/maven.zip" -d "$staging"
-          test -x "$staging/$name/bin/mvn"
-          mkdir -p "$(dirname "$target")"
-          mv "$staging/$name" "$target"
+          key: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('application/.mvn/wrapper/maven-wrapper.properties') }}
       - name: Build packaged application without AWS credentials
         env:
-          MVNW_VERBOSE: 'true'
           BUILD_ARCHITECTURE: ${{ matrix.architecture }}
           BUILD_JAVA_VERSION: ${{ steps.java.outputs.version }}
         run: |
@@ -473,20 +434,17 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
+          cache: maven
+          cache-dependency-path: control/**/pom.xml
       - name: Install preparation dependencies
         run: python -m pip install -r control/performance/contracts/requirements-dev.txt
       - name: Cache harness Maven distribution
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.m2/wrapper/dists
-          key: performance-maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('control/.mvn/wrapper/maven-wrapper.properties') }}
-      - name: Bootstrap pinned Maven with download backoff
-        working-directory: control
-        run: *bootstrap-maven
+          key: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('control/.mvn/wrapper/maven-wrapper.properties') }}
       - name: Verify and package standalone harness without AWS credentials
         working-directory: control
-        env:
-          MVNW_VERBOSE: 'true'
         run: bash ./mvnw -B -ntp -Pperformance -pl performance/harness verify
       - name: Record harness identity
         env:
