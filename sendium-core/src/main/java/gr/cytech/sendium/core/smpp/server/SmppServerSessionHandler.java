@@ -102,13 +102,15 @@ public class SmppServerSessionHandler<M extends StandardMessage> implements Smsg
         switch (pduRequest.getCommandId()) {
             case SmppConstants.CMD_ID_SUBMIT_SM:
                 SubmitSm submitSm = (SubmitSm) pduRequest;
-                try {
-                    handleSubmitSm(submitSm);
-                } catch (Exception e) {
-                    logger.error("{}: handling of submit sm caused exception {}", this, MessageTrace.pdu(pduRequest), e);
-                    resp = SmppServerUtil.createSubmitRsp(submitSm, SmppConstants.STATUS_SYSERR, null);
-                    worker.enqueueOut(resp);
-                }
+                worker.dispatchSubmitSm(submitSm, () -> {
+                    try {
+                        handleSubmitSm(submitSm);
+                    } catch (Exception e) {
+                        logger.error("submitMessage|error|ingress:smppserver|pduCommandId:{}|pduSequence:{}|pduStatus:{}|reason:processingFailure",
+                                pduRequest.getCommandId(), pduRequest.getSequenceNumber(), pduRequest.getCommandStatus(), e);
+                        worker.enqueueOut(SmppServerUtil.createSubmitRsp(submitSm, SmppConstants.STATUS_SYSERR, null));
+                    }
+                });
                 break;
             case SmppConstants.CMD_ID_ENQUIRE_LINK:
             case SmppConstants.CMD_ID_UNBIND:

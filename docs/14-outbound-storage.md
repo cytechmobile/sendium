@@ -217,6 +217,16 @@ an in-flight writer before closing storage. Held/multipart admission and memory/
 their direct paths. Low-level single-source store calls are not automatically coalesced. The limits
 are independent of `sendium.message.selection-batch-size`; no early-ack mode is introduced.
 
+For coordinator-backed SMPP listeners, submission processing runs outside the socket's network
+reader on at most **100 concurrent processing tasks**, with **1,000 additional queued tasks per
+worker**. This separate bound lets submissions overlap without preventing the connection from
+writing responses or receiving receipts while admission waits. Overflow returns `STATUS_THROTTLED`
+without entering admission; stopping listeners return `STATUS_SYSERR`. Queueing is not acceptance:
+success still follows confirmed admission. Shutdown fences new submissions and waits for active
+processing before disposing response resources, without interrupting an uncertain database commit.
+Memory/file coordinators use the same SMPP processing boundary but do not use PostgreSQL collection.
+Legacy listeners without a coordinator keep their existing direct processing path.
+
 ### Source and multipart ownership
 
 `PendingMessageStore.admit` and `admitHeld` return the supplied stable `SourceId` only after acceptance.
