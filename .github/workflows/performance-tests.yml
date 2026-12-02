@@ -364,8 +364,15 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
+          cache: maven
+          cache-dependency-path: application/**/pom.xml
       - name: Install preparation dependencies
         run: python -m pip install -r control/performance/contracts/requirements-dev.txt
+      - name: Cache application Maven distribution
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('application/.mvn/wrapper/maven-wrapper.properties') }}
       - name: Build packaged application without AWS credentials
         env:
           BUILD_ARCHITECTURE: ${{ matrix.architecture }}
@@ -427,8 +434,15 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
+          cache: maven
+          cache-dependency-path: control/**/pom.xml
       - name: Install preparation dependencies
         run: python -m pip install -r control/performance/contracts/requirements-dev.txt
+      - name: Cache harness Maven distribution
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('control/.mvn/wrapper/maven-wrapper.properties') }}
       - name: Verify and package standalone harness without AWS credentials
         working-directory: control
         run: bash ./mvnw -B -ntp -Pperformance -pl performance/harness verify

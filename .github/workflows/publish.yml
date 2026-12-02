@@ -28,7 +28,14 @@ jobs:
         with:
           java-version: '25'
           distribution: 'graalvm'
+          cache: maven
           server-id: github # Matches the ID in pom.xml
+
+      - name: Cache Maven distribution
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Bootstrap Maven
         shell: bash
         run: |

@@ -41,6 +41,13 @@ jobs:
         with:
           java-version: '25'
           distribution: temurin
+          cache: maven
+
+      - name: Cache Maven distribution
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
