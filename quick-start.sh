@@ -614,6 +614,9 @@ credentials:
 EOF
 
 cat > "$staging_dir/conf/smsg.properties" <<'EOF'
+res.smppClient.transport = auto
+smpp.transport = auto
+
 # Local SMPP server for downstream clients.
 outSms.instance.smpp.enable = true
 outSms.instance.smpp.type = smppserver

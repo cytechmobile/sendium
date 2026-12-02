@@ -47,7 +47,7 @@
         <skipUT>${skipTests}</skipUT>
         <skipIT>${skipTests}</skipIT>
 
-        <cloudhopper.smpp.version>7.3.3</cloudhopper.smpp.version>
+        <cloudhopper.smpp.version>7.3.4</cloudhopper.smpp.version>
         <assertj.version>3.27.7</assertj.version>
         <mockito.version>5.25.0</mockito.version>
         <sqlite-jdbc.version>3.54.1.0</sqlite-jdbc.version>
