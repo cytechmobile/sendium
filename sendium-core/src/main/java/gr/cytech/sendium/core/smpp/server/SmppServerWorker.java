@@ -44,10 +44,10 @@ import gr.cytech.sendium.external.filter.InMessageFiltering;
 import gr.cytech.sendium.util.MessageTrace;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
-import io.netty.channel.EventLoopGroup;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.epoll.Epoll;
-import io.netty.channel.epoll.EpollEventLoopGroup;
-import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.epoll.EpollIoHandler;
+import io.netty.channel.nio.NioIoHandler;
 import jakarta.enterprise.context.Dependent;
 import jakarta.inject.Inject;
 import org.slf4j.Logger;
@@ -467,18 +467,11 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 return;
             } else {
                 var config = createSmppServerConfiguration(type);
-                EventLoopGroup boss;
-                EventLoopGroup worker;
-                if (Epoll.isAvailable()) {
-                    logger.info("Epoll is available! Using epoll event loop group");
-                    boss = new EpollEventLoopGroup(configurationProvider.getIntPrpt(_srvThreads),
-                            Thread.ofPlatform().name(getFullName() + "-" + prefix + "boss", 1).factory());
-                    worker = new EpollEventLoopGroup(configurationProvider.getIntPrpt(_srvWorkerThreads),
-                            Thread.ofPlatform().name(getFullName() + "-" + prefix + "worker", 1).factory());
-                } else {
-                    boss = new NioEventLoopGroup(configurationProvider.getIntPrpt(_srvThreads));
-                    worker = new NioEventLoopGroup(configurationProvider.getIntPrpt(_srvWorkerThreads));
-                }
+                var transport = Epoll.isAvailable() ? EpollIoHandler.newFactory() : NioIoHandler.newFactory();
+                var boss = new MultiThreadIoEventLoopGroup(configurationProvider.getIntPrpt(_srvThreads),
+                        Thread.ofPlatform().name(getFullName() + "-" + prefix + "boss", 1).factory(), transport);
+                var worker = new MultiThreadIoEventLoopGroup(configurationProvider.getIntPrpt(_srvWorkerThreads),
+                        Thread.ofPlatform().name(getFullName() + "-" + prefix + "worker", 1).factory(), transport);
                 srv = new DefaultSmppServer(config, bindHandler, monitorExecutor, boss, worker);
                 try {
                     srv.start();
