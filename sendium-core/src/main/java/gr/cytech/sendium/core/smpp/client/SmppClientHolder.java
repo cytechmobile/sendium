@@ -1,17 +1,17 @@
 package gr.cytech.sendium.core.smpp.client;
 
 import com.cloudhopper.smpp.impl.DefaultSmppClient;
+import gr.cytech.sendium.conf.SendiumConfigurationHandler;
+import gr.cytech.sendium.core.smpp.SmppTransport;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
-import io.netty.channel.epoll.Epoll;
-import io.netty.channel.epoll.EpollIoHandler;
 import io.netty.channel.epoll.EpollSocketChannel;
-import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.inject.Inject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -24,6 +24,7 @@ public class SmppClientHolder  {
     protected DefaultSmppClient smppClient;
     protected int workerThreads = 4;
     protected int monitorThreads = 1;
+    @Inject SendiumConfigurationHandler configurationProvider;
 
     public SmppClientHolder() {
     }
@@ -43,17 +44,19 @@ public class SmppClientHolder  {
 
     protected void doStart() {
         var old = smppClient;
-        var transport = Epoll.isAvailable() ? EpollIoHandler.newFactory() : NioIoHandler.newFactory();
+        var transport = SmppTransport.select(configurationProvider.getPrpt("res.smppClient.transport", "auto"));
+        var sockets = transport.implementation();
         var elg = new MultiThreadIoEventLoopGroup(workerThreads,
                 Thread.ofPlatform().name("SmppClientEngine-Worker-", 1)
-                        .uncaughtExceptionHandler((t, e) -> logger.warn("SmppClientEngineWorker|error|uncaught-exception", e)).factory(), transport);
+                        .uncaughtExceptionHandler((t, e) -> logger.warn("SmppClientEngineWorker|error|uncaught-exception", e)).factory(),
+                sockets.ioHandlerFactory());
         var monitor = Executors.newScheduledThreadPool(monitorThreads,
                 Thread.ofVirtual().name("SmppClientEngine-Monitor-", 1)
                         .uncaughtExceptionHandler((t, e) -> logger.warn("SmppClientEngineMonitor|error|uncaught-exception", e))
                         .factory());
-        smppClient = new DefaultSmppClient(elg, monitor);
+        smppClient = new DefaultSmppClient(elg, monitor, sockets.channelFactory(false));
         closeEngine(old);
-        logger.info("started SMPP Client Engine");
+        logger.info("smppClient|started|transport:{}", transport.name());
     }
 
     public void stop() throws Exception {

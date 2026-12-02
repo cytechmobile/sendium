@@ -3,7 +3,9 @@
 
 The SMPP Server worker (`WorkerType: smppserver`) supports a wide variety of configuration parameters to tune networking, TLS, message routing, and performance constraints.
 
-All properties below should be prefixed with your instance path. For example, if your instance is named `smpp`, the property `srv.port` becomes `outSms.instance.smpp.srv.port`.
+Set `smpp.transport=epoll` in `conf/smsg.properties` to pin the transport for inbound listeners. The setting takes `auto`, `io_uring`, `epoll`, or `nio`. The default `auto` tries io_uring, epoll, then NIO. An explicit native choice requires permission to use it on the host. Restart Sendium to apply the choice. Listener startup logs report the selected transport.
+
+All worker properties below should be prefixed with your instance path. For example, if your instance is named `smpp`, the property `srv.port` becomes `outSms.instance.smpp.srv.port`.
 
 ## 🛠 Core Server Settings
 
@@ -196,6 +198,8 @@ Message printing is disabled by default because worker message objects can inclu
 # SMPP Client Configuration
 
 The SMPP Client worker (`WorkerType: smppclient`) allows the application to connect to upstream SMSCs or providers. It offers extensive configuration for bindings, failover hosts, timeouts, character set mappings, and error handling policies.
+
+All outbound workers share one client engine. Set `res.smppClient.transport=epoll` in `conf/smsg.properties` and restart Sendium to apply it. Accepted values are `auto`, `io_uring`, `epoll` and `nio`. The default `auto` tries io_uring, epoll, then NIO.
 
 ## 🔌 Connection & Binding Settings
 

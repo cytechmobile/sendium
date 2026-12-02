@@ -25,6 +25,7 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.queue.Queue;
+import gr.cytech.sendium.core.smpp.SmppTransport;
 import gr.cytech.sendium.core.smpp.server.tasks.InTask;
 import gr.cytech.sendium.core.smpp.server.tasks.InactivityTimeTask;
 import gr.cytech.sendium.core.smpp.server.tasks.OutTask;
@@ -45,9 +46,7 @@ import gr.cytech.sendium.util.MessageTrace;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
-import io.netty.channel.epoll.Epoll;
-import io.netty.channel.epoll.EpollIoHandler;
-import io.netty.channel.nio.NioIoHandler;
+import io.vertx.core.transport.Transport;
 import jakarta.enterprise.context.Dependent;
 import jakarta.inject.Inject;
 import org.slf4j.Logger;
@@ -453,6 +452,10 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         startStopServer(ServerType.PROXY);
     }
 
+    protected Transport smppTransport() {
+        return SmppTransport.configured(configurationProvider);
+    }
+
     protected void startStopServer(ServerType type) {
         boolean start = type.isEnabled(configurationProvider, _srvEnabled, _srvTlsEnabled, _srvProxyEnabled);
         startStopServer(type, start);
@@ -467,14 +470,17 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 return;
             } else {
                 var config = createSmppServerConfiguration(type);
-                var transport = Epoll.isAvailable() ? EpollIoHandler.newFactory() : NioIoHandler.newFactory();
+                var transport = smppTransport();
+                var sockets = transport.implementation();
+                var handler = sockets.ioHandlerFactory();
                 var boss = new MultiThreadIoEventLoopGroup(configurationProvider.getIntPrpt(_srvThreads),
-                        Thread.ofPlatform().name(getFullName() + "-" + prefix + "boss", 1).factory(), transport);
+                        Thread.ofPlatform().name(getFullName() + "-" + prefix + "boss", 1).factory(), handler);
                 var worker = new MultiThreadIoEventLoopGroup(configurationProvider.getIntPrpt(_srvWorkerThreads),
-                        Thread.ofPlatform().name(getFullName() + "-" + prefix + "worker", 1).factory(), transport);
-                srv = new DefaultSmppServer(config, bindHandler, monitorExecutor, boss, worker);
+                        Thread.ofPlatform().name(getFullName() + "-" + prefix + "worker", 1).factory(), handler);
+                srv = new DefaultSmppServer(config, bindHandler, monitorExecutor, boss, worker, sockets.serverChannelFactory(false));
                 try {
                     srv.start();
+                    logger.info("smppServer|started|type:{}|transport:{}", type, transport.name());
                 } catch (Exception e) {
                     logger.error("ERROR starting {}server", prefix, e);
                 }
