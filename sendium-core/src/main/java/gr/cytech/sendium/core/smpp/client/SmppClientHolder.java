@@ -1,11 +1,11 @@
 package gr.cytech.sendium.core.smpp.client;
 
 import com.cloudhopper.smpp.impl.DefaultSmppClient;
-import io.netty.channel.EventLoopGroup;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.epoll.Epoll;
-import io.netty.channel.epoll.EpollEventLoopGroup;
+import io.netty.channel.epoll.EpollIoHandler;
 import io.netty.channel.epoll.EpollSocketChannel;
-import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -43,17 +43,10 @@ public class SmppClientHolder  {
 
     protected void doStart() {
         var old = smppClient;
-        EventLoopGroup elg;
-        if (Epoll.isAvailable()) {
-            logger.info("Epoll is available! Using epoll event loop group");
-            elg = new EpollEventLoopGroup(workerThreads,
-                    Thread.ofPlatform().name("SmppClientEngine-Worker-", 1)
-                            .uncaughtExceptionHandler((t, e) -> logger.warn("SmppClientEngineWorker|error|uncaught-exception", e)).factory());
-        } else {
-            elg = new NioEventLoopGroup(workerThreads,
-                    Thread.ofPlatform().name("SmppClientEngine-Worker-", 1)
-                            .uncaughtExceptionHandler((t, e) -> logger.warn("SmppClientEngineWorker|error|uncaught-exception", e)).factory());
-        }
+        var transport = Epoll.isAvailable() ? EpollIoHandler.newFactory() : NioIoHandler.newFactory();
+        var elg = new MultiThreadIoEventLoopGroup(workerThreads,
+                Thread.ofPlatform().name("SmppClientEngine-Worker-", 1)
+                        .uncaughtExceptionHandler((t, e) -> logger.warn("SmppClientEngineWorker|error|uncaught-exception", e)).factory(), transport);
         var monitor = Executors.newScheduledThreadPool(monitorThreads,
                 Thread.ofVirtual().name("SmppClientEngine-Monitor-", 1)
                         .uncaughtExceptionHandler((t, e) -> logger.warn("SmppClientEngineMonitor|error|uncaught-exception", e))
