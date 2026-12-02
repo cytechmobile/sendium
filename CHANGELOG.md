@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.12.0](https://github.com/cytechmobile/sendium/compare/v0.11.0...v0.12.0) (2026-12-02)
+
+
+### Features
+
+* **smpp:** configure client and listener socket transports ([69716f5](https://github.com/cytechmobile/sendium/commit/69716f5d51ab2be47ed1ee24cb1f3fa0c150dc6e))
+
+
+### Bug Fixes
+
+* **smpp:** use transport-aware Netty 4.2 event loops ([666fb0c](https://github.com/cytechmobile/sendium/commit/666fb0cda2de13876ddd3d34e9123a4f21e0da2f))
+
 ## [0.11.0](https://github.com/cytechmobile/sendium/compare/v0.10.0...v0.11.0) (2026-11-27)
 
 
