@@ -1,7 +1,7 @@
 """Read-only regional compatibility resolution; no guessed EC2 architecture or disk sizing."""
 
 import re
-from application_runtime import dlr_storage
+from application_runtime import requires_postgresql
 
 
 def require(condition, message):
@@ -88,7 +88,7 @@ def resolve(aws, preset, region):
             require(info.get("PrivateDnsName") or info.get("PrivateDnsNames"), "Private endpoint DNS is unavailable")
             common &= set(info["AvailabilityZones"])
     database = {"provisioned": False, "resourceMetricsRequired": False}
-    if dlr_storage(preset["runtime"]) == "postgresql":
+    if requires_postgresql(preset["runtime"]):
         settings = preset["database"]
         versions = pages(aws, "rds", "describe-db-engine-versions", "DBEngineVersions", token="Marker", parameter="marker", engine="postgres",
                          filters=[{"Name": "status", "Values": ["available"]}])
@@ -104,7 +104,7 @@ def resolve(aws, preset, region):
         common &= {zone["Name"] for item in options for zone in item["AvailabilityZones"]}
         database = {"engine": "postgres", "engineVersion": version, "instanceType": settings["instanceType"],
                     "allocatedStorageGiB": settings["allocatedStorageGiB"], "storageType": "gp3"}
-    require(common, "No common AZ supports both EC2 types, required endpoints and selected DLR storage")
+    require(common, "No common AZ supports both EC2 types, required endpoints and selected storage")
     primary = sorted(common)[0]
     secondary = sorted(set(available) - {primary})[0]
     prefixes = aws.call("ec2", "describe-managed-prefix-lists", filters=[{"Name": "prefix-list-name", "Values": ["com.amazonaws." + region + ".s3"]}])["PrefixLists"]

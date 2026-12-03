@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "contracts"))
 from jsonschema import Draft202012Validator, ValidationError
 from preset_validation import validate_preset
-from application_runtime import RUNTIMES, runtime_mode, validate_native_build, verify_elf_header, storage_profile, dlr_storage
+from application_runtime import RUNTIMES, runtime_mode, validate_native_build, verify_elf_header, storage_profile, dlr_storage, requires_postgresql
 from kannel_identity import SOURCE as KANNEL_SOURCE, validate_build as validate_kannel_build
 
 
@@ -77,7 +77,7 @@ def boolean(value):
 
 
 def normalize(inputs, context, preset):
-    allowed = set(INPUT_FIELDS) | {"ingress_mode", "sendium_instance_type", "harness_instance_type", "dlr_enabled", "application_runtime", "benchmark_target", "storage_profile", "dlr_storage", "application_branch"}
+    allowed = set(INPUT_FIELDS) | {"ingress_mode", "sendium_instance_type", "harness_instance_type", "dlr_enabled", "application_runtime", "benchmark_target", "storage_profile", "dlr_storage", "application_branch", "controller_revision"}
     require(isinstance(inputs, dict) and set(inputs) <= allowed, "Unknown dispatch input")
     result = json.loads(json.dumps(preset))
     mode = inputs.get("application_runtime", runtime_mode(result))
@@ -98,7 +98,7 @@ def normalize(inputs, context, preset):
     require(target in ("sendium", "kannel"), "Unknown benchmark target")
     require(target != "kannel" or (workload["ingressMode"] == "http" and mode == "jvm"),
             "Kannel requires HTTP ingress and cannot select Sendium native runtime")
-    require(target != "kannel" or result["runtime"]["pendingBackend"] == "memory", "Kannel cannot select Sendium file pending storage")
+    require(target != "kannel" or profile == "memory/memory/memory", "Kannel cannot select Sendium outbound storage")
     dlr_storage(result["runtime"], target)
     for source in ("sendium", "harness"):
         instance_type = inputs.get(source + "_instance_type", result["aws"]["instanceDefaults"][source])
@@ -108,6 +108,10 @@ def normalize(inputs, context, preset):
     require(math.isfinite(workload["offeredMessagesPerSecond"]), "Non-finite offered rate")
     for key in ("applicationCommit", "controllerRevision", "workflowRevision"):
         require(isinstance(context.get(key), str) and re.fullmatch(r"[a-f0-9]{40}", context[key]), "Exact commit SHA required")
+    controller = inputs.get("controller_revision", "")
+    require(isinstance(controller, str) and (not controller or
+            re.fullmatch(r"[a-f0-9]{40}", controller) and controller == context["controllerRevision"]),
+            "Controller revision must be an exact commit SHA matching resolved source")
     require(isinstance(context.get("ref"), str) and context["ref"].startswith("refs/heads/") and len(context["ref"]) > 11
             and not any(ord(character) < 32 for character in context["ref"]), "Select an application branch using Run workflow")
     branch = inputs.get("application_branch", "")
