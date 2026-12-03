@@ -206,6 +206,13 @@ jobs:
           java-version: 25
           distribution: graalvm
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Cache Maven distribution
+        if: needs.classify.outputs.release-only != 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Download JVM test image
         if: needs.classify.outputs.release-only != 'true'
         uses: actions/download-artifact@v8
