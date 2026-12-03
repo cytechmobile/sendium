@@ -1,15 +1,57 @@
 # PostgreSQL Outbound Storage
 
-## Supported profile and configuration
+## How a message moves through storage
 
-Standalone Sendium supports:
+The three storage settings are **Pending / Selected / Routed**: what Sendium accepted,
+the prepared message it will route, and the destination and payload it will dispatch.
+All four profiles in this guide use PostgreSQL for Pending. Setting Selected or Routed to
+memory skips that stage's durable checkpoint, not the stage itself.
 
-| Pending / selected / routed | Restart behavior |
+The statuses below are internal checkpoints in `message_execution`, not delivery results.
+
+| Stage and responsible store | PostgreSQL work and commit boundary |
+|---|---|
+| **1. Accept — Pending** | Save the original submission in `message_source`; for ordinary work, create an `ACCEPTED` execution and link it to the source. **Commit before** returning HTTP `202` or SMPP success. Ordinary submissions can share a transaction (up to 100 requests, with a 100 ms collection window). Held and multipart submissions use a direct transaction; a part can be accepted before its execution exists. |
+| **2. Select — Pending supplies inputs; Selected holds the prepared message** | Read eligible work and source payloads, assembling multipart content if needed. With **PostgreSQL Selected**, save and claim `SELECTED` snapshots in one bounded batch transaction, then publish them to the runtime queue. With **memory Selected**, Pending still reads and claims work in PostgreSQL, but the prepared snapshot stays in memory. |
+| **3. Assign a destination — Routed** | Routing rules run in the application. With **PostgreSQL Routed**, save the work ID, destination and payload as `DESTINATION_ASSIGNED`, with **one commit per assignment**. With **memory Routed**, the assignment stays in memory. |
+| **4. Claim and dispatch — Routed and the provider worker** | With **PostgreSQL Routed**, read and claim a bounded batch for one destination and **commit before dispatch**. With **memory Routed**, take work from memory. The provider request and response happen outside the database transaction; `DESTINATION_ASSIGNED` does not mean a request was sent or accepted. |
+| **5. Complete outbound — Routed** | After the final success or failure and any required handoffs, **PostgreSQL Routed** marks the execution `OUTBOUND_COMPLETE`: recovery should clean up, not dispatch it again. With **memory Routed**, there is no durable outbound completion marker. |
+| **6. Remove sources and finish — Pending, Selected and Routed** | Delete the accepted sources and their ownership links, and clean up multipart membership as needed. Retire the selected snapshot and delete the execution. Where cleanup is staged, `SOURCES_REMOVED` records that the sources are gone but the execution still needs final cleanup. **It is not waiting for a delivery receipt (DLR).** |
+
+With **all three stages in PostgreSQL**, steps 5 and 6 share **one transaction per
+execution**, even if it owns several source rows. `OUTBOUND_COMPLETE` and `SOURCES_REMOVED`
+are intermediate updates, not separately committed states: another session sees the assigned
+row before the commit and no row after it. With **PostgreSQL / memory / PostgreSQL**,
+completion, source removal and final execution deletion commit separately. With **memory
+Routed**, Pending deletes the execution and sources together.
+
+**`claim_owner`** is `NULL` when no store instance has claimed the work, or contains the
+claiming store instance's temporary UUID. It is not a provider ID or proof of a send.
+A new outbound owner clears stale claims during recovery after acquiring the database's
+exclusive outbound lock.
+
+**Batching:** the admission collection window is not a response-time guarantee.
+Selection batches and per-destination dispatch windows use
+`sendium.message.selection-batch-size` (default **100**) and available space.
+Assignment and final cleanup are per execution, not per batch.
+
+## What survives a restart
+
+| Pending / Selected / Routed | Recovery |
 |---|---|
 | `postgresql/memory/memory` | Recover accepted sources; repeat selection and routing. |
-| `postgresql/postgresql/memory` | Restore committed selection IDs, source membership and payloads; repeat routing. |
-| `postgresql/memory/postgresql` | Restore recorded work IDs, destination and routed payloads; reselect only work not yet routed. |
-| `postgresql/postgresql/postgresql` | Restore selected snapshots and recorded routed assignments; routed work is never rescheduled for routing. |
+| `postgresql/postgresql/memory` | Restore committed selected snapshots and their source ownership; run routing again. |
+| `postgresql/memory/postgresql` | Restore recorded destinations and dispatch payloads without rerouting them; select and route work without a recorded assignment again. |
+| `postgresql/postgresql/postgresql` | Restore the latest committed checkpoint: select accepted sources, route selected snapshots, or resume dispatch to a recorded destination. |
+
+Recovery finishes any committed outbound cleanup checkpoints without sending that work again.
+If the provider accepted a request but Sendium crashed before committing completion,
+recovery may resend it. **Outbound delivery is not exactly-once.** Provider attempt
+outcomes, retry counts and retry timing are not durable outbound checkpoints. In a live
+process, a failed required handoff is retried without repeating an already accepted provider
+request. Handset DLR tracking has its own lifecycle.
+
+## Configuration
 
 The five existing memory/file profiles remain available. File/PostgreSQL mixes, online migration
 and active-active processing are not supported.
@@ -35,7 +77,7 @@ No transaction spans provider network requests. Only one Sendium outbound owner 
 a competing owner fails startup. Losing the owning session fails storage closed, without transparent
 reconnect or memory fallback. Requests already in flight are not fenced by the database lock.
 
-## Acceptance and recovery
+## Capacity and recovery details
 
 HTTP 202 / SMPP success follows a committed immutable accepted source. Every separately accepted
 multipart occurrence consumes capacity, including duplicate ordinals. Capacity defaults to 10,000
@@ -43,9 +85,9 @@ sources; moving a source downstream does not free a slot. Database failure maps 
 SMPP `STATUS_SYSERR`; capacity maps to HTTP 503 / SMPP `STATUS_THROTTLED`.
 
 `message_source` holds full accepted envelopes using the existing versioned CBOR format.
-`message_execution` and `message_execution_source` retain source-derived ready work and complete
-source ownership. A preallocated execution UUID becomes its `SelectionId`; that alone is not a
-durable selected snapshot. Runtime claims are reset only by a new exclusive owner.
+`message_execution` records the execution checkpoints, and `message_execution_source` links
+every owned source, including duplicates. A `SelectionId` alone does not mean a selected
+snapshot has been committed.
 `multipart_group` / `multipart_member` retain matching identity, original/duplicate membership,
 closure and exact seconds/nanoseconds deadlines. Publication closes a group and binds every
 retained contributing source atomically. Complete groups assemble originals in ordinal order;
@@ -56,65 +98,17 @@ admission/readiness opens. Indexed due-group polling and bounded ready selection
 waiting multipart payloads for ordinary messages. Payload assembly occurs when selected.
 Unknown/corrupt data fails recovery rather than being skipped or deleted.
 
-With memory selected storage and no recorded durable assignment, selection and routing repeat after process replacement. With PostgreSQL
-selected storage, the execution row transitions from `ACCEPTED` to `SELECTED` with a versioned, full-message
-CBOR snapshot in the same transaction. A bounded batch commits completely or not at all; runtime
-publication happens after commit. Complete ownership stays in `message_execution_source`, not inferred
-from payloads or duplicated in the snapshot.
-
-Recovery validates all selected snapshots and ownership before admission, then restores only the
-configured routing window. A smaller router capacity limits queued plus taken runtime payloads,
-not the number of committed selections retained in PostgreSQL. Recovered selections keep their IDs
-and committed snapshots without preparing/assembling them again. A runtime release can carry mutations
-within the current process without overwriting that restart snapshot. Taking or marking selected work
-routed does not delete its source ownership. With memory routed storage, routing repeats from the
-committed selection after restart. Changing selected storage to memory while selected checkpoints
-remain is rejected, including snapshots retained under routed work for later cleanup; drain first.
-
-With PostgreSQL routed storage, recording transitions the execution to `DESTINATION_ASSIGNED` and atomically
-stores one `WorkId`, destination and versioned full-message snapshot. It does not persist a memory
-selection snapshot. Repeating a retained assignment returns the original identity and payload;
-conflicting destination or source ownership is rejected. Restart sends the recorded payload to its
-recorded destination without running routing rules again, even if rules or filters have changed.
-Runtime release mutations stay local; restart and deferral restore the recorded payload.
-
-Workers hydrate only the requested destination's bounded window, using
-`sendium.message.selection-batch-size` as the per-destination prefetch bound (queued plus taken).
-A blocked pre-provider DLR take can relinquish its slot while an indexed sequence cursor advances
-past it, allowing eligible work beyond the first window to progress. Deferral does not complete work,
-release accepted-source ownership or persist retry scheduling.
-
-After terminal provider processing and required handoffs, completion records `OUTBOUND_COMPLETE` authorization.
-Pending cleanup then atomically deletes all owned sources/multipart membership and transitions to
-`SOURCES_REMOVED`, retaining only the cleanup source IDs alongside the snapshots until selected cleanup and
-final forgetting succeed. Repeated terminal completion returns those same IDs. Startup pages terminal
-and cleaned receipts and finishes cleanup without returning them to provider workers.
-Changing routed storage to memory while any assignment or cleanup receipt remains is rejected.
-Pending completion without routed storage deletes its execution and sources together.
-
-The `message_execution.status` values describe internal outbound work, not handset delivery:
-
-| Status | Meaning |
-|---|---|
-| `ACCEPTED` | Accepted sources have an execution identity, but no committed selected snapshot or destination assignment. Held multipart sources may exist before an execution is published. |
-| `SELECTED` | The prepared message snapshot is committed; routing still needs to choose a destination. |
-| `DESTINATION_ASSIGNED` | The destination and dispatch payload are committed. This does not establish that a provider request was sent or accepted. |
-| `OUTBOUND_COMPLETE` | Outbound processing reached its final outcome and required handoffs succeeded; sources may be removed. This can follow success or final failure and is not a handset DLR state. |
-| `SOURCES_REMOVED` | Accepted sources are deleted; the retained execution records cleanup ownership until final forgetting. It is not waiting for a DLR. |
-
-With `postgresql/postgresql/postgresql`, outbound completion, source removal, selected cleanup
-and execution deletion share one transaction: `OUTBOUND_COMPLETE` and `SOURCES_REMOVED` are not
-separately committed checkpoints on that path. Other profiles can commit cleanup in stages.
-These names do not change the `TEXT` representation, partial-index design or transaction boundaries.
-This PR's V1 migration is a fresh-schema installation, not an upgrade from earlier PR revisions.
-Use a fresh disposable database when testing the revised V1; do not repair Flyway history to
-reuse a database initialized with an older draft, or discard a database containing required work.
-
-Accepted envelopes are not overwritten by filter/provider mutations. A crash after provider acceptance but before required handoff/cleanup can
-cause resending on restart: **this is not exactly-once provider delivery**. Provider attempt outcomes,
-retry counts and retry timing are not durable checkpoints. In a live process, failed required handoffs
-retain sources and retry the handoff, not an already accepted provider request. Completion frees
-sources only after terminal processing and required handoffs; later handset DLR delivery is separate.
+- **Snapshots and runtime windows:** selected and routed snapshots use versioned CBOR.
+  Recovery validates persisted state before admission, but loads payloads into bounded
+  runtime windows. A smaller router capacity limits queued plus taken payloads, not the
+  number of retained snapshots. A destination blocked on a pre-provider DLR requirement
+  can defer that item and look past it without giving up ownership or saving retry timing.
+- **Stable recovery state:** runtime mutations do not overwrite accepted envelopes or
+  committed snapshots. A repeated assignment returns the recorded identity and payload;
+  conflicting destination or source ownership is rejected. After staged source removal,
+  the execution keeps the source IDs until final cleanup so it can be retried safely.
+- **Drain before changing backends:** switching Selected or Routed to memory is rejected
+  while their checkpoints remain, including snapshots or assignments retained for cleanup.
 
 PostgreSQL commit durability depends on PostgreSQL's WAL/fsync/synchronous-commit configuration
 and the storage/replication guarantees of the database deployment. Do not disable commit durability
@@ -131,6 +125,8 @@ execution, multipart and DLR tables. Validate restore using a compatible binary 
 database before resuming ingress. Never copy a subset of ownership tables or reset Flyway history.
 An unexpected legacy `sendium_dlr` namespace must be investigated, not silently ignored/dropped.
 No legacy-data conversion is supplied.
+V1 is a fresh-schema installation. When testing a different draft of V1, use a fresh disposable
+database rather than repairing Flyway history or discarding a database that contains required work.
 
 Use database roles scoped to this schema/database rather than a superuser. The effective Flyway
 migration role needs the DDL permissions required by the shipped migrations and access to its
@@ -185,7 +181,7 @@ SENDIUM_E2E_DLR_BACKEND=postgresql
 ```
 
 Use a dedicated test database and an explicitly selected fresh JVM/native image via `SENDIUM_E2E_IMAGE`.
-The storage selector accepts each of the four PostgreSQL profiles in the table above.
+The storage selector accepts all four [PostgreSQL profiles](#what-survives-a-restart).
 The runner uses `SENDIUM_POSTGRESQL_*` settings, checks committed sources from a separate JDBC
 connection, forcibly replaces the paused application container, then verifies HTTP, ordinary SMPP,
 multipart duplicate ownership, provider payloads, DLR handoffs and terminal cleanup.
