@@ -394,7 +394,7 @@ final class PostgresqlMultipartStore {
         try (var statement = connection.prepareStatement("""
                 SELECT e.selection_id, e.original_sources, e.assembled, e.priority, m.source_id
                 FROM sendium.message_execution e JOIN sendium.message_execution_source m USING (selection_id)
-                WHERE e.original_sources IS NOT NULL AND e.status <> 'CLEANED' ORDER BY e.selection_id
+                WHERE e.original_sources IS NOT NULL AND e.status <> 'SOURCES_REMOVED' ORDER BY e.selection_id
                 """)) {
             statement.setFetchSize(100);
             UUID previous = null;

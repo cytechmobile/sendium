@@ -63,7 +63,7 @@ public final class PostgresqlPendingMessageStore
     public static final String OPERATION_METRIC = "sendium.sms.storage.operation";
     static final String NEXT_READY_SQL = """
             SELECT selection_id, original_sources, assembled FROM sendium.message_execution
-            WHERE status = 'READY' AND claim_owner IS NULL AND priority = ? AND eligible_at <= ?
+            WHERE status = 'ACCEPTED' AND claim_owner IS NULL AND priority = ? AND eligible_at <= ?
             ORDER BY eligible_at, sequence
             LIMIT ? FOR UPDATE
             """;
@@ -177,9 +177,9 @@ public final class PostgresqlPendingMessageStore
         try (var statement = connection.prepareStatement("""
                 SELECT EXISTS (
                     SELECT 1 FROM sendium.message_execution e
-                    WHERE e.status <> 'CLEANED' AND NOT EXISTS (
+                    WHERE e.status <> 'SOURCES_REMOVED' AND NOT EXISTS (
                         SELECT 1 FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
-                    OR e.status = 'CLEANED' AND EXISTS (
+                    OR e.status = 'SOURCES_REMOVED' AND EXISTS (
                         SELECT 1 FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
                 ) OR EXISTS (
                     SELECT 1 FROM sendium.message_source s
@@ -189,7 +189,7 @@ public final class PostgresqlPendingMessageStore
                     SELECT 1 FROM sendium.message_execution e
                     JOIN sendium.message_execution_source m USING (selection_id)
                     JOIN sendium.message_source s USING (source_id)
-                    WHERE e.status IN ('READY', 'SELECTED') AND e.original_sources IS NULL AND
+                    WHERE e.status IN ('ACCEPTED', 'SELECTED') AND e.original_sources IS NULL AND
                         (s.initially_held OR s.priority <> e.priority OR
                             (SELECT count(*) FROM sendium.message_execution_source x
                              WHERE x.selection_id = e.selection_id) <> 1)
@@ -281,7 +281,7 @@ public final class PostgresqlPendingMessageStore
                     try (var statement = connection.prepareStatement("""
                             SELECT source_id FROM unnest(?::uuid[]) AS requested(source_id)
                             WHERE EXISTS (SELECT 1 FROM sendium.message_execution
-                                WHERE status = 'CLEANED' AND cleanup_sources @> ARRAY[requested.source_id]::uuid[])
+                                WHERE status = 'SOURCES_REMOVED' AND cleanup_sources @> ARRAY[requested.source_id]::uuid[])
                             """)) {
                         statement.setArray(1, ids);
                         try (var rows = statement.executeQuery()) {
@@ -405,7 +405,7 @@ public final class PostgresqlPendingMessageStore
     void insertSource(Connection connection, PendingSourceRecord record) throws SQLException {
         try (var statement = connection.prepareStatement("""
                 SELECT 1 FROM sendium.message_execution
-                WHERE status = 'CLEANED' AND cleanup_sources @> ARRAY[?]::uuid[] LIMIT 1
+                WHERE status = 'SOURCES_REMOVED' AND cleanup_sources @> ARRAY[?]::uuid[] LIMIT 1
                 """)) {
             statement.setObject(1, record.source().value());
             try (var row = statement.executeQuery()) {
@@ -525,7 +525,7 @@ public final class PostgresqlPendingMessageStore
             try (var statement = connection.prepareStatement("""
                     SELECT 1 FROM sendium.message_execution e
                     JOIN sendium.message_execution_source m USING (selection_id)
-                    WHERE m.source_id = ANY (?) AND e.status = 'ROUTED' LIMIT 1
+                    WHERE m.source_id = ANY (?) AND e.status = 'DESTINATION_ASSIGNED' LIMIT 1
                     """)) {
                 statement.setArray(1, ids);
                 try (var row = statement.executeQuery()) {
@@ -566,9 +566,9 @@ public final class PostgresqlPendingMessageStore
             // Move terminal cleanup ownership before deleting accepted envelopes, atomically.
             try (var statement = connection.prepareStatement("""
                     UPDATE sendium.message_execution e
-                    SET status = 'CLEANED', cleanup_sources = ARRAY(
+                    SET status = 'SOURCES_REMOVED', cleanup_sources = ARRAY(
                         SELECT source_id FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
-                    WHERE e.status = 'TERMINAL' AND e.selection_id IN (
+                    WHERE e.status = 'OUTBOUND_COMPLETE' AND e.selection_id IN (
                         SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
                     """)) {
                 statement.setArray(1, ids);
@@ -577,13 +577,13 @@ public final class PostgresqlPendingMessageStore
             try (var statement = connection.prepareStatement("""
                     DELETE FROM sendium.message_execution_source m
                     USING sendium.message_execution e
-                    WHERE m.selection_id = e.selection_id AND e.status = 'CLEANED' AND m.source_id = ANY (?)
+                    WHERE m.selection_id = e.selection_id AND e.status = 'SOURCES_REMOVED' AND m.source_id = ANY (?)
                     """)) {
                 statement.setArray(1, ids);
                 statement.executeUpdate();
             }
             try (var statement = connection.prepareStatement("""
-                    DELETE FROM sendium.message_execution WHERE status IN ('READY', 'SELECTED') AND selection_id IN (
+                    DELETE FROM sendium.message_execution WHERE status IN ('ACCEPTED', 'SELECTED') AND selection_id IN (
                         SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
                     """)) {
                 statement.setArray(1, ids);
@@ -635,7 +635,7 @@ public final class PostgresqlPendingMessageStore
         });
     }
 
-    /** Prepares one locked READY execution inside the caller's transaction; never commits or claims it. */
+    /** Prepares one locked ACCEPTED execution inside the caller's transaction; never commits or claims it. */
     Selected<StandardMessage> prepareNext(Connection connection, Instant now) throws SQLException {
         var batch = prepareBatch(connection, now, 1);
         return batch.isEmpty() ? null : batch.getFirst();

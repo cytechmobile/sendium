@@ -176,7 +176,7 @@ class PostgresqlBacklogIT extends PostgresqlStorageITSupport {
                 source.addBatch();
                 execution.setObject(1, selection);
                 execution.setObject(2, PostgresqlPendingMessageStore.timestamp(eligible ? Instant.EPOCH : Instant.now().plusSeconds(86400)));
-                execution.setString(3, isReady ? "READY" : isSelected ? "SELECTED" : "ROUTED");
+                execution.setString(3, isReady ? "ACCEPTED" : isSelected ? "SELECTED" : "DESTINATION_ASSIGNED");
                 execution.setBytes(4, isSelected ? snapshot : null);
                 execution.setObject(5, stage == 2 ? new UUID(2, index) : null);
                 execution.setString(6, stage == 2 ? ++routed <= 100 ? "eligible" : "blocked" : null);

@@ -77,7 +77,7 @@ class PostgresqlSelectedRecoveryIT extends PostgresqlStorageITSupport {
             try (var connection = dataSource.getConnection(); var statement = connection.createStatement();
                  var rows = statement.executeQuery("""
                          SELECT count(*) FROM sendium.message_execution
-                         WHERE status = 'READY' AND claim_owner IS NULL AND selected_snapshot IS NULL
+                          WHERE status = 'ACCEPTED' AND claim_owner IS NULL AND selected_snapshot IS NULL
                          """)) {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getInt(1)).isEqualTo(2);

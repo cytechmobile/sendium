@@ -1111,7 +1111,7 @@ public class NativeE2eSmoke {
                          "SELECT m.source_id, " + identity + " FROM sendium.message_execution e " +
                                  "JOIN sendium.message_execution_source m USING (selection_id) WHERE e.status = ?")) {
                 statement.setQueryTimeout(5);
-                statement.setString(1, namespace.equals("routed") ? "ROUTED" : "SELECTED");
+                statement.setString(1, namespace.equals("routed") ? "DESTINATION_ASSIGNED" : "SELECTED");
                 try (var rows = statement.executeQuery()) {
                     while (rows.next()) {
                         require(identities.put(rows.getObject(1, UUID.class).toString(),

@@ -102,7 +102,7 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
                 try (var statement = connection.prepareStatement("""
                         UPDATE sendium.message_execution
                         SET status = 'SELECTED', selected_snapshot = ?, claim_owner = ?
-                        WHERE selection_id = ? AND status = 'READY'
+                        WHERE selection_id = ? AND status = 'ACCEPTED'
                         """)) {
                     for (var selected : batch) {
                         statement.setBytes(1, codec.encode(selected.message(), selected.sources()));
@@ -255,7 +255,7 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
     void completeStored(Connection connection, SelectionId selection) throws SQLException {
         requireReady();
         try (var statement = connection.prepareStatement(
-                "SELECT 1 FROM sendium.message_execution WHERE selection_id = ? AND status <> 'CLEANED'")) {
+                "SELECT 1 FROM sendium.message_execution WHERE selection_id = ? AND status <> 'SOURCES_REMOVED'")) {
             statement.setObject(1, selection.value());
             try (var row = statement.executeQuery()) {
                 if (row.next()) {
@@ -265,7 +265,7 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
         }
         try (var statement = connection.prepareStatement("""
                 UPDATE sendium.message_execution SET selected_snapshot = NULL
-                WHERE selection_id = ? AND status = 'CLEANED'
+                WHERE selection_id = ? AND status = 'SOURCES_REMOVED'
                 """)) {
             statement.setObject(1, selection.value());
             statement.executeUpdate();

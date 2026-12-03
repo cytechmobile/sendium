@@ -115,7 +115,7 @@ CREATE INDEX message_source_recovery_idx
     ON sendium.message_source (source_msb, source_lsb);
 
 CREATE TABLE sendium.message_execution (
-    -- Allocated before selection; READY ownership alone is not a committed selection.
+    -- Allocated before selection; ACCEPTED ownership alone is not a committed selection.
     selection_id UUID PRIMARY KEY,
     priority SMALLINT NOT NULL CHECK (priority BETWEEN 1 AND 3),
     eligible_at TIMESTAMPTZ NOT NULL,
@@ -125,7 +125,7 @@ CREATE TABLE sendium.message_execution (
     -- Bounded source-only recipe; complete ownership, including duplicates, stays relational.
     original_sources UUID[],
     assembled BOOLEAN NOT NULL DEFAULT FALSE,
-    status TEXT NOT NULL DEFAULT 'READY',
+    status TEXT NOT NULL DEFAULT 'ACCEPTED',
     selected_snapshot BYTEA,
     work_id UUID UNIQUE,
     destination TEXT,
@@ -142,41 +142,42 @@ CREATE TABLE sendium.message_execution (
             AND (assembled OR cardinality(original_sources) = 1)
             AND array_position(original_sources, NULL) IS NULL)
     ),
-    CONSTRAINT message_execution_status_check CHECK (status IN ('READY', 'SELECTED', 'ROUTED', 'TERMINAL', 'CLEANED')),
+    CONSTRAINT message_execution_status_check
+        CHECK (status IN ('ACCEPTED', 'SELECTED', 'DESTINATION_ASSIGNED', 'OUTBOUND_COMPLETE', 'SOURCES_REMOVED')),
     CONSTRAINT message_execution_selected_check CHECK (
-        (status = 'READY' AND selected_snapshot IS NULL) OR
+        (status = 'ACCEPTED' AND selected_snapshot IS NULL) OR
         (status = 'SELECTED' AND selected_snapshot IS NOT NULL AND octet_length(selected_snapshot) > 0) OR
-        (status IN ('ROUTED', 'TERMINAL', 'CLEANED') AND
+        (status IN ('DESTINATION_ASSIGNED', 'OUTBOUND_COMPLETE', 'SOURCES_REMOVED') AND
             (selected_snapshot IS NULL OR octet_length(selected_snapshot) > 0))
     ),
     CONSTRAINT message_execution_routed_check CHECK (
-        (status IN ('READY', 'SELECTED') AND work_id IS NULL AND destination IS NULL AND routed_snapshot IS NULL) OR
-        (status IN ('ROUTED', 'TERMINAL', 'CLEANED') AND work_id IS NOT NULL AND
+        (status IN ('ACCEPTED', 'SELECTED') AND work_id IS NULL AND destination IS NULL AND routed_snapshot IS NULL) OR
+        (status IN ('DESTINATION_ASSIGNED', 'OUTBOUND_COMPLETE', 'SOURCES_REMOVED') AND work_id IS NOT NULL AND
             destination IS NOT NULL AND length(btrim(destination)) > 0 AND
             routed_snapshot IS NOT NULL AND octet_length(routed_snapshot) > 0)
     ),
     CONSTRAINT message_execution_cleanup_check CHECK (
-        (status = 'CLEANED' AND cleanup_sources IS NOT NULL AND cardinality(cleanup_sources) > 0 AND
+        (status = 'SOURCES_REMOVED' AND cleanup_sources IS NOT NULL AND cardinality(cleanup_sources) > 0 AND
             array_position(cleanup_sources, NULL) IS NULL) OR
-        (status <> 'CLEANED' AND cleanup_sources IS NULL)
+        (status <> 'SOURCES_REMOVED' AND cleanup_sources IS NULL)
     )
 );
 
 CREATE INDEX message_execution_ready_idx
     ON sendium.message_execution (priority, eligible_at, sequence)
-    WHERE status = 'READY' AND claim_owner IS NULL;
+    WHERE status = 'ACCEPTED' AND claim_owner IS NULL;
 CREATE INDEX message_execution_selected_idx
     ON sendium.message_execution (priority DESC, sequence)
     WHERE status = 'SELECTED' AND claim_owner IS NULL;
 CREATE INDEX message_execution_routed_idx
     ON sendium.message_execution (destination, sequence)
-    WHERE status = 'ROUTED' AND claim_owner IS NULL;
+    WHERE status = 'DESTINATION_ASSIGNED' AND claim_owner IS NULL;
 CREATE INDEX message_execution_terminal_idx
     ON sendium.message_execution (work_msb, work_lsb)
-    WHERE status IN ('TERMINAL', 'CLEANED');
+    WHERE status IN ('OUTBOUND_COMPLETE', 'SOURCES_REMOVED');
 CREATE INDEX message_execution_cleanup_sources_idx
     ON sendium.message_execution USING GIN (cleanup_sources)
-    WHERE status = 'CLEANED';
+    WHERE status = 'SOURCES_REMOVED';
 
 CREATE TABLE sendium.message_execution_source (
     selection_id UUID NOT NULL REFERENCES sendium.message_execution (selection_id) ON DELETE CASCADE,

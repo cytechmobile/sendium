@@ -131,11 +131,11 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
             var handoff = new CompletableFuture<Void>();
             var completion = coordinator.complete(recorded.id(), handoff);
             assertThat(completion.toCompletableFuture()).isNotDone();
-            assertThat(status()).isEqualTo("ROUTED");
+            assertThat(status()).isEqualTo("DESTINATION_ASSIGNED");
             assertReason(() -> pending.complete(Set.of(source)), INVALID_TRANSITION);
             handoff.completeExceptionally(new IllegalStateException("handoff unavailable"));
             assertThatThrownBy(() -> completion.toCompletableFuture().join()).hasCauseInstanceOf(IllegalStateException.class);
-            assertThat(status()).isEqualTo("ROUTED");
+            assertThat(status()).isEqualTo("DESTINATION_ASSIGNED");
             assertThat(count("message_source")).isOne();
             coordinator.complete(recorded.id(), CompletableFuture.completedStage(null)).toCompletableFuture().join();
             assertThat(count("message_source")).isZero();
@@ -333,7 +333,7 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
 
     private static WorkId retainedWork() throws Exception {
         try (var connection = dataSource.getConnection(); var statement = connection.createStatement();
-             var row = statement.executeQuery("SELECT work_id FROM sendium.message_execution WHERE status = 'ROUTED'")) {
+             var row = statement.executeQuery("SELECT work_id FROM sendium.message_execution WHERE status = 'DESTINATION_ASSIGNED'")) {
             assertThat(row.next()).isTrue();
             return new WorkId(row.getObject(1, UUID.class));
         }

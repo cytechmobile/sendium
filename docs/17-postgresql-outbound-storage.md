@@ -57,7 +57,7 @@ waiting multipart payloads for ordinary messages. Payload assembly occurs when s
 Unknown/corrupt data fails recovery rather than being skipped or deleted.
 
 With memory selected storage and no recorded durable assignment, selection and routing repeat after process replacement. With PostgreSQL
-selected storage, the execution row transitions from `READY` to `SELECTED` with a versioned, full-message
+selected storage, the execution row transitions from `ACCEPTED` to `SELECTED` with a versioned, full-message
 CBOR snapshot in the same transaction. A bounded batch commits completely or not at all; runtime
 publication happens after commit. Complete ownership stays in `message_execution_source`, not inferred
 from payloads or duplicated in the snapshot.
@@ -71,7 +71,7 @@ routed does not delete its source ownership. With memory routed storage, routing
 committed selection after restart. Changing selected storage to memory while selected checkpoints
 remain is rejected, including snapshots retained under routed work for later cleanup; drain first.
 
-With PostgreSQL routed storage, recording transitions the execution to `ROUTED` and atomically
+With PostgreSQL routed storage, recording transitions the execution to `DESTINATION_ASSIGNED` and atomically
 stores one `WorkId`, destination and versioned full-message snapshot. It does not persist a memory
 selection snapshot. Repeating a retained assignment returns the original identity and payload;
 conflicting destination or source ownership is rejected. Restart sends the recorded payload to its
@@ -84,13 +84,31 @@ A blocked pre-provider DLR take can relinquish its slot while an indexed sequenc
 past it, allowing eligible work beyond the first window to progress. Deferral does not complete work,
 release accepted-source ownership or persist retry scheduling.
 
-After terminal provider processing and required handoffs, completion commits `TERMINAL` authorization.
+After terminal provider processing and required handoffs, completion records `OUTBOUND_COMPLETE` authorization.
 Pending cleanup then atomically deletes all owned sources/multipart membership and transitions to
-`CLEANED`, retaining only the cleanup source IDs alongside the snapshots until selected cleanup and
+`SOURCES_REMOVED`, retaining only the cleanup source IDs alongside the snapshots until selected cleanup and
 final forgetting succeed. Repeated terminal completion returns those same IDs. Startup pages terminal
 and cleaned receipts and finishes cleanup without returning them to provider workers.
 Changing routed storage to memory while any assignment or cleanup receipt remains is rejected.
 Pending completion without routed storage deletes its execution and sources together.
+
+The `message_execution.status` values describe internal outbound work, not handset delivery:
+
+| Status | Meaning |
+|---|---|
+| `ACCEPTED` | Accepted sources have an execution identity, but no committed selected snapshot or destination assignment. Held multipart sources may exist before an execution is published. |
+| `SELECTED` | The prepared message snapshot is committed; routing still needs to choose a destination. |
+| `DESTINATION_ASSIGNED` | The destination and dispatch payload are committed. This does not establish that a provider request was sent or accepted. |
+| `OUTBOUND_COMPLETE` | Outbound processing reached its final outcome and required handoffs succeeded; sources may be removed. This can follow success or final failure and is not a handset DLR state. |
+| `SOURCES_REMOVED` | Accepted sources are deleted; the retained execution records cleanup ownership until final forgetting. It is not waiting for a DLR. |
+
+With `postgresql/postgresql/postgresql`, outbound completion, source removal, selected cleanup
+and execution deletion share one transaction: `OUTBOUND_COMPLETE` and `SOURCES_REMOVED` are not
+separately committed checkpoints on that path. Other profiles can commit cleanup in stages.
+These names do not change the `TEXT` representation, partial-index design or transaction boundaries.
+This PR's V1 migration is a fresh-schema installation, not an upgrade from earlier PR revisions.
+Use a fresh disposable database when testing the revised V1; do not repair Flyway history to
+reuse a database initialized with an older draft, or discard a database containing required work.
 
 Accepted envelopes are not overwritten by filter/provider mutations. A crash after provider acceptance but before required handoff/cleanup can
 cause resending on restart: **this is not exactly-once provider delivery**. Provider attempt outcomes,
