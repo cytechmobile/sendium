@@ -404,7 +404,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         ingressLifecycleLock.readLock().unlock();
     }
 
-    void stopAcceptingSubmitSm() {
+    protected void stopAcceptingSubmitSm() {
         ingressLifecycleLock.writeLock().lock();
         try {
             keepOnRunning = false;
@@ -418,7 +418,19 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
 
     /** Socket callbacks must not wait for durable admission on their network reader. */
     void dispatchSubmitSm(SubmitSm request, Runnable submission) {
-        ingressLifecycleLock.readLock().lock();
+        var ingress = ingressLifecycleLock.readLock();
+        boolean available;
+        try {
+            // Unlike plain tryLock(), the zero-timeout form honors the fair shutdown writer.
+            available = ingress.tryLock(0, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            available = false;
+        }
+        if (!available) {
+            enqueueOut(SmppServerUtil.createSubmitRsp(request, SmppConstants.STATUS_SYSERR, null));
+            return;
+        }
         try {
             if (!keepOnRunning) {
                 enqueueOut(SmppServerUtil.createSubmitRsp(request, SmppConstants.STATUS_SYSERR, null));
@@ -434,7 +446,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 }
             }
         } finally {
-            ingressLifecycleLock.readLock().unlock();
+            ingress.unlock();
         }
     }
 

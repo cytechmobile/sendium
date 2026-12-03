@@ -14,6 +14,7 @@ import com.cloudhopper.smpp.pdu.BaseBind;
 import com.cloudhopper.smpp.pdu.BaseBindResp;
 import com.cloudhopper.smpp.pdu.EnquireLink;
 import com.cloudhopper.smpp.pdu.SubmitSm;
+import com.cloudhopper.smpp.pdu.SubmitSmResp;
 import gr.cytech.sendium.conf.SendiumConfigurationProvider;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.DefaultOutboundCoordinator;
@@ -25,8 +26,9 @@ import gr.cytech.sendium.core.storage.memory.MemoryRoutedWorkStore;
 import gr.cytech.sendium.core.storage.memory.MemorySelectedRouterStore;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.vertx.core.transport.Transport;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
 
 import java.lang.reflect.InvocationTargetException;
@@ -40,6 +42,7 @@ import java.sql.Timestamp;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -52,8 +55,9 @@ import static org.mockito.Mockito.when;
 
 @Timeout(30)
 class PostgresqlSmppSocketIT extends PostgresqlStorageITSupport {
-    @Test
-    void socketReaderRemainsAvailableWhileAdmissionWaitsForCommit() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void socketReaderRemainsAvailableWhileAdmissionWaitsForCommit(boolean shutdown) throws Exception {
         var gate = configure(new GatedSource());
         try (var pending = new PostgresqlPendingMessageStore(gate, 100);
              var coordinator = new DefaultOutboundCoordinator<>(pending,
@@ -69,6 +73,8 @@ class PostgresqlSmppSocketIT extends PostgresqlStorageITSupport {
             var client = new DefaultSmppClient(clientIo, monitor, sockets.channelFactory(false));
             DefaultSmppServer server = null;
             SmppSession session = null;
+            var stopped = new FutureTask<>(worker::stopIngressAndDrainResponses);
+            Thread shutdownThread = Thread.ofPlatform().name("socket-test-shutdown").unstarted(stopped);
             try {
                 var serverConfig = new SmppServerConfiguration();
                 serverConfig.setHost("127.0.0.1");
@@ -102,27 +108,46 @@ class PostgresqlSmppSocketIT extends PostgresqlStorageITSupport {
                 config.setWindowSize(100);
                 config.getLoggingOptions().setLogPdu(false);
                 session = client.bind(config, new DefaultSmppSessionHandler());
-                var submit = new SubmitSm();
-                submit.setShortMessage("hello".getBytes(StandardCharsets.US_ASCII));
-                var admission = session.sendRequestPdu(submit, 5_000, false);
+                var admission = session.sendRequestPdu(submission(), 8_000, false);
                 assertThat(gate.committing.await(5, TimeUnit.SECONDS)).isTrue();
                 assertThat(admission.isDone()).isFalse();
                 assertThat(count("message_source")).isZero();
+
+                if (shutdown) {
+                    shutdownThread.start();
+                    awaitShutdownFence(shutdownThread);
+                    var rejected = session.sendRequestPdu(submission(), 2_000, false);
+                    assertThat(rejected.await(2_000)).as("shutdown rejection must not wait for database commit").isTrue();
+                    var response = (SubmitSmResp) rejected.getResponse();
+                    assertThat(response.getCommandStatus()).isEqualTo(SmppConstants.STATUS_SYSERR);
+                    assertThat(response.getMessageId()).isNullOrEmpty();
+                }
 
                 // This response needs the very network reader that invoked submit_sm.
                 var enquiry = session.sendRequestPdu(new EnquireLink(), 2_000, false);
                 assertThat(enquiry.await(2_000)).as("network reader must not wait for database commit").isTrue();
                 assertThat(enquiry.getResponse().getCommandStatus()).isEqualTo(SmppConstants.STATUS_OK);
                 assertThat(admission.isDone()).isFalse();
+                if (shutdown) {
+                    assertThat(stopped).isNotDone();
+                }
                 gate.proceed.countDown();
                 assertThat(admission.await(5_000)).isTrue();
                 assertThat(admission.getResponse().getCommandStatus()).isEqualTo(SmppConstants.STATUS_OK);
-                var response = (com.cloudhopper.smpp.pdu.SubmitSmResp) admission.getResponse();
+                var response = (SubmitSmResp) admission.getResponse();
                 assertThat(pending.find(new gr.cytech.sendium.core.outbound.OutboundWork.SourceId(
                         UUID.fromString(response.getMessageId())))).isPresent();
+                if (shutdown) {
+                    assertThat(stopped.get(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(count("message_source")).isEqualTo(1);
+                }
             } finally {
                 gate.proceed.countDown();
-                worker.finishAdmissions();
+                if (shutdownThread.getState() != Thread.State.NEW) {
+                    shutdownThread.join();
+                } else {
+                    worker.awaitAdmissions();
+                }
                 if (session != null) {
                     session.destroy();
                 }
@@ -139,6 +164,21 @@ class PostgresqlSmppSocketIT extends PostgresqlStorageITSupport {
         } finally {
             gate.proceed.countDown();
         }
+    }
+
+    private static SubmitSm submission() throws Exception {
+        var submit = new SubmitSm();
+        submit.setShortMessage("hello".getBytes(StandardCharsets.US_ASCII));
+        return submit;
+    }
+
+    private static void awaitShutdownFence(Thread thread) throws InterruptedException {
+        // With the first commit held, the shutdown thread parks at the lifecycle write lock.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (thread.getState() != Thread.State.WAITING && thread.isAlive() && System.nanoTime() < deadline) {
+            Thread.sleep(1);
+        }
+        assertThat(thread.getState()).as("shutdown must be waiting for active admission").isEqualTo(Thread.State.WAITING);
     }
 
     private static int freePort() throws Exception {
@@ -203,14 +243,19 @@ class PostgresqlSmppSocketIT extends PostgresqlStorageITSupport {
             return "GSM";
         }
 
-        void finishAdmissions() {
-            submissionExecutor.shutdown();
+        boolean stopIngressAndDrainResponses() {
+            stopAcceptingSubmitSm();
+            awaitSubmissionProcessing();
+            return stopExecutor(outExecutor, "out");
+        }
+
+        void awaitAdmissions() {
             awaitSubmissionProcessing();
         }
 
         @Override
         public void close() {
-            finishAdmissions();
+            awaitAdmissions();
             outExecutor.close();
         }
     }

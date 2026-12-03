@@ -221,7 +221,8 @@ For coordinator-backed SMPP listeners, submission processing runs outside the so
 reader on at most **100 concurrent processing tasks**, with **1,000 additional queued tasks per
 worker**. This separate bound lets submissions overlap without preventing the connection from
 writing responses or receiving receipts while admission waits. Overflow returns `STATUS_THROTTLED`
-without entering admission; stopping listeners return `STATUS_SYSERR`. Queueing is not acceptance:
+without entering admission; stopping listeners return `STATUS_SYSERR` without waiting for an
+active admission on the network reader. Queueing is not acceptance:
 success still follows confirmed admission. Shutdown fences new submissions and waits for active
 processing before disposing response resources, without interrupting an uncertain database commit.
 Memory/file coordinators use the same SMPP processing boundary but do not use PostgreSQL collection.
