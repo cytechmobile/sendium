@@ -37,9 +37,9 @@ docker run --rm -d --name sendium-postgres-dev \
   -p 5432:5432 \
   postgres:17-alpine
 
-SENDIUM_DLR_POSTGRESQL_JDBC_URL=jdbc:postgresql://localhost:5432/sendium \
-SENDIUM_DLR_POSTGRESQL_USERNAME=sendium \
-SENDIUM_DLR_POSTGRESQL_PASSWORD=sendium-dev \
+SENDIUM_POSTGRESQL_JDBC_URL=jdbc:postgresql://localhost:5432/sendium \
+SENDIUM_POSTGRESQL_USERNAME=sendium \
+SENDIUM_POSTGRESQL_PASSWORD=sendium-dev \
   ./mvnw -pl sendium-app -am quarkus:dev
 ```
 Note: This will start the server with live reload enabled. Any changes you make to the Java code will automatically trigger a compilation and reload.
@@ -54,9 +54,9 @@ docker run --rm -d --name sendium-postgres-dev `
   -p 5432:5432 `
   postgres:17-alpine
 
-$env:SENDIUM_DLR_POSTGRESQL_JDBC_URL = "jdbc:postgresql://localhost:5432/sendium"
-$env:SENDIUM_DLR_POSTGRESQL_USERNAME = "sendium"
-$env:SENDIUM_DLR_POSTGRESQL_PASSWORD = "sendium-dev"
+$env:SENDIUM_POSTGRESQL_JDBC_URL = "jdbc:postgresql://localhost:5432/sendium"
+$env:SENDIUM_POSTGRESQL_USERNAME = "sendium"
+$env:SENDIUM_POSTGRESQL_PASSWORD = "sendium-dev"
 .\mvnw.cmd -pl sendium-app -am quarkus:dev
 ```
 

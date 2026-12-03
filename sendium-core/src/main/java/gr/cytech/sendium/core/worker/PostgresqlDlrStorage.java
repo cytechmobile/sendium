@@ -32,7 +32,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
     private static final Logger logger = LoggerFactory.getLogger(PostgresqlDlrStorage.class);
     private static final String SCHEMA_PROBE_SQL = """
             SELECT 1
-            FROM sendium_dlr.dlr_message
+            FROM sendium.dlr_message
             WHERE FALSE
             """;
 
@@ -41,7 +41,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
     private static final int MAX_DELIVERY_BATCH_SIZE = 1_000;
     private static final int MAX_BATCH_ATTEMPTS = 3;
     private static final String METRIC_SNAPSHOT_SQL = """
-            SELECT delivery_status FROM sendium_dlr.dlr_message LIMIT ?
+            SELECT delivery_status FROM sendium.dlr_message LIMIT ?
             """;
 
     private static final String STATE_COLUMNS = """
@@ -53,7 +53,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     private static final String RECORD_PROVIDER_ACCEPTED_SQL = """
             WITH accepted AS (
-                INSERT INTO sendium_dlr.dlr_message
+                INSERT INTO sendium.dlr_message
                     (gateway_message_id, account_id, system_id, source_address, destination_address,
                      provider_name, provider_message_id, forward_dlr_url, reassembled_parts, provider_status,
                      dlr_state, error_code, delivery_channel, delivery_status, delivery_attempt_count,
@@ -75,7 +75,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
                 WHERE dlr_message.delivery_status = 'WAITING_PROVIDER'
                 RETURNING gateway_message_id
             ), saved_correlation AS (
-                INSERT INTO sendium_dlr.provider_correlation
+                INSERT INTO sendium.provider_correlation
                     (provider_name, provider_message_id, gateway_message_id)
                 SELECT ?, ?, gateway_message_id FROM accepted
                 ON CONFLICT (provider_name, provider_message_id) DO UPDATE SET
@@ -83,7 +83,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
                     created_at = CURRENT_TIMESTAMP
                 RETURNING gateway_message_id
             ), cleared_previous_owner AS (
-                UPDATE sendium_dlr.dlr_message
+                UPDATE sendium.dlr_message
                 SET provider_name = NULL, provider_message_id = NULL, updated_at = CURRENT_TIMESTAMP
                 WHERE provider_name = ? AND provider_message_id = ?
                   AND gateway_message_id <> (SELECT gateway_message_id FROM accepted)
@@ -94,7 +94,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
             """;
 
     private static final String RECORD_PROVIDER_REJECTED_SQL = """
-            INSERT INTO sendium_dlr.dlr_message
+            INSERT INTO sendium.dlr_message
                 (gateway_message_id, account_id, system_id, source_address, destination_address,
                  provider_name, provider_message_id, forward_dlr_url, reassembled_parts, provider_status,
                  dlr_state, error_code, delivery_channel, delivery_status, delivery_attempt_count,
@@ -128,7 +128,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     private static final String LOCK_MESSAGE_SQL = """
             SELECT 1
-            FROM sendium_dlr.dlr_message
+            FROM sendium.dlr_message
             WHERE gateway_message_id = ?
             FOR UPDATE
             """;
@@ -140,9 +140,9 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
     private static final String LOCK_CORRELATED_MESSAGES_SQL = """
             SELECT COUNT(*) FROM (
                 SELECT gateway_message_id
-                FROM sendium_dlr.dlr_message
+                FROM sendium.dlr_message
                 WHERE gateway_message_id = ? OR gateway_message_id = (
-                    SELECT gateway_message_id FROM sendium_dlr.provider_correlation
+                    SELECT gateway_message_id FROM sendium.provider_correlation
                     WHERE provider_name = ? AND provider_message_id = ?
                 )
                 ORDER BY gateway_message_id
@@ -151,9 +151,9 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
             """;
 
     private static final String LOCK_CORRELATION_OWNER_SQL = """
-            SELECT gateway_message_id FROM sendium_dlr.dlr_message
+            SELECT gateway_message_id FROM sendium.dlr_message
             WHERE gateway_message_id = (
-                SELECT gateway_message_id FROM sendium_dlr.provider_correlation
+                SELECT gateway_message_id FROM sendium.provider_correlation
                 WHERE provider_name = ? AND provider_message_id = ?
             )
             FOR UPDATE
@@ -169,9 +169,9 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     private static final String LOCK_BATCH_MESSAGES_SQL = """
             SELECT COUNT(*) FROM (
-                SELECT gateway_message_id FROM sendium_dlr.dlr_message
+                SELECT gateway_message_id FROM sendium.dlr_message
                 WHERE gateway_message_id = ANY(?::uuid[]) OR gateway_message_id IN (
-                    SELECT correlation.gateway_message_id FROM sendium_dlr.provider_correlation correlation
+                    SELECT correlation.gateway_message_id FROM sendium.provider_correlation correlation
                     JOIN unnest(?::text[], ?::text[]) AS requested(provider_name, provider_message_id)
                       USING (provider_name, provider_message_id)
                 )
@@ -181,25 +181,25 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     private static final String BATCH_CORRELATION_OWNERS_SQL = """
             SELECT correlation.provider_name, correlation.provider_message_id, correlation.gateway_message_id
-            FROM sendium_dlr.provider_correlation correlation
+            FROM sendium.provider_correlation correlation
             JOIN unnest(?::text[], ?::text[]) AS requested(provider_name, provider_message_id)
               USING (provider_name, provider_message_id)
             """;
 
     private static final String DELETE_CORRELATIONS_SQL = """
-            DELETE FROM sendium_dlr.provider_correlation
+            DELETE FROM sendium.provider_correlation
             WHERE gateway_message_id = ?
             """;
 
     private static final String GET_STATE_SQL = """
             SELECT %s
-            FROM sendium_dlr.dlr_message
+            FROM sendium.dlr_message
             WHERE gateway_message_id = ?
             """.formatted(STATE_COLUMNS);
 
     private static final String RESOLVE_STATE_SQL = """
             WITH resolved AS (
-                UPDATE sendium_dlr.dlr_message
+                UPDATE sendium.dlr_message
                 SET provider_name = ?,
                     provider_message_id = ?,
                     provider_status = ?,
@@ -212,7 +212,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
                 WHERE gateway_message_id = ? AND delivery_status = 'WAITING_PROVIDER'
                 RETURNING %s
             ), consumed_correlations AS (
-                DELETE FROM sendium_dlr.provider_correlation
+                DELETE FROM sendium.provider_correlation
                 WHERE gateway_message_id IN (SELECT gateway_message_id FROM resolved)
             )
             SELECT %s FROM resolved
@@ -220,7 +220,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     private static final String LIST_PENDING_SMPP_SQL = """
             SELECT %s
-            FROM sendium_dlr.dlr_message
+            FROM sendium.dlr_message
             WHERE system_id = ? AND delivery_channel = 'SMPP' AND delivery_status = 'PENDING'
             ORDER BY resolved_at, created_at, gateway_message_id
             """.formatted(STATE_COLUMNS);
@@ -228,7 +228,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
     private static final String CLAIM_DUE_HTTP_SQL = """
             WITH due AS (
                 SELECT gateway_message_id AS due_gateway_message_id
-                FROM sendium_dlr.dlr_message
+                FROM sendium.dlr_message
                 WHERE delivery_channel = 'HTTP' AND delivery_status = 'PENDING'
                   AND next_attempt_at <= CURRENT_TIMESTAMP
                   AND (claimed_until IS NULL OR claimed_until <= CURRENT_TIMESTAMP)
@@ -236,7 +236,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
                 LIMIT ?
                 FOR UPDATE SKIP LOCKED
             )
-            UPDATE sendium_dlr.dlr_message message
+            UPDATE sendium.dlr_message message
             SET delivery_attempt_count = message.delivery_attempt_count + 1,
                 last_attempt_at = CURRENT_TIMESTAMP,
                 claimed_until = CURRENT_TIMESTAMP + (? * INTERVAL '1 millisecond'),
@@ -247,7 +247,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
             """.formatted(STATE_COLUMNS);
 
     private static final String START_DELIVERY_SQL = """
-            UPDATE sendium_dlr.dlr_message
+            UPDATE sendium.dlr_message
             SET delivery_attempt_count = delivery_attempt_count + 1,
                 last_attempt_at = CURRENT_TIMESTAMP,
                 claimed_until = CURRENT_TIMESTAMP + (? * INTERVAL '1 millisecond'),
@@ -258,40 +258,40 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
             """.formatted(STATE_COLUMNS);
 
     private static final String COMPLETE_DELIVERY_SQL = """
-            DELETE FROM sendium_dlr.dlr_message
+            DELETE FROM sendium.dlr_message
             WHERE gateway_message_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
             """;
 
     private static final String RETRY_DELIVERY_SQL = """
-            UPDATE sendium_dlr.dlr_message
+            UPDATE sendium.dlr_message
             SET last_delivery_result = ?, next_attempt_at = ?, claimed_until = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE gateway_message_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
             """;
 
     private static final String FAIL_DELIVERY_SQL = """
-            UPDATE sendium_dlr.dlr_message
+            UPDATE sendium.dlr_message
             SET delivery_status = 'FAILED', last_delivery_result = ?, next_attempt_at = NULL, claimed_until = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE gateway_message_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
             """;
 
     private static final String FAIL_INVALID_DELIVERY_SQL = """
-            UPDATE sendium_dlr.dlr_message
+            UPDATE sendium.dlr_message
             SET delivery_status = 'FAILED', last_delivery_result = ?, next_attempt_at = NULL, claimed_until = NULL,
                 resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP
             WHERE gateway_message_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
             """;
 
     private static final String DELETE_EXPIRED_CORRELATIONS_SQL = """
-            DELETE FROM sendium_dlr.provider_correlation
+            DELETE FROM sendium.provider_correlation
             WHERE created_at < CURRENT_TIMESTAMP - INTERVAL '7 days'
             """;
 
     private static final String DELETE_EXPIRED_MESSAGES_SQL = """
             WITH expired_messages AS (
                 SELECT gateway_message_id
-                FROM sendium_dlr.dlr_message
+                FROM sendium.dlr_message
                 WHERE (delivery_status = 'WAITING_PROVIDER'
                            AND created_at < CURRENT_TIMESTAMP - INTERVAL '7 days')
                    OR (delivery_status IN ('PENDING', 'FAILED')
@@ -299,7 +299,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
                 ORDER BY gateway_message_id
                 FOR UPDATE
             )
-            DELETE FROM sendium_dlr.dlr_message message
+            DELETE FROM sendium.dlr_message message
             USING expired_messages expired
             WHERE message.gateway_message_id = expired.gateway_message_id
             """;

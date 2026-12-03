@@ -8,7 +8,7 @@ This storage boundary does not make Sendium's message queues or all delivery pro
 
 The standalone `sendium-app` enables the DLR subsystem and requires its startup-selected handling policy to initialize successfully. `sendium.dlr.storage.backend` defaults to `postgresql`; `file`, `memory` and `disabled` are explicit alternatives. There is no automatic fallback. Applications that embed `sendium-core` default to no Sendium-owned DLR subsystem and can run without a DLR database.
 
-The `sendium.dlr.persistence.enabled` build-time property controls this boundary. `sendium-core` leaves it undefined and an undefined property means disabled, so an embedding application opts in by declaring it as `true` itself before Quarkus augmentation. When it is not enabled, the DLR services, PostgreSQL datasource, Flyway migration, and storage readiness check are absent; partial or no-op persistence is not provided.
+The `sendium.dlr.persistence.enabled` build-time property controls this boundary. `sendium-core` leaves it undefined and an undefined property means disabled, so an embedding application opts in by declaring it as `true` itself before Quarkus augmentation. When it is not enabled, the DLR services and DLR storage readiness check are absent; partial or no-op persistence is not provided. The shared PostgreSQL datasource/Flyway activation remains independent when another Sendium subsystem needs it.
 
 Message paths degrade rather than fail when the subsystem is absent. HTTP and downstream SMPP submissions are accepted and routed without gateway DLR state, undelivered downstream receipts fall back to the worker's in-memory retry, and provider receipts are not correlated, so Sendium emits no delivery receipts of its own. An application that embeds `sendium-core` without this subsystem is expected to supply its own `Tracker` and message store if it needs delivery receipts.
 
@@ -16,9 +16,9 @@ Message paths degrade rather than fail when the subsystem is absent. HTTP and do
 
 The SQL rows below describe the durable backends. Memory mode uses bounded process-local ownership instead; it reserves capacity at ingress, before acceptance, rather than waiting for a provider response.
 
-`sendium_dlr.dlr_message` contains one row per tracked gateway UUID. A row is created only when the upstream provider accepts or rejects the submission, never at HTTP or downstream SMPP ingress. It holds body-free return metadata, the provider outcome, the downstream delivery channel and status, the retry schedule, and the monotonically increasing attempt number used for fencing. SMS message bodies are never stored in this schema.
+`sendium.dlr_message` contains one row per tracked gateway UUID. A row is created only when the upstream provider accepts or rejects the submission, never at HTTP or downstream SMPP ingress. It holds body-free return metadata, the provider outcome, the downstream delivery channel and status, the retry schedule, and the monotonically increasing attempt number used for fencing. SMS message bodies are never stored in the DLR tables.
 
-`sendium_dlr.provider_correlation` maps the exact `(provider_name, provider_message_id)` pair to the gateway UUID after provider acceptance. Multiple provider correlations, including multipart provider IDs, can point to one message. Provider rejection creates the terminal `dlr_message` row directly and does not create a correlation. Terminal resolution stores the resolving provider pair and outcome in `dlr_message`, removes every correlation for that gateway message, and retains the message row for HTTP or SMPP delivery.
+`sendium.provider_correlation` maps the exact `(provider_name, provider_message_id)` pair to the gateway UUID after provider acceptance. Multiple provider correlations, including multipart provider IDs, can point to one message. Provider rejection creates the terminal `dlr_message` row directly and does not create a correlation. Terminal resolution stores the resolving provider pair and outcome in `dlr_message`, removes every correlation for that gateway message, and retains the message row for HTTP or SMPP delivery.
 
 The local file backend stores the same body-free records and provider correlations in one SQLite database inside its owned directory.
 
@@ -36,11 +36,11 @@ Select file storage once at startup; there is no runtime switching and no fallba
 
 The usual environment-variable mapping applies, for example `SENDIUM_DLR_STORAGE_BACKEND=file` and `SENDIUM_DLR_STORAGE_FILE_PATH=/var/lib/sendium/dlr`.
 
-In file mode the PostgreSQL datasource and Flyway migration stay inactive and need no connection settings. Explicitly activating the PostgreSQL datasource while selecting `file` fails startup. Sendium opens one database connection itself and does not create a second datasource or pool.
+File DLR storage itself needs no PostgreSQL connection settings. With the current memory/file outbound profiles, the shared PostgreSQL datasource and Flyway migration stay inactive; forcing them active without a PostgreSQL consumer fails startup. File DLR storage opens one SQLite connection itself and does not create another datasource or pool.
 
 ### Deploying without a database service
 
-This example runs the durable `file/file/file` outbound profile with file DLR storage and no PostgreSQL service. Each store owns its own directory on one retained volume. Add the arguments to your normal JVM or native deployment, keeping its configuration mounts and ports, and omit every `SENDIUM_DLR_POSTGRESQL_*` setting:
+This example runs the durable `file/file/file` outbound profile with file DLR storage and no PostgreSQL service. Each store owns its own directory on one retained volume. Add the arguments to your normal JVM or native deployment, keeping its configuration mounts and ports, and omit every `SENDIUM_POSTGRESQL_*` setting:
 
 ```sh
 docker volume create sendium-data
@@ -131,7 +131,7 @@ These are startup selections of the enabled DLR subsystem, not aliases for build
 | `disabled` | Native/Kannel HTTP 400; SMPP `STATUS_SUBMITFAIL` | No DLR state maintained | UP when intentionally disabled |
 | Build-time subsystem excluded | Legacy paths without gateway DLR tracking; not disabled-mode rejection | No Sendium-owned DLR state | No DLR storage check |
 
-Initialization or internal storage failure is not an intentional disabled state: it fails startup/readiness without selecting another backend. Memory/disabled require no `SENDIUM_DLR_POSTGRESQL_*` settings and no DLR file volume. Explicitly activating the PostgreSQL datasource with a non-PostgreSQL selection is an error. Outbound SMS storage is configured independently.
+Initialization or internal storage failure is not an intentional disabled state: it fails startup/readiness without selecting another backend. Memory/disabled DLR handling requires no PostgreSQL connection settings or DLR file volume of its own. Outbound SMS storage is configured independently. The named `sendium` datasource and Flyway migration may be active for a PostgreSQL outbound consumer; otherwise explicitly activating them with non-PostgreSQL DLR handling is an error. PostgreSQL outbound profiles are not enabled by this configuration consolidation.
 
 ### Memory settings and accounting
 
@@ -223,14 +223,14 @@ Provision PostgreSQL and require readiness to report `UP` with `backend=postgres
 
 ## External PostgreSQL
 
-To omit the local PostgreSQL service and connect Sendium to an operator-managed database, first export `SENDIUM_DLR_POSTGRESQL_PASSWORD` from an access-controlled secret source without placing its value in shell history. Then provide the URL and username when generating the runtime:
+To omit the local PostgreSQL service and connect Sendium to an operator-managed database, first export `SENDIUM_POSTGRESQL_PASSWORD` from an access-controlled secret source without placing its value in shell history. Then provide the URL and username when generating the runtime:
 
 ```bash
-SENDIUM_DLR_POSTGRESQL_JDBC_URL='jdbc:postgresql://db.example.com:5432/sendium?sslmode=verify-full' \
-SENDIUM_DLR_POSTGRESQL_USERNAME='sendium' \
+SENDIUM_POSTGRESQL_JDBC_URL='jdbc:postgresql://db.example.com:5432/sendium?sslmode=verify-full' \
+SENDIUM_POSTGRESQL_USERNAME='sendium' \
   sh quick-start.sh --directory sendium --provider local
 
-unset SENDIUM_DLR_POSTGRESQL_PASSWORD
+unset SENDIUM_POSTGRESQL_PASSWORD
 ```
 
 The three values are an all-or-nothing override. Partial configuration is rejected instead of mixing local and external settings.
@@ -239,11 +239,15 @@ For a manual deployment, supply a valid connection URL and the settings required
 
 | Variable | Required value or example | Purpose |
 | :--- | :--- | :--- |
-| `SENDIUM_DLR_POSTGRESQL_JDBC_URL` | `jdbc:postgresql://db.example.com:5432/sendium` | JDBC connection URL. Add PostgreSQL JDBC TLS parameters for external networks. |
-| `SENDIUM_DLR_POSTGRESQL_USERNAME` | `sendium` | Database role used by Sendium and Flyway when required by the authentication method. |
-| `SENDIUM_DLR_POSTGRESQL_PASSWORD` | Secret value | Database password when required. Supply it through an access-controlled environment or secret mechanism. |
+| `SENDIUM_POSTGRESQL_JDBC_URL` | `jdbc:postgresql://db.example.com:5432/sendium` | JDBC connection URL. Add PostgreSQL JDBC TLS parameters for external networks. |
+| `SENDIUM_POSTGRESQL_USERNAME` | `sendium` | Database role used by Sendium and Flyway when required by the authentication method. |
+| `SENDIUM_POSTGRESQL_PASSWORD` | Secret value | Database password when required. Supply it through an access-controlled environment or secret mechanism. |
 
-The database role must be able to connect to the database and create and manage the `sendium_dlr` schema. Flyway creates or validates the schema during startup. Keep migration privileges available for future application upgrades.
+The database role must be able to connect to the database and create and manage the `sendium` schema. Flyway creates or validates the schema during startup. Keep migration privileges available for future application upgrades.
+
+Sendium uses one named `sendium` datasource/pool and one migration history at `sendium.flyway_schema_history`, with migrations in `db/sendium/postgresql`. The pool is activated when an enabled subsystem selects PostgreSQL; this does not activate the build-time DLR subsystem in an embedding application. Other application datasources are unaffected.
+
+**Fresh-database boundary:** the former `sendium_dlr` schema, `quarkus.datasource.dlr.*`/`quarkus.flyway.dlr.*` settings and `SENDIUM_DLR_POSTGRESQL_*` variables are not migrated or aliased. Use the settings above with a fresh database. Initialization rejects an existing `sendium_dlr` namespace rather than silently stranding its records; it never deletes that namespace. If old data exists, stop and preserve the database plus a compatible binary instead of resetting Flyway or deleting receipt state. Reverting to an older binary requires an empty database compatible with that binary.
 
 Use TLS with certificate verification when the database connection crosses an untrusted network. The exact JDBC parameters and certificate path depend on the PostgreSQL service. Protect database credentials from shell history, logs, source control, screenshots, and unauthorized container inspection.
 
@@ -253,9 +257,9 @@ These optional settings retain their shown defaults:
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `SENDIUM_DLR_POSTGRESQL_POOL_MIN_SIZE` | `0` | Minimum number of datasource connections. |
-| `SENDIUM_DLR_POSTGRESQL_POOL_MAX_SIZE` | `10` | Maximum number of datasource connections. |
-| `SENDIUM_DLR_POSTGRESQL_ACQUISITION_TIMEOUT` | `5S` | Maximum wait for a pooled connection. |
+| `SENDIUM_POSTGRESQL_POOL_MIN_SIZE` | `0` | Minimum number of shared datasource connections. |
+| `SENDIUM_POSTGRESQL_POOL_MAX_SIZE` | `10` | Maximum number of shared datasource connections. |
+| `SENDIUM_POSTGRESQL_ACQUISITION_TIMEOUT` | `5S` | Maximum wait for a pooled connection. |
 
 Size the pool against measured gateway concurrency and the database connection budget. Do not increase it beyond the database's safe connection capacity.
 
@@ -336,7 +340,7 @@ Sendium requests final delivery receipts from upstream SMPP providers. A valid u
 
 An accepted upstream `submit_sm_resp` with a provider message ID queues an atomic message-row/correlation write. It becomes durable when its batch commits. If admission or persistence fails, Sendium preserves the provider success and does not resend the SMS; the later DLR may be lost because it cannot be correlated. An accepted response without a usable provider message ID is also not persisted. A provider rejection queues terminal pending delivery directly so it can be returned downstream after commit without waiting for a provider receipt.
 
-A terminal receipt remains in `sendium_dlr.dlr_message` while HTTP or SMPP delivery is pending or after HTTP delivery reaches terminal `FAILED` status. The delivery attempt number is a fencing token: a stale completion or failure cannot mutate a newer attempt. HTTP and SMPP use leased PostgreSQL claims across replicas.
+A terminal receipt remains in `sendium.dlr_message` while HTTP or SMPP delivery is pending or after HTTP delivery reaches terminal `FAILED` status. The delivery attempt number is a fencing token: a stale completion or failure cannot mutate a newer attempt. HTTP and SMPP use leased PostgreSQL claims across replicas.
 
 ### HTTP callback formats
 

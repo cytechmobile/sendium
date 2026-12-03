@@ -98,12 +98,12 @@ public final class BenchmarkConfigGenerator {
         application.put("quarkus.log.level", "INFO");
         var database = deployment.database();
         if (database != null) {
-            application.put("quarkus.datasource.dlr.jdbc.url", "${SENDIUM_DLR_POSTGRESQL_JDBC_URL}");
-            application.put("quarkus.datasource.dlr.username", "${SENDIUM_DLR_POSTGRESQL_USERNAME}");
-            application.put("quarkus.datasource.dlr.password", "${SENDIUM_DLR_POSTGRESQL_PASSWORD}");
-            application.put("quarkus.datasource.dlr.jdbc.min-size", "" + database.poolMinSize());
-            application.put("quarkus.datasource.dlr.jdbc.max-size", "" + database.poolMaxSize());
-            application.put("quarkus.datasource.dlr.jdbc.acquisition-timeout", database.acquisitionTimeoutMillis() + "ms");
+            application.put("quarkus.datasource.sendium.jdbc.url", "${SENDIUM_POSTGRESQL_JDBC_URL}");
+            application.put("quarkus.datasource.sendium.username", "${SENDIUM_POSTGRESQL_USERNAME}");
+            application.put("quarkus.datasource.sendium.password", "${SENDIUM_POSTGRESQL_PASSWORD}");
+            application.put("quarkus.datasource.sendium.jdbc.min-size", "" + database.poolMinSize());
+            application.put("quarkus.datasource.sendium.jdbc.max-size", "" + database.poolMaxSize());
+            application.put("quarkus.datasource.sendium.jdbc.acquisition-timeout", database.acquisitionTimeoutMillis() + "ms");
             application.put("sendium.dlr.delivery-claim-duration", database.claimDurationSeconds() + "s");
         }
 
@@ -131,9 +131,9 @@ public final class BenchmarkConfigGenerator {
                     password: "%s"
                 """.formatted(smpp ? "SMPP" : "HTTP", deployment.runIdentity(), user, password));
         files.put("sendium/environment.json", json(database == null ? Map.of() : Map.of(
-                "SENDIUM_DLR_POSTGRESQL_JDBC_URL", database.jdbcUrl(),
-                "SENDIUM_DLR_POSTGRESQL_USERNAME", database.username(),
-                "SENDIUM_DLR_POSTGRESQL_PASSWORD", database.password())));
+                "SENDIUM_POSTGRESQL_JDBC_URL", database.jdbcUrl(),
+                "SENDIUM_POSTGRESQL_USERNAME", database.username(),
+                "SENDIUM_POSTGRESQL_PASSWORD", database.password())));
         Map<String, Object> harness = new LinkedHashMap<>();
         harness.put("schemaVersion", 1);
         harness.put("runIdentity", deployment.runIdentity());

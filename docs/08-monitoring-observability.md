@@ -150,6 +150,22 @@ has an available worker. A removed destination can retain work/capacity without 
 Use the [file-storage operations guide](16-filesystem-pending-storage.md#bounds-and-capacity)
 for capacity interpretation and recovery; do not delete records to silence an alert.
 
+### PostgreSQL Pending Storage
+
+The `postgresql/memory/memory` profile exposes the same `sendium.sms.storage.operation` timer
+with `backend="postgresql"` and bounded `operation`, `outcome`, `reason` labels. Pending operations
+include `open`, `admit`, `admit_held`, `admit_part`, `select`, `complete` and indexed multipart reads/publication.
+Counts are operation attempts, not accepted-message counts: same-source retries may count again.
+No message IDs, account IDs, connection strings or message content appear in these labels.
+
+`sendium_sms_pending_sources{backend="postgresql"}` reads the maintained retained-source count under
+the owner lock, with no scrape-time SQL or backlog traversal. It includes held parts, duplicates
+and sources selected/routed in memory. It is NaN until ready or after ownership/database failure;
+an uncertain commit must not be reported as a known zero. It is not additive with later-stage gauges.
+Pair operation failures with `sendium-sms-storage` readiness and `pendingRecovery|success` startup
+diagnostics. Monitor PostgreSQL space, backups and shared-pool acquisition separately.
+See [PostgreSQL operations](17-postgresql-outbound-storage.md).
+
 ### Implemented Receipt Event Counters
 
 `sendium_dlr_outcomes_total{provider,outcome="delivered|failed|expired"}` counts tracked final provider receipts only when the managed PostgreSQL storage boundary returns a newly committed transition. This covers synchronous resolution and batched processing. A duplicate/unknown receipt returning no transition, failed transaction, admission of a correlation, or provider submission rejection does not increment it. Provider-reported expiry is `expired`; local retention deletion is not a receipt outcome. Delivered includes the existing delivered/seen mappings; other terminal failures use `failed`. The unit is a resolved correlation message record, following existing multipart aggregation, not necessarily one unique customer SMS.
@@ -253,7 +269,7 @@ Scrapes read cached snapshots or constant-cost maintained occupancy, not the ent
 
 The collector starts shortly after application startup and reads only `delivery_status`, using one SQL statement with `LIMIT max-rows + 1`. The extra row detects budget overflow. There is no global count/group/sort, retention cleanup or schema change. Counts are exact for that statement's database snapshot only when all records fit. Overlapping runs are skipped; Prometheus scrapes only read the cached result. Turning collection off leaves the enabled/available signals at zero and receipt occupancy at NaN; memory occupancy gauges remain available.
 
-The row budget bounds returned/processed records, **not** database pages or invisible/dead tuples. PostgreSQL work still depends on table health, concurrent load and connection/network behavior. The JDBC statement timeout cancels long-running queries (including table-lock waits), but is not a hard wall-clock limit on the entire collection. Pool acquisition retains the existing `quarkus.datasource.dlr.jdbc.acquisition-timeout` (default 5 seconds); monitoring does not change this shared processing-pool setting. A stalled run cannot queue overlapping monitoring reads, and old values expire independently at scrape time.
+The row budget bounds returned/processed records, **not** database pages or invisible/dead tuples. PostgreSQL work still depends on table health, concurrent load and connection/network behavior. The JDBC statement timeout cancels long-running queries (including table-lock waits), but is not a hard wall-clock limit on the entire collection. Pool acquisition uses `quarkus.datasource.sendium.jdbc.acquisition-timeout` (default 5 seconds); monitoring does not change this shared processing-pool setting. A stalled run cannot queue overlapping monitoring reads, and old values expire independently at scrape time.
 
 If collection becomes unavailable, check the enable switch, database connectivity and row budget. Increase the interval or turn storage metrics off to reduce monitoring load; increase the row budget only if the additional read cost is acceptable. Other metrics keep working. This intentionally favors a simple safe failure mode over exact backlog visibility at every scale; no summary tables, replication or repair machinery are introduced. PostgreSQL 17 integration tests verify complete counts, overflow, lock-wait cancellation and a limited plan returning 101 records from a 100001-record table without sorting/aggregation. This is correctness/plan evidence, not a universal performance guarantee.
 
