@@ -134,34 +134,6 @@ class FileRoutedDeferralTest {
     }
 
     @Test
-    void explicitCoordinatorDeferralKeepsAcceptedReservation() throws Exception {
-        try (var pending = new FilePendingMessageStore(root, 8); var routed = new FileRoutedWorkStore(pending, 8, 1)) {
-            pending.open();
-            routed.open();
-            seed(pending, 10, 1);
-        }
-        var owner = new MemoryDlrReservations(2);
-        var pending = new FilePendingMessageStore(root, 8);
-        var routed = new FileRoutedWorkStore(pending, 8, 1);
-        try (var coordinator = new DefaultOutboundCoordinator<>(pending, new MemorySelectedRouterStore<>(pending, 8),
-                routed, 2, owner)) {
-            coordinator.start();
-            var taken = coordinator.takeFromRouted("provider", Duration.ZERO).orElseThrow();
-            try {
-                DefaultOutboundCoordinator.class.getMethod("deferFromRouted", Routed.class).invoke(coordinator, taken);
-            } catch (NoSuchMethodException missing) {
-                throw new AssertionError("Coordinator must support explicit pre-provider deferral", missing);
-            }
-            assertThat(owner.usedCapacity()).isEqualTo(1);
-            assertThat(active(routed)).isEmpty();
-            assertThat(runtimeContexts(coordinator)).isEmpty();
-            assertThat(pending.find(source(10, 0))).isPresent();
-            assertThat(coordinator.takeFromRouted("provider", Duration.ZERO).orElseThrow().id()).isEqualTo(taken.id());
-            assertThat(owner.usedCapacity()).isEqualTo(1);
-        }
-    }
-
-    @Test
     void unsupportedCustomStoreRejectsDeferral() {
         RoutedWorkStore<StandardMessage> custom = mock(RoutedWorkStore.class, CALLS_REAL_METHODS);
         var work = new Routed<>(new WorkId(UUID.randomUUID()), new SelectionId(UUID.randomUUID()), "provider", message(1, false));

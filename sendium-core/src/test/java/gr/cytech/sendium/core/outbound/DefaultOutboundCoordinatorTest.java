@@ -412,8 +412,8 @@ class DefaultOutboundCoordinatorTest {
         var sources = Set.of(source(), source());
         try (var coordinator = new DefaultOutboundCoordinator<>(pending, router, routed)) {
             coordinator.start();
-            sources.forEach(source -> coordinator.acceptHeld(source, new Payload("part")));
-            coordinator.makeHeldReady(sources, new Payload("aggregate"));
+            sources.forEach(source -> pending.admitHeld(source, new Payload("part")));
+            coordinator.makeSourcesReadyForRouting(sources, new Payload("aggregate"));
             coordinator.selectToRouter(1);
             var selected = coordinator.takeForRouting(Duration.ZERO).orElseThrow();
             assertThat(selected.sources()).isEqualTo(sources);
@@ -431,9 +431,8 @@ class DefaultOutboundCoordinatorTest {
             assertThat(result.toCompletableFuture()).isCompletedExceptionally();
             assertThat(sources.stream().filter(source -> pending.find(source).isPresent()).count()).isEqualTo(1);
             sources.forEach(source -> coordinator.accept(source, new Payload("duplicate during cleanup")));
-            sources.forEach(source -> coordinator.acceptHeld(source, new Payload("held duplicate during cleanup")));
             assertThat(sources.stream().filter(source -> pending.find(source).isPresent()).count()).isEqualTo(1);
-            fails(() -> coordinator.makeHeldReady(sources, new Payload("late publication")), INVALID_TRANSITION);
+            fails(() -> coordinator.makeSourcesReadyForRouting(sources, new Payload("late publication")), INVALID_TRANSITION);
             coordinator.complete(taken.id(), new CompletableFuture<>()).toCompletableFuture().join();
             sources.forEach(source -> assertThat(pending.find(source)).isEmpty());
             verify(routed, times(1)).complete(taken.id());

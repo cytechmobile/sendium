@@ -215,13 +215,12 @@ class MemoryDlrAdmissionTest {
     private static void stubAdmission(PendingMessageStore<StandardMessage> pending, Admission admission, Answer<?> answer) {
         switch (admission) {
             case READY -> doAnswer(answer).when(pending).admit(any(), any());
-            case HELD -> doAnswer(answer).when(pending).admitHeld(any(), any());
             case PART -> doAnswer(answer).when(pending).admitPart(any(), any(), any());
         }
     }
 
     private enum Admission {
-        READY, HELD, PART;
+        READY, PART;
 
         void accept(Harness harness, StandardMessage message) {
             accept(harness.coordinator, message);
@@ -230,7 +229,6 @@ class MemoryDlrAdmissionTest {
         void accept(DefaultOutboundCoordinator<StandardMessage> coordinator, StandardMessage message) {
             switch (this) {
                 case READY -> coordinator.accept(source(message), message);
-                case HELD -> coordinator.acceptHeld(source(message), message);
                 case PART -> coordinator.acceptPart(source(message), message, Duration.ofMinutes(1));
             }
         }

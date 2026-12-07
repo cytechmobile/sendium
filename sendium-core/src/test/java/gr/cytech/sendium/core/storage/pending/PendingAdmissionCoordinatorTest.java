@@ -8,8 +8,7 @@ import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.PendingMessageStore;
 import gr.cytech.sendium.core.storage.RoutedWorkStore;
 import gr.cytech.sendium.core.storage.SelectedRouterStore;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
 
@@ -21,10 +20,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class PendingAdmissionCoordinatorTest {
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
+    @Test
     @SuppressWarnings("unchecked")
-    void propagatesAcceptedHandle(boolean held) {
+    void propagatesAcceptedHandle() {
         PendingMessageStore<StandardMessage> pending = mock(PendingMessageStore.class);
         SelectedRouterStore<StandardMessage> router = mock(SelectedRouterStore.class);
         RoutedWorkStore<StandardMessage> routed = mock(RoutedWorkStore.class);
@@ -35,15 +33,10 @@ class PendingAdmissionCoordinatorTest {
         StandardMessage message = new StandardMessage();
         message.serial = source.value().toString();
         when(pending.admit(source, message)).thenReturn(source);
-        when(pending.admitHeld(source, message)).thenReturn(source);
         try (var coordinator = new DefaultOutboundCoordinator<>(pending, router, routed)) {
             coordinator.start();
-            assertThat(held ? coordinator.acceptHeld(source, message) : coordinator.accept(source, message)).isEqualTo(source);
-            if (held) {
-                verify(pending).admitHeld(source, message);
-            } else {
-                verify(pending).admit(source, message);
-            }
+            assertThat(coordinator.accept(source, message)).isEqualTo(source);
+            verify(pending).admit(source, message);
             when(pending.admit(any(), any())).thenReturn(null);
             assertThatThrownBy(() -> coordinator.accept(new SourceId(UUID.randomUUID()), message))
                     .isInstanceOf(OutboundStorageException.class);

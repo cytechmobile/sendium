@@ -260,7 +260,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
             if (ingressStarted || inExecutor != null || ingressCoordinator == null) {
                 throw new IllegalStateException("Pending reconstruction requires a selected coordinator before startup/admission");
             }
-            messagePartsHandler.reconstruct(pending, pageSize, ingressCoordinator::makeHeldReady);
+            messagePartsHandler.reconstruct(pending, pageSize, ingressCoordinator::makeSourcesReadyForRouting);
         } finally {
             ingressLifecycleLock.writeLock().unlock();
         }
@@ -1229,7 +1229,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                         throw new IllegalStateException("Accepted ingress event has no lifecycle source ownership");
                     }
                     if (event.submitSm == null) {
-                        ingressCoordinator.makeHeldReady(event.sourceIds, event.pMsg);
+                        ingressCoordinator.makeSourcesReadyForRouting(event.sourceIds, event.pMsg);
                     } else if (messagePartsHandler.isRecordDriven()) {
                         event.sourceIds.forEach(messagePartsHandler::addAcceptedSource);
                     } else {

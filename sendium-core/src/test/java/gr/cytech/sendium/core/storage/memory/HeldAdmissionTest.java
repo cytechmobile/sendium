@@ -327,9 +327,9 @@ class HeldAdmissionTest {
              var coordinator = new DefaultOutboundCoordinator<>(pending, router, routed)) {
             coordinator.start();
             var sources = Set.of(source(), source());
-            sources.forEach(source -> coordinator.acceptHeld(source, payload("part", 2)));
+            sources.forEach(source -> pending.admitHeld(source, payload("part", 2)));
             assertThat(coordinator.selectToRouter(1)).isZero();
-            coordinator.makeHeldReady(sources, payload("aggregate", 2));
+            coordinator.makeSourcesReadyForRouting(sources, payload("aggregate", 2));
             assertThat(coordinator.takeForRouting(Duration.ZERO)).isEmpty();
             coordinator.selectToRouter(1);
             var selected = coordinator.takeForRouting(Duration.ZERO).orElseThrow();
@@ -343,13 +343,13 @@ class HeldAdmissionTest {
                 var work = coordinator.takeFromRouted("A", Duration.ZERO).orElseThrow();
                 completion = coordinator.complete(work.id(), handoff);
             }
-            coordinator.makeHeldReady(sources, payload("late duplicate", 2));
+            coordinator.makeSourcesReadyForRouting(sources, payload("late duplicate", 2));
             sources.forEach(source -> assertThat(pending.find(source).orElseThrow().body).isEqualTo("part"));
             assertThat(coordinator.selectToRouter(1)).isZero();
             handoff.complete(null);
             completion.toCompletableFuture().join();
             sources.forEach(source -> assertThat(pending.find(source)).isEmpty());
-            fails(() -> coordinator.makeHeldReady(sources, payload("after cleanup", 2)), INVALID_TRANSITION);
+            fails(() -> coordinator.makeSourcesReadyForRouting(sources, payload("after cleanup", 2)), INVALID_TRANSITION);
         }
     }
 
@@ -360,13 +360,13 @@ class HeldAdmissionTest {
              var routed = new MemoryRoutedWorkStore<Payload>(1, Payload::copy);
              var coordinator = new DefaultOutboundCoordinator<>(pending, router, routed)) {
             SourceId source = source();
-            fails(() -> coordinator.acceptHeld(source, payload("part", 2)), UNAVAILABLE);
+            fails(() -> coordinator.acceptPart(source, payload("part", 2), Duration.ofMinutes(1)), UNAVAILABLE);
             coordinator.start();
-            coordinator.acceptHeld(source, payload("part", 2));
+            pending.admitHeld(source, payload("part", 2));
             coordinator.beginShutdown();
-            coordinator.makeHeldReady(Set.of(source), payload("released at shutdown", 2));
+            coordinator.makeSourcesReadyForRouting(Set.of(source), payload("released at shutdown", 2));
             assertThat(pending.find(source)).isPresent();
-            fails(() -> coordinator.acceptHeld(source(), payload("new", 2)), UNAVAILABLE);
+            fails(() -> coordinator.acceptPart(source(), payload("new", 2), Duration.ofMinutes(1)), UNAVAILABLE);
             fails(() -> coordinator.selectToRouter(1), UNAVAILABLE);
         }
     }

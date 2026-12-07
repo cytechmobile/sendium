@@ -230,7 +230,7 @@ stage records instead reserve their sources before multipart publication. Select
 the committed execution result, and routed snapshots preserve the chosen destination.
 No profile persists later take/release mutations or retry timing/counters.
 Publication retries in a running process use the existing first-binding/idempotence
-contract of `makeHeldReady`. Transient timer-publication failures retry after one
+contract of `makeSourcesReadyForRouting`. Transient timer-publication failures retry after one
 second without accepting new sources or making provider attempts. Corrupt recovery
 input fails explicitly, leaving accepted ownership intact.
 

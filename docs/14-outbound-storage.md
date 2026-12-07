@@ -164,7 +164,7 @@ sequenceDiagram
   identify later steps independently of mutable payloads and provider IDs. Return the actual take handle,
   with its updated payload, rather than a reconstructed wrapper; stale returns must not overwrite live work.
 - **Incoming multipart:** `acceptPart` retains each part and its group membership before acknowledgement.
-  Memory reassembly publishes prepared work through `makeHeldReady(originalSourceIds, payload)`.
+  Memory reassembly publishes prepared work through `OutboundCoordinator.makeSourcesReadyForRouting(originalSourceIds, payload)`.
    File and PostgreSQL recovery register source-only readiness and leave assembly until a router slot is available.
   This creates no new admission; in-process publication retries do not re-acknowledge input or create
   another source binding.
@@ -181,7 +181,7 @@ sequenceDiagram
 advances stage ownership; it does not choose the destination or send the message.
 `takeFromRouted(destination, timeout)` takes one assigned item without completing ownership;
 `returnToRouted(work)` returns an unfinished take to scheduling at its unchanged destination.
-On the memory backend, `makeHeldReady(sources, preparedMessage)` binds held sources to the caller-prepared
+On the memory backend, `makeSourcesReadyForRouting(sources, preparedMessage)` binds held sources to the caller-prepared
 payload without assembling or accepting new input. The file backend explicitly rejects arbitrary
 replacement payload publication with `UNSUPPORTED`; its indexed recovery uses internal source-derived
 readiness instead. `selectToRouter(limit)` selects eligible work into the router
@@ -231,7 +231,7 @@ Legacy listeners without a coordinator keep their existing direct processing pat
 ### Source and multipart ownership
 
 `PendingMessageStore.admit` and `admitHeld` return the supplied stable `SourceId` only after acceptance.
-`OutboundCoordinator.accept` and `acceptHeld` propagate that confirmed handle. A null or substituted
+`OutboundCoordinator.accept` propagates that confirmed handle. A null or substituted
 backend result is an ownership failure, never permission to acknowledge untracked work. `acceptPart`
 similarly confirms the source in its returned `MultipartMembership`. `admitHeld` remains available for
 generic held work without assigning it to a multipart group.
@@ -293,7 +293,7 @@ for every retained group. See the [file architecture and bounds](16-filesystem-p
 Pending readiness recipes and runtime release are **not durable checkpoints**. A file selected backend
 separately commits the selected result, which can contain the assembled execution payload.
 Pending-only recovery may repeat processing. Selection/destination decisions survive only under
-their own configured stage guarantees. Within a running process, memory `makeHeldReady` retains the
+their own configured stage guarantees. Within a running process, the memory store retains the
 first source-to-projection binding and prepared payload. File recipes retain source ownership and
 assembly mode; a failed handoff derives a fresh execution from the unchanged originals on retry.
 Both paths prevent duplicate ready work while the original sources remain retained.

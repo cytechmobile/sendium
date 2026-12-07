@@ -219,12 +219,12 @@ class SmppLifecycleAdmissionTest {
             var ready = worker.getInEventQueue().remove();
             doThrow(new OutboundStorageException(OutboundStage.Role.PENDING,
                     OutboundStorageException.Reason.UNAVAILABLE, "publication unavailable"))
-                    .when(lifecycle.coordinator).makeHeldReady(any(), any());
+                    .when(lifecycle.coordinator).makeSourcesReadyForRouting(any(), any());
             worker.handleIngressMessages(List.of(ready));
             assertThat(worker.getInEventQueue()).containsExactly(ready);
             assertThat(lifecycle.coordinator.selectToRouter(2)).isZero();
             ready.sourceIds.forEach(source -> assertThat(lifecycle.pending.find(source)).isPresent());
-            doCallRealMethod().when(lifecycle.coordinator).makeHeldReady(any(), any());
+            doCallRealMethod().when(lifecycle.coordinator).makeSourcesReadyForRouting(any(), any());
             worker.processQueued();
             assertThat(lifecycle.coordinator.selectToRouter(2)).isEqualTo(1);
             assertThat(lifecycle.coordinator.takeForRouting(Duration.ZERO).orElseThrow().message().body).isEqualTo("onetwo");

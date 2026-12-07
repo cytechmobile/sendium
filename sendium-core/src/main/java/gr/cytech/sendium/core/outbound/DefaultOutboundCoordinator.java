@@ -147,7 +147,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
                 lifecycle = Lifecycle.RUNNING;
                 if (pending.status().durable()) {
                     recoveryScheduler = Objects.requireNonNull(recoverySchedulers.get(), "outboundStartup|error|reason:missingRecoveryScheduler");
-                    multipartRecovery = new PendingMultipartRecovery<>(pending, recoveryClock, recoveryScheduler, this::makeHeldReady);
+                    multipartRecovery = new PendingMultipartRecovery<>(pending, recoveryClock, recoveryScheduler, this::makeSourcesReadyForRouting);
                     multipartRecovery.reconstruct(recoveryBatchSize);
                 }
                 if (pending instanceof PostgresqlPendingMessageStore postgresql) {
@@ -320,27 +320,23 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
 
     @Override
     public SourceId accept(SourceId source, M message) {
-        return accept(source, message, false);
-    }
-
-    private SourceId accept(SourceId source, M message, boolean held) {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(message, "message");
         var coalescer = admissionCoalescer;
-        if (!held && coalescer != null) {
+        if (coalescer != null) {
             StandardMessage snapshot;
             try {
                 snapshot = ((PostgresqlPendingMessageStore) pending).snapshot(message, Role.PENDING);
             } catch (OutboundStorageException unsupported) {
                 // Preserve idempotent replay/capacity precedence even for an uncapturable duplicate.
-                return acceptDirect(source, message, false);
+                return acceptDirect(source, message);
             }
             return coalescer.admit(new PostgresqlAdmissionBatch.Request(source, snapshot, false));
         }
-        return acceptDirect(source, message, held);
+        return acceptDirect(source, message);
     }
 
-    private SourceId acceptDirect(SourceId source, M message, boolean held) {
+    private SourceId acceptDirect(SourceId source, M message) {
         lock.lock();
         try {
             requireRunning(Role.PENDING);
@@ -348,7 +344,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
                 if (sourceSelections.containsKey(source)) {
                     return source;
                 }
-                SourceId accepted = held ? pending.admitHeld(source, message) : pending.admit(source, message);
+                SourceId accepted = pending.admit(source, message);
                 if (!source.equals(accepted)) {
                     throw new OutboundStorageException(Role.PENDING, OutboundStorageException.Reason.OWNERSHIP_CONFLICT,
                             "outboundAdmission|error|reason:sourceHandleNotConfirmed");
@@ -358,11 +354,6 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         } finally {
             lock.unlock();
         }
-    }
-
-    @Override
-    public SourceId acceptHeld(SourceId source, M message) {
-        return accept(source, message, true);
     }
 
     @Override
@@ -472,7 +463,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
     }
 
     @Override
-    public void makeHeldReady(Set<SourceId> sources, M message) {
+    public void makeSourcesReadyForRouting(Set<SourceId> sources, M message) {
         lock.lock();
         try {
             requireActive(Role.PENDING);
@@ -757,27 +748,6 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
             execution.take = null;
             execution.exposed = false;
             execution.lastReturn = taken;
-            changed.signalAll();
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    @Override
-    public void deferFromRouted(Routed<M> taken) {
-        Objects.requireNonNull(taken, "routedDefer|error|reason:missingTake");
-        lock.lock();
-        try {
-            requireActive(Role.ROUTED_WORK);
-            var execution = execution(taken.id());
-            if (execution.context.finishing || execution.take != taken) {
-                throw invalid(Role.ROUTED_WORK, "routedDefer|error|reason:notCurrentTake");
-            }
-            execution.deferring = true;
-            pendingReturns.add(execution);
-            routed.defer(taken);
-            retireDeferred(execution);
-            pendingReturns.remove(execution);
             changed.signalAll();
         } finally {
             lock.unlock();
