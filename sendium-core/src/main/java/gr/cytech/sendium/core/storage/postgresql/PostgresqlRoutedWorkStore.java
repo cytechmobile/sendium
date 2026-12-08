@@ -34,20 +34,25 @@ import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.UNS
 
 /** One committed assignment per execution, sharing the pending owner's physical JDBC session. */
 public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<StandardMessage> {
-    static final String CANDIDATES_SQL = """
-            SELECT execution_id, destination, routed_snapshot, sequence,
-                selected_snapshot IS NOT NULL AS selected_retained
-            FROM sendium.message_execution WHERE status = 'DESTINATION_ASSIGNED' AND claim_owner IS NULL
-                AND destination = ? AND sequence > ? ORDER BY sequence LIMIT ? FOR UPDATE
+    // Both queries pin claim_owner to one value. Listing it in the order also lets
+    // PostgreSQL use the index order directly for the IS NULL case.
+    private static final String CANDIDATES = """
+            SELECT execution_id, destination, routed_snapshot
+            FROM sendium.message_execution WHERE status = 'DESTINATION_ASSIGNED' AND destination = ? AND %s
+            ORDER BY claim_owner, priority DESC, sequence LIMIT ? FOR UPDATE
             """;
+    static final String CANDIDATES_SQL = CANDIDATES.formatted("claim_owner IS NULL");
+    private static final String DEFERRED_SQL = CANDIDATES.formatted("claim_owner = ?");
     private final PostgresqlPendingMessageStore pending;
     private final int capacity;
     private final int prefetch;
     private final UUID claimOwner = UUID.randomUUID();
+    private final UUID firstDeferredOwner = UUID.randomUUID();
+    private final UUID secondDeferredOwner = UUID.randomUUID();
     private final PostgresqlSelectedSnapshotCodec codec = new PostgresqlSelectedSnapshotCodec(ROUTED_WORK);
     private final Map<ExecutionId, Entry> active = new HashMap<>();
     private final Map<String, ArrayDeque<Entry>> ready = new HashMap<>();
-    private final Map<String, Long> cursors = new HashMap<>();
+    private final Map<String, UUID> deferringTo = new HashMap<>();
     private long retained;
     private State state = State.NEW;
 
@@ -283,19 +288,22 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
         pending.measured("routed_defer", () -> {
             requireReady();
             current(taken);
+            UUID deferredOwner = deferringTo.getOrDefault(taken.destination(), firstDeferredOwner);
             pending.database.transaction(ROUTED_WORK, "routedDeferral", connection -> {
                 try (var statement = connection.prepareStatement("""
-                        UPDATE sendium.message_execution SET claim_owner = NULL
+                        UPDATE sendium.message_execution SET claim_owner = ?
                         WHERE execution_id = ? AND status = 'DESTINATION_ASSIGNED' AND claim_owner = ?
                         """)) {
-                    statement.setObject(1, taken.id().value());
-                    statement.setObject(2, claimOwner);
+                    statement.setObject(1, deferredOwner);
+                    statement.setObject(2, taken.id().value());
+                    statement.setObject(3, claimOwner);
                     if (statement.executeUpdate() != 1) {
                         throw invalid("notClaimed");
                     }
                 }
                 return null;
             });
+            deferringTo.put(taken.destination(), deferredOwner);
             active.remove(taken.id());
             pending.selectionChanged().signalAll();
             return null;
@@ -457,32 +465,23 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
         if (space == 0) {
             return;
         }
-        List<Stored> batch;
+        Refill refill;
         try {
-            batch = pending.database.transaction(ROUTED_WORK, "routedRefill", connection -> {
-                var candidates = candidates(connection, destination, cursors.getOrDefault(destination, 0L), space);
-                if (candidates.isEmpty() && cursors.containsKey(destination)) {
-                    candidates = candidates(connection, destination, 0L, space);
+            refill = pending.database.transaction(ROUTED_WORK, "routedRefill", connection -> {
+                var candidates = claim(connection, destination, space, null);
+                UUID deferredOwner = deferringTo.get(destination);
+                if (!candidates.isEmpty() || deferredOwner == null) {
+                    return new Refill(candidates, deferredOwner);
                 }
-                if (candidates.isEmpty()) {
-                    return candidates;
+                // Retry a pass of deferred work only when fresh work is exhausted. Failed retries
+                // return to the other pass so a blocked head cannot hide the rest of this pass.
+                UUID retryOwner = deferredOwner.equals(firstDeferredOwner) ? secondDeferredOwner : firstDeferredOwner;
+                candidates = claim(connection, destination, space, retryOwner);
+                if (!candidates.isEmpty()) {
+                    return new Refill(candidates, deferredOwner);
                 }
-                try (var statement = connection.prepareStatement("""
-                        UPDATE sendium.message_execution SET claim_owner = ?
-                        WHERE execution_id = ? AND status = 'DESTINATION_ASSIGNED' AND claim_owner IS NULL
-                        """)) {
-                    for (Stored item : candidates) {
-                        statement.setObject(1, claimOwner);
-                        statement.setObject(2, item.work.id().value());
-                        statement.addBatch();
-                    }
-                    int[] counts = statement.executeBatch();
-                    if (counts.length != candidates.size() ||
-                            Arrays.stream(counts).anyMatch(count -> count != 1 && count != Statement.SUCCESS_NO_INFO)) {
-                        throw new OutboundStorageException(ROUTED_WORK, UNAVAILABLE, "routedRefill|error|reason:incompleteClaims");
-                    }
-                }
-                return candidates;
+                candidates = claim(connection, destination, space, deferredOwner);
+                return new Refill(candidates, candidates.isEmpty() ? null : retryOwner);
             });
         } catch (OutboundStorageException failure) {
             if (failure.reason() == UNSUPPORTED) {
@@ -490,29 +489,33 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
             }
             throw failure;
         }
-        if (batch.isEmpty()) {
-            cursors.remove(destination);
+        if (refill.deferredOwner() == null) {
+            deferringTo.remove(destination);
+        } else {
+            deferringTo.put(destination, refill.deferredOwner());
         }
-        for (Stored item : batch) {
-            var entry = new Entry(item.work);
-            if (active.putIfAbsent(item.work.id(), entry) != null) {
+        for (var work : refill.work()) {
+            var entry = new Entry(work);
+            if (active.putIfAbsent(work.id(), entry) != null) {
                 throw pending.database.fail(ROUTED_WORK, "routedRefill", invalid("duplicateRuntimeWork"));
             }
             ready.computeIfAbsent(destination, ignored -> new ArrayDeque<>()).addLast(entry);
-            cursors.put(destination, item.sequence);
         }
     }
 
-    private List<Stored> candidates(Connection connection, String destination, long after, int limit) throws SQLException {
+    private List<Routed<StandardMessage>> claim(Connection connection, String destination, int limit, UUID previousOwner) throws SQLException {
         var snapshots = new ArrayList<StoredEnvelope>();
-        try (var statement = connection.prepareStatement(CANDIDATES_SQL)) {
+        try (var statement = connection.prepareStatement(previousOwner == null ? CANDIDATES_SQL : DEFERRED_SQL)) {
             statement.setString(1, destination);
-            statement.setLong(2, after);
-            statement.setInt(3, limit);
+            int parameter = 2;
+            if (previousOwner != null) {
+                statement.setObject(parameter++, previousOwner);
+            }
+            statement.setInt(parameter, limit);
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
                     snapshots.add(new StoredEnvelope(new ExecutionId(rows.getObject("execution_id", UUID.class)), rows.getString("destination"),
-                            rows.getBytes("routed_snapshot"), rows.getLong("sequence"), rows.getBoolean("selected_retained")));
+                            rows.getBytes("routed_snapshot")));
                 }
             }
         }
@@ -521,11 +524,26 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
         }
         var sources = PostgresqlPendingMessageStore.executionSources(connection,
                 snapshots.stream().map(item -> item.id().value()).toList());
-        var batch = new ArrayList<Stored>();
+        var batch = new ArrayList<Routed<StandardMessage>>();
         for (var item : snapshots) {
             var owned = Set.copyOf(sources.getOrDefault(item.id().value(), Set.of()));
-            var work = new Routed<>(item.id(), item.destination(), codec.decode(item.snapshot(), owned));
-            batch.add(new Stored(work, owned, "DESTINATION_ASSIGNED", item.sequence(), item.selectedRetained()));
+            batch.add(new Routed<>(item.id(), item.destination(), codec.decode(item.snapshot(), owned)));
+        }
+        try (var statement = connection.prepareStatement("""
+                UPDATE sendium.message_execution SET claim_owner = ?
+                WHERE execution_id = ? AND status = 'DESTINATION_ASSIGNED' AND claim_owner IS NOT DISTINCT FROM ?
+                """)) {
+            for (var work : batch) {
+                statement.setObject(1, claimOwner);
+                statement.setObject(2, work.id().value());
+                statement.setObject(3, previousOwner);
+                statement.addBatch();
+            }
+            int[] counts = statement.executeBatch();
+            if (counts.length != batch.size() ||
+                    Arrays.stream(counts).anyMatch(count -> count != 1 && count != Statement.SUCCESS_NO_INFO)) {
+                throw new OutboundStorageException(ROUTED_WORK, UNAVAILABLE, "routedRefill|error|reason:incompleteClaims");
+            }
         }
         return List.copyOf(batch);
     }
@@ -547,7 +565,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
         var sources = sources(connection, row, selection);
         var message = codec.decode(row.getBytes("routed_snapshot"), sources);
         return new Stored(new Routed<>(selection,
-                row.getString("destination"), message), sources, status, row.getLong("sequence"),
+                row.getString("destination"), message), sources, status,
                 row.getBytes("selected_snapshot") != null);
     }
 
@@ -636,16 +654,17 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
             state = State.CLOSED;
             active.clear();
             ready.clear();
-            cursors.clear();
+            deferringTo.clear();
             pending.selectionChanged().signalAll();
             return null;
         });
     }
 
-    private record Stored(Routed<StandardMessage> work, Set<SourceId> sources, String status, long sequence, boolean selectedRetained) { }
+    private record Stored(Routed<StandardMessage> work, Set<SourceId> sources, String status, boolean selectedRetained) { }
 
-    private record StoredEnvelope(ExecutionId id, String destination, byte[] snapshot,
-                                  long sequence, boolean selectedRetained) { }
+    private record StoredEnvelope(ExecutionId id, String destination, byte[] snapshot) { }
+
+    private record Refill(List<Routed<StandardMessage>> work, UUID deferredOwner) { }
 
     private record AtomicCompletion(Completed completed, int removedSources) { }
 

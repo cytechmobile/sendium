@@ -63,7 +63,7 @@ class PostgresqlBacklogIT extends PostgresqlStorageITSupport {
                     WHERE status = 'SELECTED' AND claim_owner IS NULL
                     ORDER BY priority DESC, sequence LIMIT 25 FOR UPDATE
                     """);
-            explain(connection, evidence, "routed", PostgresqlRoutedWorkStore.CANDIDATES_SQL, "eligible", 0L, 25);
+            explain(connection, evidence, "routed", PostgresqlRoutedWorkStore.CANDIDATES_SQL, "eligible", 25);
         }
         var hydration = configure(new HydrationDataSource());
         try (var pending = new PostgresqlPendingMessageStore(hydration, size);
@@ -126,6 +126,10 @@ class PostgresqlBacklogIT extends PostgresqlStorageITSupport {
                 JsonNode plan = JsonMapper.builder().build().readTree(json).get(0).required("Plan");
                 assertBoundedPlan(plan);
                 assertThat(plan.required("Actual Rows").intValue()).isEqualTo(25);
+                if (name.equals("routed")) {
+                    assertThat(plan.findValuesAsString("Index Name")).contains("message_execution_routed_idx");
+                    assertThat(plan.findValuesAsString("Node Type")).doesNotContain("Sort", "Incremental Sort");
+                }
             }
         }
     }

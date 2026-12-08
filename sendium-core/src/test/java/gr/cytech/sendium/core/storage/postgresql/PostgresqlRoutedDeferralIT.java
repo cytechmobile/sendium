@@ -95,12 +95,36 @@ class PostgresqlRoutedDeferralIT extends PostgresqlStorageITSupport {
         }
     }
 
+    @Test
+    void stillBlockedRetryDoesNotHideOtherDeferredWork() throws Exception {
+        try (var pending = new PostgresqlPendingMessageStore(dataSource, 4);
+             var routed = new PostgresqlRoutedWorkStore(pending, 4, 1)) {
+            pending.open();
+            routed.open();
+            var high = seed(pending, routed, 3);
+            var low = seed(pending, routed, 0);
+
+            var first = routed.take("provider", Duration.ZERO).orElseThrow();
+            assertThat(first.id()).isEqualTo(high);
+            routed.defer(first);
+            var second = routed.take("provider", Duration.ZERO).orElseThrow();
+            assertThat(second.id()).isEqualTo(low);
+            routed.defer(second);
+
+            var highRetry = routed.take("provider", Duration.ZERO).orElseThrow();
+            assertThat(highRetry.id()).isEqualTo(high);
+            routed.defer(highRetry);
+            assertThat(routed.take("provider", Duration.ZERO).orElseThrow().id()).isEqualTo(low);
+        }
+    }
+
     private static ExecutionId seed(PostgresqlPendingMessageStore pending, PostgresqlRoutedWorkStore routed, int dlrSources) {
         var sources = new HashSet<SourceId>();
         StandardMessage projection = null;
         for (int index = 0; index < Math.max(1, dlrSources); index++) {
             var source = source();
             var message = message(source, "retained");
+            message.priority = dlrSources == 0 ? 1 : 3;
             if (dlrSources > 0) {
                 message.dlrReturnMetadata = DlrReturnMetadata.http("account", "sender", "recipient", "https://callback.test");
             }

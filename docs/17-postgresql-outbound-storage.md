@@ -14,7 +14,7 @@ The statuses below are internal checkpoints in `message_execution`, not delivery
 | **1. Accept — Pending** | Save the original submission in `message_source`; for ordinary work, create an `ACCEPTED` execution and link it to the source. **Commit before** returning HTTP `202` or SMPP success. Ordinary submissions can share a transaction (up to 100 requests, with a 100 ms collection window). Held and multipart submissions use a direct transaction; a part can be accepted before its execution exists. |
 | **2. Select — Pending supplies inputs; Selected holds the prepared message** | Read eligible work and source payloads, assembling multipart content if needed. With **PostgreSQL Selected**, save and claim `SELECTED` snapshots in one bounded batch transaction, then publish them to the runtime queue. With **memory Selected**, Pending still reads and claims work in PostgreSQL, but the prepared snapshot stays in memory. |
 | **3. Assign a destination — Routed** | Routing rules run in the application. With **PostgreSQL Routed**, save the destination and payload on the same execution row as `DESTINATION_ASSIGNED`, with **one commit per assignment**. With **memory Routed**, the assignment stays in memory. |
-| **4. Claim and dispatch — Routed and the provider worker** | With **PostgreSQL Routed**, read and claim a bounded batch for one destination and **commit before dispatch**. With **memory Routed**, take work from memory. The provider request and response happen outside the database transaction; `DESTINATION_ASSIGNED` does not mean a request was sent or accepted. |
+| **4. Claim and dispatch — Routed and the provider worker** | With **PostgreSQL Routed**, claim a bounded batch for one destination in descending priority, oldest execution first within a priority, and **commit before dispatch**. With **memory Routed**, take work from memory. The provider request and response happen outside the database transaction; `DESTINATION_ASSIGNED` does not mean a request was sent or accepted. |
 | **5. Complete outbound — Routed** | After the final success or failure and any required handoffs, **PostgreSQL Routed** marks the execution `OUTBOUND_COMPLETE`: recovery should clean up, not dispatch it again. With **memory Routed**, there is no durable outbound completion marker. |
 | **6. Remove sources and finish — Pending, Selected and Routed** | Delete the accepted sources and their ownership links, and clean up multipart membership as needed. Retire the selected snapshot and delete the execution. Where cleanup is staged, `SOURCES_REMOVED` records that the sources are gone but the execution still needs final cleanup. **It is not waiting for a delivery receipt (DLR).** |
 
@@ -25,8 +25,8 @@ row before the commit and no row after it. With **PostgreSQL / memory / PostgreS
 completion, source removal and final execution deletion commit separately. With **memory
 Routed**, Pending deletes the execution and sources together.
 
-**`claim_owner`** is `NULL` when no store instance has claimed the work, or contains the
-claiming store instance's temporary UUID. It is not a provider ID or proof of a send.
+**`claim_owner`** is `NULL` for unclaimed work. A temporary UUID marks an active store claim
+or a deferred dispatch retry pass. It is not a provider ID or proof of a send.
 A new outbound owner clears stale claims during recovery after acquiring the database's
 exclusive outbound lock.
 
@@ -34,6 +34,8 @@ exclusive outbound lock.
 Selection batches and per-destination dispatch windows use
 `sendium.message.selection-batch-size` (default **100**) and available space.
 Assignment and final cleanup are per execution, not per batch.
+Priority applies at each PostgreSQL claim. It does not reorder work already prefetched or
+handed to a provider. Sustained higher-priority traffic can delay lower-priority work.
 
 ## What survives a restart
 
@@ -102,7 +104,9 @@ Unknown/corrupt data fails recovery rather than being skipped or deleted.
   Recovery validates persisted state before admission, but loads payloads into bounded
   runtime windows. A smaller router capacity limits queued plus taken payloads, not the
   number of retained snapshots. A destination blocked on a pre-provider DLR requirement
-  can defer that item and look past it without giving up ownership or saving retry timing.
+  can defer that item and continue claiming other eligible rows. Once unclaimed work is exhausted,
+  deferred work is retried in bounded passes so a still-blocked item does not stall the pass.
+  Deferred claims retain ownership without saving retry timing and are cleared at recovery.
 - **Stable recovery state:** runtime mutations do not overwrite accepted envelopes or
   committed snapshots. A repeated assignment returns the recorded identity and payload;
   conflicting destination or source ownership is rejected. After staged source removal,

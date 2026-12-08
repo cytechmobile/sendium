@@ -165,8 +165,8 @@ CREATE INDEX message_execution_selected_idx
     ON sendium.message_execution (priority DESC, sequence)
     WHERE status = 'SELECTED' AND claim_owner IS NULL;
 CREATE INDEX message_execution_routed_idx
-    ON sendium.message_execution (destination, sequence)
-    WHERE status = 'DESTINATION_ASSIGNED' AND claim_owner IS NULL;
+    ON sendium.message_execution (destination, claim_owner, priority DESC, sequence)
+    WHERE status = 'DESTINATION_ASSIGNED';
 CREATE INDEX message_execution_terminal_idx
     ON sendium.message_execution (execution_id)
     WHERE status IN ('OUTBOUND_COMPLETE', 'SOURCES_REMOVED');
