@@ -3,8 +3,8 @@ package gr.cytech.sendium.core.storage.postgresql;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.DefaultOutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.SelectedRouterStore;
 import gr.cytech.sendium.core.storage.memory.MemoryRoutedWorkStore;
 import gr.cytech.sendium.core.storage.memory.MemorySelectedRouterStore;
@@ -45,7 +45,7 @@ class PostgresqlBackupRestoreIT {
             var flyway = Flyway.configure().dataSource(original).schemas("sendium").defaultSchema("sendium")
                     .locations("classpath:db/sendium/postgresql").load();
             flyway.migrate();
-            WorkId routedId;
+            ExecutionId routedId;
             String receiptId = UUID.randomUUID().toString();
             try (var before = coordinator(original, profile)) {
                 before.start();

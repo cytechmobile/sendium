@@ -3,8 +3,8 @@ package gr.cytech.sendium.core.outbound.consumer;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.DefaultOutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
@@ -166,12 +166,12 @@ class OutboundEmbeddedLifecycleTest {
         }
 
         @Override
-        public void markRouted(SelectionId selection) {
+        public void markRouted(ExecutionId selection) {
             delegate.markRouted(selection);
         }
 
         @Override
-        public void complete(SelectionId selection) {
+        public void complete(ExecutionId selection) {
             delegate.complete(selection);
         }
 

@@ -1,7 +1,7 @@
 package gr.cytech.sendium.core.storage.file;
 
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -23,7 +23,7 @@ class SelectedRecordCodecTest {
     @Test
     void rejectsInvalidSelectedEnvelopeWithoutClassLoading() throws Exception {
         var message = FileSelectedRouterStoreTest.message(1, 2);
-        var original = new Selected<>(new SelectionId(UUID.fromString("abcdef01-0000-0000-0000-000000000001")),
+        var original = new Selected<>(new ExecutionId(UUID.fromString("abcdef01-0000-0000-0000-000000000001")),
                 Set.of(FileSelectedRouterStoreTest.source(1)), message);
         FileSelectedRouterStoreTest.writeSelected(root, original);
         byte[] bytes = Files.readAllBytes(FileSelectedRouterStoreTest.selectedPath(root, original.id()));

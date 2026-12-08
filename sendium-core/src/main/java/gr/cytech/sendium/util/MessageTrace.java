@@ -22,6 +22,7 @@ public final class MessageTrace {
     public static final String EVENT_ROUTING_MISS = "message.routing.miss";
     public static final String EVENT_SUBMITTED = "message.submitted";
     public static final String EVENT_SUBMIT_RESPONSE = "message.submit.response";
+    public static final String EVENT_OUTBOUND_COMPLETED = "message.outbound.completed";
     public static final String[] TRACE_MODE = {"message.trace.mode", TraceMode.NECESSARY.value};
 
     private static final String MISSING = "-";
@@ -36,6 +37,7 @@ public final class MessageTrace {
 
         String serial = value(msg.serial);
         return "serial:" + serial +
+                (msg.executionId == null ? "" : "|executionId:" + msg.executionId) +
                 "|msgId:" + msg.msgId +
                 "|extrid:" + value(msg.extrid) +
                 "|type:" + value(StandardMessage.getType(msg.type)) +

@@ -15,7 +15,7 @@ multipart work before admission. Selection and routing repeat after restart; pro
 can repeat after an ambiguous crash. **`postgresql/postgresql/memory`** additionally restores committed
 selection IDs and full selected payloads without reselection, while routing still repeats.
 **`postgresql/memory/postgresql`** and **`postgresql/postgresql/postgresql`** restore recorded routed
-work IDs, payloads and destinations without rerouting; terminal authorization resumes cleanup only.
+execution IDs, payloads and destinations without rerouting; terminal authorization resumes cleanup only.
 File/PostgreSQL mixes are not selectable.
 See [PostgreSQL Outbound Storage](17-postgresql-outbound-storage.md).
 See [Filesystem Pending Storage](16-filesystem-pending-storage.md) for the as-built file architecture,
@@ -160,8 +160,13 @@ sequenceDiagram
     C->>C: Forget routed record
 ```
 
-- **Identity:** HTTP/SMPP reuse each gateway UUID as its typed `SourceId`. `SelectionId` and `WorkId`
-  identify later steps independently of mutable payloads and provider IDs. Return the actual take handle,
+- **Identity:** HTTP/SMPP return the gateway UUID used as the `SourceId`. One internal `ExecutionId`
+  identifies selection, routing, provider attempts and cleanup independently of mutable payloads and
+  provider IDs. For multipart work, several source IDs can belong to one execution. With
+  `message.trace.mode=all`, `outboundSelection|taken` links source IDs to the execution ID, which also
+  appears in provider message traces and `outboundExecution|complete`. A durable execution retains its
+  ID across restart; work selected again from sources after losing a volatile selection may get a new ID.
+  Return the actual take handle,
   with its updated payload, rather than a reconstructed wrapper; stale returns must not overwrite live work.
 - **Incoming multipart:** `acceptPart` retains each part and its group membership before acknowledgement.
   Memory reassembly publishes prepared work through `OutboundCoordinator.makeSourcesReadyForRouting(originalSourceIds, payload)`.
@@ -170,7 +175,7 @@ sequenceDiagram
   another source binding.
 - **Outgoing multipart:** provider requests and replacements share one routed parent and original source
   set. They are not copied-route branches. No source is removed until all required completion conditions succeed.
-- **Completion:** `complete(workId, stage)` can register an outstanding condition; it does not immediately
+- **Completion:** `complete(executionId, stage)` can register an outstanding condition; it does not immediately
   delete sources. Successful cleanup marks routed work terminal, completes pending sources and selected
   bookkeeping, then forgets routed ownership. Successful steps are remembered for cleanup-only retry.
 - **DLR boundary:** completion waits for required handoff acceptance, not a later handset-delivery receipt.
@@ -358,7 +363,7 @@ Awaiting asynchronous outcomes does not hold a sending slot. Count limits do not
 
 ```mermaid
 flowchart LR
-    parent["Parent WorkId W1<br/>recorded destination A"] --> original["Attempt at A<br/>multipart requests"]
+    parent["Execution E1<br/>recorded destination A"] --> original["Attempt at A<br/>multipart requests"]
     original --> outstanding["Original requests still outstanding"]
     original --> policy{Retry policy}
     policy -->|Same worker| same[Replacement at A]
@@ -461,7 +466,7 @@ existing router/worker startup. A failing coordinated admission never falls back
 | `file/file/file` | Implemented; explicit pending path required | Restore selected work and recorded destinations. |
 | `postgresql/memory/memory` | Implemented; shared PostgreSQL connection required | Recover committed sources; reselect and reroute. |
 | `postgresql/postgresql/memory` | Implemented; shared PostgreSQL connection required | Restore committed selected IDs, complete source membership and payloads; reroute. |
-| `postgresql/memory/postgresql`, `postgresql/postgresql/postgresql` | Implemented; shared PostgreSQL connection required | Restore recorded work identity, destination and routed payload; terminal work resumes cleanup, not sending. |
+| `postgresql/memory/postgresql`, `postgresql/postgresql/postgresql` | Implemented; shared PostgreSQL connection required | Restore the execution ID, destination and routed payload; terminal work resumes cleanup, not sending. |
 
 Future profiles are not selectable today. Memory remains the non-durable default; file and PostgreSQL profiles
 are opt-in. The DLR subsystem selects its own backend independently: PostgreSQL by default,
@@ -538,7 +543,7 @@ or `postgresql/memory/memory`. The PostgreSQL profile checks committed database 
 and does not create a spool volume; use a dedicated test database as described in the
 [PostgreSQL guide](17-postgresql-outbound-storage.md#packaged-jvm-restart-proof).
 The selected profile checks stable selection IDs under an unmatched routing gate. File-routed profiles
-check stable work IDs and recorded-destination dispatch while current routing points elsewhere.
+check stable execution IDs and recorded-destination dispatch while current routing points elsewhere.
 Gate changes use explicit replacement rather than depending on bind-mount file-watch delivery.
 The simulator sends DLRs after final replacement and required correlation handoffs; provider acceptance
 is not treated as receipt delivery. All cases finish the recovered multipart group and check provider

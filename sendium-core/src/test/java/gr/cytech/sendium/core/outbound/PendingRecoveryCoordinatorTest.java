@@ -125,7 +125,7 @@ class PendingRecoveryCoordinatorTest {
     @Test
     void unfinishedMemoryRoutedWorkReselectsAndReroutesOriginalPendingContentAfterRestart() throws Exception {
         var message = message("accepted", null);
-        OutboundWork.SelectionId previous;
+        OutboundWork.ExecutionId previous;
         try (var before = new Harness()) {
             before.coordinator.start();
             before.coordinator.accept(source(message), message);

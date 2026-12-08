@@ -1,10 +1,9 @@
 package gr.cytech.sendium.core.storage.file;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.file.PendingTerminalCodec.Intent;
 import gr.cytech.sendium.core.storage.file.RoutedRecordCodec.StoredWork;
@@ -252,7 +251,7 @@ public final class PendingSpool implements AutoCloseable {
         var selections = new HashSet<UUID>();
         try {
             for (SourceId source : sources) {
-                Optional<SelectionId> selectedOwner = index.selectedOwner(source);
+                Optional<ExecutionId> selectedOwner = index.selectedOwner(source);
                 if (selectedOwner.isPresent()) {
                     Selected<StandardMessage> selected = readSelected(selectedPath(selectedOwner.orElseThrow()));
                     if (!sources.containsAll(selected.sources())) {
@@ -263,7 +262,7 @@ public final class PendingSpool implements AutoCloseable {
                 }
                 var routed = index.routedOwner(source);
                 if (routed.isPresent()) {
-                    StoredWork work = readRouted(routedPath(routed.orElseThrow().work()));
+                    StoredWork work = readRouted(routedPath(routed.orElseThrow()));
                     if (!sources.containsAll(work.sources()) || !Files.exists(routedTerminalPath(work.work().id()), LinkOption.NOFOLLOW_LINKS)) {
                         throw new OutboundStorageException(PENDING, OutboundStorageException.Reason.INVALID_TRANSITION,
                                 "pendingCompletion|error|reason:routedWorkNotTerminalOrIncomplete");
@@ -301,7 +300,7 @@ public final class PendingSpool implements AutoCloseable {
                 }
             }
             for (UUID selection : selections) {
-                SelectionId id = new SelectionId(selection);
+                ExecutionId id = new ExecutionId(selection);
                 Selected<StandardMessage> selected = readSelected(selectedPath(id));
                 Files.delete(selectedPath(id));
                 index.removeSelected(id, selected.sources());
@@ -509,11 +508,11 @@ public final class PendingSpool implements AutoCloseable {
                     }
                 }
                 for (UUID selection : intent.selections()) {
-                    Files.deleteIfExists(selectedPath(new SelectionId(selection)));
+                    Files.deleteIfExists(selectedPath(new ExecutionId(selection)));
                 }
                 for (UUID work : intent.routedWork()) {
-                    Files.deleteIfExists(routedPath(new WorkId(work)));
-                    Files.deleteIfExists(routedTerminalPath(new WorkId(work)));
+                    Files.deleteIfExists(routedPath(new ExecutionId(work)));
+                    Files.deleteIfExists(routedTerminalPath(new ExecutionId(work)));
                 }
                 terminal.finish(intent.id());
             });
@@ -555,7 +554,7 @@ public final class PendingSpool implements AutoCloseable {
             validateRoutedSources(record, completed);
             try {
                 index.addRouted(record, completed);
-                index.unscheduleSelected(record.work().selection());
+                index.unscheduleSelected(record.work().id());
             } catch (IOException failure) {
                 throw routedFailure("ownershipRebuildFailed", failure);
             }
@@ -620,7 +619,7 @@ public final class PendingSpool implements AutoCloseable {
 
     private void validateIntentSources(Intent intent) {
         for (UUID work : intent.routedWork()) {
-            WorkId id = new WorkId(work);
+            ExecutionId id = new ExecutionId(work);
             Path path = routedPath(id);
             if (Files.exists(path, LinkOption.NOFOLLOW_LINKS) && !intent.sources().containsAll(readRouted(path).sources())) {
                 throw routedFailure("incompleteCleanupAuthorization", null);
@@ -631,7 +630,7 @@ public final class PendingSpool implements AutoCloseable {
             }
         }
         for (UUID selection : intent.selections()) {
-            Path path = selectedPath(new SelectionId(selection));
+            Path path = selectedPath(new ExecutionId(selection));
             if (Files.exists(path, LinkOption.NOFOLLOW_LINKS) && !intent.sources().containsAll(readSelected(path).sources())) {
                 throw unavailable("selectedCleanup|error|reason:incompleteAuthorization", null);
             }
@@ -647,30 +646,30 @@ public final class PendingSpool implements AutoCloseable {
         }
     }
 
-    synchronized Optional<SelectionId> selectedOwner(SourceId source) {
+    synchronized Optional<ExecutionId> selectedOwner(SourceId source) {
         // A routed record retains its selection identity even with a volatile selected backend.
         return multipartIndex(() -> {
-            Optional<SelectionId> selected = index.selectedOwner(source);
-            return selected.isPresent() ? selected : index.routedOwner(source).map(FolderPendingIndex.RoutedOwner::selection);
+            Optional<ExecutionId> selected = index.selectedOwner(source);
+            return selected.isPresent() ? selected : index.routedOwner(source);
         });
     }
 
-    synchronized List<SelectionId> selectedCandidates(int limit) {
+    synchronized List<ExecutionId> selectedCandidates(int limit) {
         return multipartIndex(() -> index.selectedReady(limit));
     }
 
-    synchronized void unscheduleSelected(SelectionId id) {
+    synchronized void unscheduleSelected(ExecutionId id) {
         multipartIndex(() -> {
             index.unscheduleSelected(id);
             return null;
         });
     }
 
-    synchronized boolean selectedScheduled(SelectionId id) {
+    synchronized boolean selectedScheduled(ExecutionId id) {
         return multipartIndex(() -> index.selectedScheduled(id));
     }
 
-    synchronized Optional<Selected<StandardMessage>> findSelected(SelectionId id) {
+    synchronized Optional<Selected<StandardMessage>> findSelected(ExecutionId id) {
         requireReady();
         Path path = selectedPath(id);
         if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
@@ -782,38 +781,29 @@ public final class PendingSpool implements AutoCloseable {
         });
     }
 
-    synchronized Optional<SelectionId> routedSourceOwner(SourceId source) {
-        return routedOperation(() -> index.routedOwner(source).map(FolderPendingIndex.RoutedOwner::selection));
+    synchronized Optional<ExecutionId> routedSourceOwner(SourceId source) {
+        return routedOperation(() -> index.routedOwner(source));
     }
 
-    synchronized Optional<StoredWork> routedForSelection(SelectionId selection) {
-        return routedOperation(() -> {
-            Optional<WorkId> work = index.routedSelection(selection);
-            if (work.isEmpty()) {
-                return Optional.empty();
-            }
-            StoredWork record = readRouted(routedPath(work.orElseThrow()));
-            if (!record.work().selection().equals(selection)) {
-                throw routedFailure("selectionReferenceMismatch", null);
-            }
-            return Optional.of(record);
-        });
+    synchronized Optional<StoredWork> findRouted(ExecutionId id) {
+        return routedOperation(() -> Files.notExists(routedPath(id), LinkOption.NOFOLLOW_LINKS) ?
+                Optional.empty() : Optional.of(readRouted(routedPath(id))));
     }
 
-    synchronized StoredWork routedWork(WorkId id) {
+    synchronized StoredWork routedWork(ExecutionId id) {
         return routedOperation(() -> readRouted(routedPath(id)));
     }
 
-    synchronized Optional<Terminal> routedTerminal(WorkId id) {
+    synchronized Optional<Terminal> routedTerminal(ExecutionId id) {
         return routedOperation(() -> Files.notExists(routedTerminalPath(id), LinkOption.NOFOLLOW_LINKS) ?
                 Optional.empty() : Optional.of(readRoutedTerminal(routedTerminalPath(id))));
     }
 
-    synchronized List<WorkId> routedCandidates(String destination, int limit) {
+    synchronized List<ExecutionId> routedCandidates(String destination, int limit) {
         return routedOperation(() -> index.routedReady(destination, limit));
     }
 
-    synchronized List<WorkId> routedCandidatesAfter(String destination, WorkId after, int limit) {
+    synchronized List<ExecutionId> routedCandidatesAfter(String destination, ExecutionId after, int limit) {
         return routedOperation(() -> index.routedReadyAfter(destination, after, limit));
     }
 
@@ -824,7 +814,7 @@ public final class PendingSpool implements AutoCloseable {
         });
     }
 
-    synchronized List<WorkId> terminalRoutedAfter(WorkId after, int limit) {
+    synchronized List<ExecutionId> terminalRoutedAfter(ExecutionId after, int limit) {
         return routedOperation(() -> index.terminalRoutedAfter(after, limit));
     }
 
@@ -847,7 +837,7 @@ public final class PendingSpool implements AutoCloseable {
                 throw routedFailure("identityConflict", null);
             }
             index.addRouted(record, false);
-            index.unscheduleSelected(record.work().selection());
+            index.unscheduleSelected(record.work().id());
             routedCount++;
             return null;
         });
@@ -888,12 +878,12 @@ public final class PendingSpool implements AutoCloseable {
                 if (!completed && Files.notExists(sourcePath(source), LinkOption.NOFOLLOW_LINKS)) {
                     throw routedFailure("missingSource", null);
                 }
-                Optional<SelectionId> selected = index.selectedOwner(source);
-                if (selected.isPresent() && !selected.orElseThrow().equals(record.work().selection())) {
+                Optional<ExecutionId> selected = index.selectedOwner(source);
+                if (selected.isPresent() && !selected.orElseThrow().equals(record.work().id())) {
                     throw routedFailure("conflictingSelectedOwner", null);
                 }
             }
-            Path selected = selectedPath(record.work().selection());
+            Path selected = selectedPath(record.work().id());
             if (Files.exists(selected, LinkOption.NOFOLLOW_LINKS) && !readSelected(selected).sources().equals(record.sources())) {
                 throw routedFailure("selectedSourcesMismatch", null);
             }
@@ -934,12 +924,12 @@ public final class PendingSpool implements AutoCloseable {
         }
     }
 
-    private Path routedPath(WorkId work) {
+    private Path routedPath(ExecutionId work) {
         String id = work.value().toString();
         return root.resolve("routed").resolve(id.substring(0, 2)).resolve(id + ".cbor");
     }
 
-    private Path routedTerminalPath(WorkId work) {
+    private Path routedTerminalPath(ExecutionId work) {
         String id = work.value().toString();
         return root.resolve("routed-terminal").resolve(id.substring(0, 2)).resolve(id + ".cbor");
     }
@@ -962,7 +952,7 @@ public final class PendingSpool implements AutoCloseable {
                 "routedRecovery|error|reason:" + reason, cause);
     }
 
-    private Path selectedPath(SelectionId selection) {
+    private Path selectedPath(ExecutionId selection) {
         String id = selection.value().toString();
         return root.resolve("selected").resolve(id.substring(0, 2)).resolve(id + ".cbor");
     }

@@ -1,8 +1,8 @@
 package gr.cytech.sendium.core.storage.file;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
@@ -85,7 +85,7 @@ class FilePendingRouterTest {
     @ParameterizedTest
     @ValueSource(strings = {"queued", "taken", "routed"})
     void restartReselectsOriginalAcceptedSourceRegardlessOfVolatilePhase(String phase) throws Exception {
-        SelectionId previous;
+        ExecutionId previous;
         try (var pending = pending(); var router = new MemorySelectedRouterStore<>(pending, 1)) {
             pending.open();
             router.open();

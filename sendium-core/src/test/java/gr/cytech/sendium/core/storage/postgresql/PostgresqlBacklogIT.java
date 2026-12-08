@@ -59,7 +59,7 @@ class PostgresqlBacklogIT extends PostgresqlStorageITSupport {
                 sources.free();
             }
             explain(connection, evidence, "selected", """
-                    SELECT selection_id, selected_snapshot, priority FROM sendium.message_execution
+                    SELECT execution_id, selected_snapshot, priority FROM sendium.message_execution
                     WHERE status = 'SELECTED' AND claim_owner IS NULL
                     ORDER BY priority DESC, sequence LIMIT 25 FOR UPDATE
                     """);
@@ -86,7 +86,7 @@ class PostgresqlBacklogIT extends PostgresqlStorageITSupport {
             selected.open();
             // Four complete windows, not a capacity-sized reconstruction of the selected backlog.
             for (int batch = 0; batch < 4; batch++) {
-                var taken = new java.util.ArrayList<gr.cytech.sendium.core.outbound.OutboundWork.SelectionId>();
+                var taken = new java.util.ArrayList<gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId>();
                 for (int item = 0; item < 25; item++) {
                     taken.add(selected.take(Duration.ZERO).orElseThrow().id());
                 }
@@ -101,7 +101,7 @@ class PostgresqlBacklogIT extends PostgresqlStorageITSupport {
                 assertThat(taken.destination()).isEqualTo("eligible");
                 var completed = routed.complete(taken.id());
                 pending.complete(completed.sources());
-                routed.forget(completed.selection());
+                routed.forget(completed.id());
             }
             assertThat(routed.take("eligible", Duration.ZERO)).isEmpty();
             // Completion/forget inspect one retained snapshot each, in addition to the refill.
@@ -153,11 +153,11 @@ class PostgresqlBacklogIT extends PostgresqlStorageITSupport {
                      """);
              var execution = connection.prepareStatement("""
                      INSERT INTO sendium.message_execution
-                         (selection_id, priority, eligible_at, status, selected_snapshot, work_id, destination, routed_snapshot)
-                     VALUES (?, 2, ?, ?, ?, ?, ?, ?)
+                         (execution_id, priority, eligible_at, status, selected_snapshot, destination, routed_snapshot)
+                     VALUES (?, 2, ?, ?, ?, ?, ?)
                      """);
              var membership = connection.prepareStatement(
-                     "INSERT INTO sendium.message_execution_source (selection_id, source_id) VALUES (?, ?)")) {
+                     "INSERT INTO sendium.message_execution_source (execution_id, source_id) VALUES (?, ?)")) {
             connection.setAutoCommit(false);
             int ready = 0;
             int routed = 0;
@@ -178,9 +178,8 @@ class PostgresqlBacklogIT extends PostgresqlStorageITSupport {
                 execution.setObject(2, PostgresqlPendingMessageStore.timestamp(eligible ? Instant.EPOCH : Instant.now().plusSeconds(86400)));
                 execution.setString(3, isReady ? "ACCEPTED" : isSelected ? "SELECTED" : "DESTINATION_ASSIGNED");
                 execution.setBytes(4, isSelected ? snapshot : null);
-                execution.setObject(5, stage == 2 ? new UUID(2, index) : null);
-                execution.setString(6, stage == 2 ? ++routed <= 100 ? "eligible" : "blocked" : null);
-                execution.setBytes(7, stage == 2 ? snapshot : null);
+                execution.setString(5, stage == 2 ? ++routed <= 100 ? "eligible" : "blocked" : null);
+                execution.setBytes(6, stage == 2 ? snapshot : null);
                 execution.addBatch();
                 membership.setObject(1, selection);
                 membership.setObject(2, id.value());

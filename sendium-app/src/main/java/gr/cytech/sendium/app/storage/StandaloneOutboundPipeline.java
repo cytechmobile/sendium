@@ -5,7 +5,7 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.DefaultOutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.PendingMessageStore;
@@ -28,6 +28,7 @@ import gr.cytech.sendium.routing.OutgoingWorkerManager;
 import gr.cytech.sendium.routing.RoutingLookupResult;
 import gr.cytech.sendium.routing.StandardOutboundDispatch;
 import gr.cytech.sendium.routing.StandardRoutingManager;
+import gr.cytech.sendium.util.MessageTrace;
 import io.agroal.api.AgroalDataSource;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.agroal.DataSource;
@@ -61,6 +62,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 /** Standalone-only assembly; importing sendium-core never starts these processors. */
 @ApplicationScoped
@@ -80,7 +82,7 @@ public class StandaloneOutboundPipeline implements HealthCheck {
     private final Object schedulingLock = new Object();
     private boolean stopping;
     private String processorFailure;
-    private final Map<WorkId, StandardOutboundDispatch.ProviderExecution> executions = new ConcurrentHashMap<>();
+    private final Map<ExecutionId, StandardOutboundDispatch.ProviderExecution> executions = new ConcurrentHashMap<>();
 
     // Resolving profile validates the configured backends before constructing or starting any stage.
     @Produces
@@ -246,7 +248,13 @@ public class StandaloneOutboundPipeline implements HealthCheck {
                     break;
                 }
                 try {
-                    if (dispatch.routeSelected(selected.orElseThrow()).isPresent()) {
+                    var item = selected.orElseThrow();
+                    if (MessageTrace.shouldLog(configuration, MessageTrace.EVENT_ROUTED)) {
+                        logger.info("outboundSelection|taken|executionId:{}|sourceIds:{}", item.id().value(),
+                                item.sources().stream().map(source -> source.value().toString()).sorted()
+                                        .collect(Collectors.joining(",")));
+                    }
+                    if (dispatch.routeSelected(item).isPresent()) {
                         progressed = true;
                     }
                 } catch (Exception failure) {
@@ -298,6 +306,9 @@ public class StandaloneOutboundPipeline implements HealthCheck {
         executions.entrySet().removeIf(entry -> {
             var execution = entry.getValue();
             if (execution.isCompletedSuccessfully()) {
+                if (MessageTrace.shouldLog(configuration, MessageTrace.EVENT_OUTBOUND_COMPLETED)) {
+                    logger.info("outboundExecution|complete|executionId:{}", entry.getKey().value());
+                }
                 return true;
             }
             execution.retryPendingHandoffs();

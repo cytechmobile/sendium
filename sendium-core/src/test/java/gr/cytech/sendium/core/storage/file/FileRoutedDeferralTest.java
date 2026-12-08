@@ -4,10 +4,9 @@ import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.DefaultOutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.RoutedWorkStore;
 import gr.cytech.sendium.core.storage.file.RoutedRecordCodec.StoredWork;
@@ -53,7 +52,7 @@ class FileRoutedDeferralTest {
         try (var coordinator = new DefaultOutboundCoordinator<>(pending, new MemorySelectedRouterStore<>(pending, 32),
                 routed, 2, policy)) {
             coordinator.start();
-            var seen = new HashSet<WorkId>();
+            var seen = new HashSet<ExecutionId>();
             for (int cycle = 0; cycle < 8; cycle++) {
                 var work = coordinator.takeFromRouted("provider", Duration.ZERO);
                 if (work.isPresent()) {
@@ -64,18 +63,18 @@ class FileRoutedDeferralTest {
                 assertThat(active(routed).size()).isLessThanOrEqualTo(2);
                 assertThat(runtimeContexts(coordinator).size()).isLessThanOrEqualTo(2);
             }
-            assertThat(seen).contains(new WorkId(new UUID(0, 40)));
+            assertThat(seen).contains(new ExecutionId(new UUID(0, 40)));
             if (!disabled) {
-                assertThat(seen).contains(new WorkId(new UUID(0, 30)));
+                assertThat(seen).contains(new ExecutionId(new UUID(0, 30)));
                 var next = message(99, true);
                 assertThatThrownBy(() -> coordinator.accept(source(99, 0), next))
                         .isInstanceOf(OutboundStorageException.class);
             } else {
-                assertThat(seen).doesNotContain(new WorkId(new UUID(0, 30)));
+                assertThat(seen).doesNotContain(new ExecutionId(new UUID(0, 30)));
             }
             assertThat(pending.find(source(10, 0))).isPresent();
             assertThat(pending.find(source(20, 0))).isPresent();
-            assertThat(routed.sourcesFor(new WorkId(new UUID(0, 10)))).hasSize(3);
+            assertThat(routed.sourcesFor(new ExecutionId(new UUID(0, 10)))).hasSize(3);
         }
     }
 
@@ -97,7 +96,6 @@ class FileRoutedDeferralTest {
             routed.open();
             var restored = routed.take("provider", Duration.ZERO).orElseThrow();
             assertThat(restored.id()).isEqualTo(original.id());
-            assertThat(restored.selection()).isEqualTo(original.selection());
             assertThat(restored.destination()).isEqualTo("provider");
             assertThat(restored.message().serial).isEqualTo(original.message().serial);
             assertThat(routed.take("other", Duration.ZERO)).isEmpty();
@@ -113,18 +111,18 @@ class FileRoutedDeferralTest {
             seed(pending, 20, 0);
             seed(pending, 30, 0);
             var first = routed.take("provider", Duration.ZERO).orElseThrow();
-            assertThat(first.id()).isEqualTo(new WorkId(new UUID(0, 10)));
+            assertThat(first.id()).isEqualTo(new ExecutionId(new UUID(0, 10)));
             defer(routed, first);
             var middle = routed.take("provider", Duration.ZERO).orElseThrow();
-            assertThat(middle.id()).isEqualTo(new WorkId(new UUID(0, 20)));
+            assertThat(middle.id()).isEqualTo(new ExecutionId(new UUID(0, 20)));
             pending.complete(routed.complete(middle.id()).sources());
-            routed.forget(middle.selection());
+            routed.forget(middle.id());
             seed(pending, 5, 0);
             var later = routed.take("provider", Duration.ZERO).orElseThrow();
-            assertThat(later.id()).isEqualTo(new WorkId(new UUID(0, 30)));
+            assertThat(later.id()).isEqualTo(new ExecutionId(new UUID(0, 30)));
             defer(routed, later);
             var wrapped = routed.take("provider", Duration.ZERO).orElseThrow();
-            assertThat(wrapped.id()).isEqualTo(new WorkId(new UUID(0, 5)));
+            assertThat(wrapped.id()).isEqualTo(new ExecutionId(new UUID(0, 5)));
             defer(routed, wrapped);
             var again = routed.take("provider", Duration.ZERO).orElseThrow();
             assertThat(again.id()).isEqualTo(first.id());
@@ -136,7 +134,7 @@ class FileRoutedDeferralTest {
     @Test
     void unsupportedCustomStoreRejectsDeferral() {
         RoutedWorkStore<StandardMessage> custom = mock(RoutedWorkStore.class, CALLS_REAL_METHODS);
-        var work = new Routed<>(new WorkId(UUID.randomUUID()), new SelectionId(UUID.randomUUID()), "provider", message(1, false));
+        var work = new Routed<>(new ExecutionId(UUID.randomUUID()), "provider", message(1, false));
         assertThatThrownBy(() -> defer(custom, work))
                 .isInstanceOfSatisfying(OutboundStorageException.class,
                         failure -> assertThat(failure.reason()).isEqualTo(OutboundStorageException.Reason.UNSUPPORTED));
@@ -153,8 +151,8 @@ class FileRoutedDeferralTest {
             sources.add(source);
             projection = message;
         }
-        pending.selectedSpool().publishRouted(new StoredWork(new Routed<>(new WorkId(new UUID(0, key)),
-                new SelectionId(new UUID(1, key)), "provider", projection), sources));
+        pending.selectedSpool().publishRouted(new StoredWork(new Routed<>(new ExecutionId(new UUID(0, key)),
+                "provider", projection), sources));
     }
 
     private static OutboundDlrPolicy disabledPolicy() {

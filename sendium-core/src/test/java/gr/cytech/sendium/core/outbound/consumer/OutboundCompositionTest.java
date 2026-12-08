@@ -27,14 +27,13 @@ class OutboundCompositionTest {
 
         var message = new CampaignMessage();
         message.campaignId = "campaign-7";
-        var selection = new OutboundWork.SelectionId(UUID.randomUUID());
+        var selection = new OutboundWork.ExecutionId(UUID.randomUUID());
         var source = new OutboundWork.SourceId(UUID.randomUUID());
         var sources = Set.of(source);
         var selected = new OutboundWork.Selected<>(selection, sources, message);
         var destination = new OutboundWork.Destination<>("custom-provider", selected.message());
         var assignment = new OutboundWork.Assignment<>(selection, sources, destination);
-        var work = new OutboundWork.Routed<>(new OutboundWork.WorkId(UUID.randomUUID()),
-                selection, destination.name(), destination.message());
+        var work = new OutboundWork.Routed<>(selection, destination.name(), destination.message());
         when(router.take(Duration.ZERO)).thenReturn(Optional.of(selected));
         when(routed.record(assignment)).thenReturn(work);
         when(pending.admit(source, message)).thenReturn(source);

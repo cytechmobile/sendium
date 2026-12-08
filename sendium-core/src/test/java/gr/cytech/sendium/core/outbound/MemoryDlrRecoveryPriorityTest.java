@@ -4,8 +4,8 @@ import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.file.FilePendingMessageStore;
@@ -324,7 +324,7 @@ class MemoryDlrRecoveryPriorityTest {
                     projection.binheader = null;
                     projection.reassembledParts = new ArrayList<>(List.of(messages.getFirst().serial, messages.getLast().serial));
                 }
-                routed.record(new Assignment<>(new SelectionId(UUID.randomUUID()),
+                routed.record(new Assignment<>(new ExecutionId(UUID.randomUUID()),
                         messages.stream().map(MemoryDlrRecoveryPriorityTest::source).collect(Collectors.toSet()),
                         new Destination<>(destination, projection)));
             }

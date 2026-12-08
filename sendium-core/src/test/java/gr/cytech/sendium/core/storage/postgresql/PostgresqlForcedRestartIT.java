@@ -203,7 +203,7 @@ class PostgresqlForcedRestartIT extends PostgresqlStorageITSupport {
                 if (cut.ordinal() >= Cut.SELECTION.ordinal()) {
                     harness.coordinator.selectToRouter(1);
                     try (var connection = source.getConnection(); var statement = connection.createStatement();
-                         var rows = statement.executeQuery("SELECT selection_id FROM sendium.message_execution")) {
+                         var rows = statement.executeQuery("SELECT execution_id FROM sendium.message_execution")) {
                         rows.next();
                         Files.writeString(root.resolve("selection-id"), rows.getObject(1, UUID.class).toString());
                     }
@@ -230,7 +230,7 @@ class PostgresqlForcedRestartIT extends PostgresqlStorageITSupport {
                                     harness.pending.complete(completed.sources());
                                 }
                                 if (cut == Cut.SELECTED_CLEANUP) {
-                                    harness.selected.complete(completed.selection());
+                                    harness.selected.complete(completed.id());
                                 }
                             }
                         }

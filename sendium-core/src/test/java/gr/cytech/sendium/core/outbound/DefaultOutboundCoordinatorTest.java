@@ -108,7 +108,7 @@ class DefaultOutboundCoordinatorTest {
         try (var h = new Harness().withMetrics().start()) {
             var delivery = h.delivery();
             h.assertDeliveryOccupancy(1, 1, 1, 0);
-            h.coordinator.complete(new OutboundWork.WorkId(UUID.randomUUID()), new CompletableFuture<>())
+            h.coordinator.complete(new OutboundWork.ExecutionId(UUID.randomUUID()), new CompletableFuture<>())
                     .toCompletableFuture().join();
             assertThat(h.pending.find(delivery.source())).isPresent();
             CompletableFuture<Void> handoff = new CompletableFuture<>();
@@ -325,7 +325,7 @@ class DefaultOutboundCoordinatorTest {
             var second = h.select("second");
             fails(() -> h.coordinator.recordToRouted(second, destination("A", "second")), CAPACITY_EXCEEDED);
             var taken = h.coordinator.takeFromRouted("A", Duration.ZERO).orElseThrow();
-            assertThat(taken.selection()).isEqualTo(first.id());
+            assertThat(taken.id()).isEqualTo(first.id());
             h.coordinator.complete(taken.id(), CompletableFuture.completedStage(null)).toCompletableFuture().join();
             h.coordinator.recordToRouted(second, destination("A", "retry"));
             taken = h.coordinator.takeFromRouted("A", Duration.ZERO).orElseThrow();

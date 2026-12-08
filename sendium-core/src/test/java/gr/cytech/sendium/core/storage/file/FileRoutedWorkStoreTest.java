@@ -3,10 +3,9 @@ package gr.cytech.sendium.core.storage.file;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.RoutedWorkStore;
@@ -52,7 +51,7 @@ class FileRoutedWorkStoreTest {
             routed.open();
             var recovered = routed.take("provider-A", Duration.ZERO).orElseThrow();
             assertThat(recovered.id()).isEqualTo(recorded.id());
-            assertThat(recovered.selection()).isEqualTo(assignment.selection());
+            assertThat(recovered.id()).isEqualTo(assignment.id());
             assertThat(recovered.destination()).isEqualTo("provider-A");
             assertThat(recovered.message().body).isEqualTo("routing-1");
             assertThat(recovered.message().serial).isEqualTo(assignment.destination().message().serial);
@@ -64,7 +63,7 @@ class FileRoutedWorkStoreTest {
     @Test
     void repeatedAssignmentPreservesFirstDestination() throws Exception {
         var assignment = assignment(1, "provider-A");
-        WorkId id;
+        ExecutionId id;
         try (var pending = pending(); var routed = routed(pending, 10, 2)) {
             pending.open();
             routed.open();
@@ -101,7 +100,7 @@ class FileRoutedWorkStoreTest {
 
     @Test
     void terminalMarkerSuppressesDispatchAfterReopen() throws Exception {
-        WorkId id;
+        ExecutionId id;
         try (var pending = pending(); var routed = routed(pending, 1, 2)) {
             pending.open();
             routed.open();
@@ -117,9 +116,9 @@ class FileRoutedWorkStoreTest {
             assertThat(terminalWorkAfter(routed, id, 1)).isEmpty();
             assertThat(routed.take("provider-A", Duration.ZERO)).isEmpty();
             var completed = routed.complete(id);
-            assertThat(completed.selection()).isEqualTo(selection(1));
+            assertThat(completed.id()).isEqualTo(selection(1));
             assertThat(completed.sources()).containsExactly(source(1));
-            assertThatThrownBy(() -> routed.forget(completed.selection())).isInstanceOf(OutboundStorageException.class);
+            assertThatThrownBy(() -> routed.forget(completed.id())).isInstanceOf(OutboundStorageException.class);
             pending.complete(completed.sources());
             assertThat(routed.complete(id)).isEqualTo(completed);
             pending.admit(source(2), message(2));
@@ -141,7 +140,7 @@ class FileRoutedWorkStoreTest {
             routed.record(assignment(2, "provider-A"));
             var next = routed.take("provider-A", Duration.ZERO).orElseThrow();
             pending.complete(routed.complete(next.id()).sources());
-            routed.forget(next.selection());
+            routed.forget(next.id());
         }
     }
 
@@ -170,7 +169,7 @@ class FileRoutedWorkStoreTest {
             pending.open();
             routed.open();
             for (int i = 1; i <= 140; i++) {
-                assertThat(routed.record(assignment(i, "provider-A")).id()).isEqualTo(new WorkId(new UUID(0, i)));
+                assertThat(routed.record(assignment(i, "provider-A")).id()).isEqualTo(selection(i));
             }
             assertThat(active(routed)).isEmpty();
             try (var directories = Files.walk(root.resolve("derived/routed/destinations"))) {
@@ -180,13 +179,13 @@ class FileRoutedWorkStoreTest {
                     }
                 }
             }
-            var completed = new HashSet<WorkId>();
+            var completed = new HashSet<ExecutionId>();
             for (int i = 0; i < 140; i++) {
                 var work = routed.take("provider-A", Duration.ZERO).orElseThrow();
                 assertThat(completed.add(work.id())).isTrue();
                 var terminal = routed.complete(work.id());
                 pending.complete(terminal.sources());
-                routed.forget(terminal.selection());
+                routed.forget(terminal.id());
                 assertThat(active(routed).size()).isLessThanOrEqualTo(2);
             }
             assertThat(pending.sourcesAfter(null, 1)).isEmpty();
@@ -199,7 +198,7 @@ class FileRoutedWorkStoreTest {
             pending.open();
             routed.open();
             pending.admit(source(1), message(1));
-            Path reference = root.resolve("derived/routed/selections");
+            Path reference = root.resolve("derived/routed/owners");
             Files.createDirectories(reference.getParent());
             Files.writeString(reference, "injected index failure after authoritative commit");
             assertThatThrownBy(() -> routed.record(assignment(1, "provider-A"))).isInstanceOf(OutboundStorageException.class);
@@ -211,7 +210,7 @@ class FileRoutedWorkStoreTest {
             pending.open();
             routed.open();
             var work = routed.take("provider-A", Duration.ZERO).orElseThrow();
-            assertThat(work.selection()).isEqualTo(selection(1));
+            assertThat(work.id()).isEqualTo(selection(1));
             assertThat(work.message().body).isEqualTo("routing-1");
             assertThat(routed.take("provider-A", Duration.ZERO)).isEmpty();
         }
@@ -229,7 +228,7 @@ class FileRoutedWorkStoreTest {
             var taken = routed.take("provider-A", Duration.ZERO).orElseThrow();
             assertThatThrownBy(() -> pending.complete(Set.of(source(1)))).isInstanceOf(OutboundStorageException.class);
             taken.message().body = "runtime retry";
-            assertThatThrownBy(() -> routed.release(new Routed<>(taken.id(), taken.selection(), taken.destination(), taken.message())))
+            assertThatThrownBy(() -> routed.release(new Routed<>(taken.id(), taken.destination(), taken.message())))
                     .isInstanceOf(OutboundStorageException.class);
             routed.release(taken);
             routed.release(taken);
@@ -243,7 +242,7 @@ class FileRoutedWorkStoreTest {
 
     @Test
     void interruptedForgetRetainsAuthorizationThroughTerminalDeletion() throws Exception {
-        WorkId id;
+        ExecutionId id;
         try (var pending = pending(); var routed = routed(pending, 10, 2)) {
             pending.open();
             routed.open();
@@ -283,7 +282,7 @@ class FileRoutedWorkStoreTest {
         }
         for (int i = 1; i <= count; i++) {
             var assignment = assignment(i, "provider-A");
-            writeRecord(root, new Routed<>(new WorkId(new UUID(0, i)), assignment.selection(), "provider-A", assignment.destination().message()),
+            writeRecord(root, new Routed<>(assignment.id(), "provider-A", assignment.destination().message()),
                     assignment.sources());
         }
     }
@@ -291,7 +290,7 @@ class FileRoutedWorkStoreTest {
     @ParameterizedTest
     @ValueSource(strings = {"truncated", "unexpectedEntry", "terminalMismatch"})
     void corruptCommittedRoutedStateFailsClosed(String corruption) throws Exception {
-        WorkId id;
+        ExecutionId id;
         try (var pending = pending(); var routed = routed(pending, 10, 2)) {
             pending.open();
             routed.open();
@@ -310,7 +309,8 @@ class FileRoutedWorkStoreTest {
             var mapper = new CBORMapper();
             Path marker = stagePath(root, "routed-terminal", id);
             var node = (tools.jackson.databind.node.ObjectNode) mapper.readTree(Files.readAllBytes(marker));
-            node.put("selectionId", selection(2).value().toString());
+            var sources = node.putArray("sources");
+            sources.add(source(2).value().toString());
             Files.write(marker, mapper.writeValueAsBytes(node));
         }
         try (var pending = pending(); var routed = routed(pending, 10, 2)) {
@@ -325,9 +325,8 @@ class FileRoutedWorkStoreTest {
     static void writeRecord(Path root, Routed<StandardMessage> work, Set<SourceId> sources) throws Exception {
         var mapper = new CBORMapper();
         var node = mapper.createObjectNode();
-        node.put("schemaVersion", 1);
-        node.put("workId", work.id().value().toString());
-        node.put("selectionId", work.selection().value().toString());
+        node.put("schemaVersion", 2);
+        node.put("executionId", work.id().value().toString());
         var array = node.putArray("sources");
         sources.forEach(source -> array.add(source.value().toString()));
         node.put("destination", work.destination());
@@ -348,9 +347,9 @@ class FileRoutedWorkStoreTest {
     }
 
     @SuppressWarnings("unchecked")
-    private static List<WorkId> terminalWorkAfter(RoutedWorkStore<StandardMessage> routed, WorkId after, int limit) throws Exception {
+    private static List<ExecutionId> terminalWorkAfter(RoutedWorkStore<StandardMessage> routed, ExecutionId after, int limit) throws Exception {
         try {
-            return (List<WorkId>) routed.getClass().getMethod("terminalWorkAfter", WorkId.class, int.class).invoke(routed, after, limit);
+            return (List<ExecutionId>) routed.getClass().getMethod("terminalWorkAfter", ExecutionId.class, int.class).invoke(routed, after, limit);
         } catch (NoSuchMethodException baseline) {
             return List.of();
         }
@@ -366,7 +365,7 @@ class FileRoutedWorkStoreTest {
         return new FilePendingMessageStore(root, 200);
     }
 
-    static Path stagePath(Path root, String namespace, WorkId id) {
+    static Path stagePath(Path root, String namespace, ExecutionId id) {
         return root.resolve(namespace).resolve(id.value().toString().substring(0, 2)).resolve(id.value() + ".cbor");
     }
 
@@ -380,8 +379,8 @@ class FileRoutedWorkStoreTest {
         return new Assignment<>(selection(value), Set.of(source(value)), new Destination<>(destination, message));
     }
 
-    static SelectionId selection(int value) {
-        return new SelectionId(new UUID(1, value));
+    static ExecutionId selection(int value) {
+        return new ExecutionId(new UUID(1, value));
     }
 
     static SourceId source(int value) {

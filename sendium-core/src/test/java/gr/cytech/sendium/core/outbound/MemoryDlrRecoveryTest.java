@@ -4,9 +4,8 @@ import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.file.FilePendingMessageStore;
 import gr.cytech.sendium.core.storage.file.FileRoutedWorkStore;
 import gr.cytech.sendium.core.storage.memory.MemorySelectedRouterStore;
@@ -135,7 +134,7 @@ class MemoryDlrRecoveryTest {
                 var part = parts.get(i);
                 part.binheader = "0500037F03%02X".formatted(i + 1);
                 pending.admitPart(source(part), part, Duration.ofMinutes(1));
-                routed.record(new Assignment<>(new SelectionId(UUID.randomUUID()), Set.of(source(part)),
+                routed.record(new Assignment<>(new ExecutionId(UUID.randomUUID()), Set.of(source(part)),
                         new Destination<>("provider", part)));
             }
         }
@@ -230,7 +229,7 @@ class MemoryDlrRecoveryTest {
             assertThat(duplicateMembership.duplicate()).isTrue();
             first.binheader = null;
             first.reassembledParts = new ArrayList<>(List.of(first.serial, second.serial));
-            routed.record(new Assignment<>(new SelectionId(UUID.randomUUID()),
+            routed.record(new Assignment<>(new ExecutionId(UUID.randomUUID()),
                     Set.of(source(first), source(second), source(duplicate)), new Destination<>("provider", first)));
         }
         var owner = new MemoryDlrReservations(3);
@@ -294,13 +293,13 @@ class MemoryDlrRecoveryTest {
                 pending.admit(source(message), message);
             }
             var sources = messages.stream().map(MemoryDlrRecoveryTest::source).collect(Collectors.toSet());
-            var work = routed.record(new Assignment<>(new SelectionId(UUID.randomUUID()), sources,
+            var work = routed.record(new Assignment<>(new ExecutionId(UUID.randomUUID()), sources,
                     new Destination<>(destination, messages.getFirst())));
             return new Seed(work.id(), messages.stream().map(MemoryDlrRecoveryTest::source).toList());
         }
     }
 
-    private record Seed(WorkId work, List<SourceId> sources) { }
+    private record Seed(ExecutionId work, List<SourceId> sources) { }
 
     private final class Harness implements AutoCloseable {
         private final FilePendingMessageStore pending = spy(new FilePendingMessageStore(root, 10));

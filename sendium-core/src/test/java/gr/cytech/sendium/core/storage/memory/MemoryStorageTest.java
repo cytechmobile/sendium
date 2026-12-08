@@ -1,8 +1,8 @@
 package gr.cytech.sendium.core.storage.memory;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
@@ -336,7 +336,7 @@ class MemoryStorageTest {
                 stores.pending.admit(source(), message("item-" + i, i % 4));
             }
             Set<SourceId> seen = ConcurrentHashMap.newKeySet();
-            Set<SelectionId> selections = ConcurrentHashMap.newKeySet();
+            Set<ExecutionId> selections = ConcurrentHashMap.newKeySet();
             var jobs = new ArrayList<java.util.concurrent.Future<?>>();
             for (int worker = 0; worker < 4; worker++) {
                 jobs.add(executor.submit(() -> {

@@ -16,6 +16,7 @@ class MessageTraceTest {
     void identifiersIncludeSafeSupportContext() {
         StandardMessage message = new StandardMessage();
         message.serial = "gw-1";
+        message.executionId = java.util.UUID.fromString("12345678-0000-0000-0000-000000000001");
         message.msgId = 17;
         message.extrid = "provider-message-1";
         message.type = StandardMessage.MSG_DLR;
@@ -46,6 +47,7 @@ class MessageTraceTest {
 
         assertThat(trace).contains(
                 "serial:gw-1",
+                "|executionId:12345678-0000-0000-0000-000000000001",
                 "|msgId:17",
                 "|extrid:provider-message-1",
                 "|type:l",

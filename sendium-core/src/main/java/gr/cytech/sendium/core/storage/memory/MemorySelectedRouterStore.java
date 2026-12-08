@@ -1,8 +1,8 @@
 package gr.cytech.sendium.core.storage.memory;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.SelectedRouterStore;
@@ -32,7 +32,7 @@ public final class MemorySelectedRouterStore<M extends StandardMessage> implemen
     private final PendingSelectionSource<M> pending;
     private final int capacity;
     private final Clock clock;
-    private final Map<SelectionId, Entry<M>> records = new HashMap<>();
+    private final Map<ExecutionId, Entry<M>> records = new HashMap<>();
     private final ArrayDeque<Entry<M>> ready = new ArrayDeque<>();
     private State state = State.NEW;
     private int routingSlots;
@@ -193,7 +193,7 @@ public final class MemorySelectedRouterStore<M extends StandardMessage> implemen
     }
 
     @Override
-    public void markRouted(SelectionId selection) {
+    public void markRouted(ExecutionId selection) {
         Objects.requireNonNull(selection, "selection");
         pending.selectionLock().lock();
         try {
@@ -215,7 +215,7 @@ public final class MemorySelectedRouterStore<M extends StandardMessage> implemen
     }
 
     @Override
-    public void complete(SelectionId selection) {
+    public void complete(ExecutionId selection) {
         Objects.requireNonNull(selection, "selection");
         pending.selectionLock().lock();
         try {
@@ -260,7 +260,7 @@ public final class MemorySelectedRouterStore<M extends StandardMessage> implemen
         pending.requireReady(Role.ROUTER_QUEUE);
     }
 
-    private Entry<M> requireEntry(SelectionId selection) {
+    private Entry<M> requireEntry(ExecutionId selection) {
         Entry<M> entry = records.get(selection);
         if (entry == null) {
             throw invalid("Unknown selection");
@@ -289,14 +289,14 @@ public final class MemorySelectedRouterStore<M extends StandardMessage> implemen
     }
 
     private static final class Entry<M extends StandardMessage> {
-        private final SelectionId id;
+        private final ExecutionId id;
         private final Set<SourceId> sources;
         private M message;
         private Phase phase = Phase.QUEUED;
         private Selected<M> inFlight;
         private Selected<M> lastReturned;
 
-        private Entry(SelectionId id, Set<SourceId> sources, M message) {
+        private Entry(ExecutionId id, Set<SourceId> sources, M message) {
             this.id = id;
             this.sources = sources;
             this.message = message;

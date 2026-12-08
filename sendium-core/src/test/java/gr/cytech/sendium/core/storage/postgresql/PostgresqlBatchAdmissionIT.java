@@ -217,7 +217,7 @@ class PostgresqlBatchAdmissionIT extends PostgresqlStorageITSupport {
             assertThat(outcomes.get(1).failure()).isNull();
             assertThat(pending.find(original)).isEmpty();
             assertThat(pending.find(peer.source())).isPresent();
-            routed.forget(assignment.selection());
+            routed.forget(assignment.id());
         }
     }
 

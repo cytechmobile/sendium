@@ -292,7 +292,7 @@ final class PostgresqlMultipartStore {
         try {
             try (var statement = connection.prepareStatement("""
                     INSERT INTO sendium.message_execution
-                        (selection_id, priority, eligible_at, original_sources, assembled) VALUES (?, ?, ?, ?, ?)
+                        (execution_id, priority, eligible_at, original_sources, assembled) VALUES (?, ?, ?, ?, ?)
                     """)) {
                 statement.setObject(1, execution);
                 statement.setInt(2, message.priority);
@@ -303,14 +303,14 @@ final class PostgresqlMultipartStore {
             }
             if (identity == null) {
                 try (var statement = connection.prepareStatement(
-                        "INSERT INTO sendium.message_execution_source (selection_id, source_id) VALUES (?, ?)")) {
+                        "INSERT INTO sendium.message_execution_source (execution_id, source_id) VALUES (?, ?)")) {
                     statement.setObject(1, execution);
                     statement.setObject(2, ordered.getFirst().value());
                     statement.executeUpdate();
                 }
             } else {
                 try (var statement = connection.prepareStatement("""
-                        INSERT INTO sendium.message_execution_source (selection_id, source_id)
+                        INSERT INTO sendium.message_execution_source (execution_id, source_id)
                         SELECT ?, source_id FROM sendium.multipart_member WHERE group_id = ? AND original_source = ANY (?)
                         """)) {
                     statement.setObject(1, execution);
@@ -376,8 +376,8 @@ final class PostgresqlMultipartStore {
                 LEFT JOIN sendium.message_execution_source me ON me.source_id = m.source_id
                 LEFT JOIN sendium.message_execution_source oe ON oe.source_id = o.source_id
                 WHERE o.original_source <> o.source_id OR m.ordinal > g.total
-                    OR me.selection_id IS DISTINCT FROM oe.selection_id
-                    OR (me.selection_id IS NOT NULL AND NOT g.closed)
+                    OR me.execution_id IS DISTINCT FROM oe.execution_id
+                    OR (me.execution_id IS NOT NULL AND NOT g.closed)
                 UNION ALL
                 SELECT 1 FROM sendium.multipart_group g WHERE NOT EXISTS (
                     SELECT 1 FROM sendium.multipart_member m WHERE m.group_id = g.group_id)
@@ -392,9 +392,9 @@ final class PostgresqlMultipartStore {
             }
         }
         try (var statement = connection.prepareStatement("""
-                SELECT e.selection_id, e.original_sources, e.assembled, e.priority, m.source_id
-                FROM sendium.message_execution e JOIN sendium.message_execution_source m USING (selection_id)
-                WHERE e.original_sources IS NOT NULL AND e.status <> 'SOURCES_REMOVED' ORDER BY e.selection_id
+                SELECT e.execution_id, e.original_sources, e.assembled, e.priority, m.source_id
+                FROM sendium.message_execution e JOIN sendium.message_execution_source m USING (execution_id)
+                WHERE e.original_sources IS NOT NULL AND e.status <> 'SOURCES_REMOVED' ORDER BY e.execution_id
                 """)) {
             statement.setFetchSize(100);
             UUID previous = null;
@@ -402,7 +402,7 @@ final class PostgresqlMultipartStore {
             UUID group = null;
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    UUID execution = rows.getObject("selection_id", UUID.class);
+                    UUID execution = rows.getObject("execution_id", UUID.class);
                     if (!execution.equals(previous)) {
                         originals = originals(rows);
                         var message = originalParts(connection, originals, rows.getBoolean("assembled")).getFirst();
@@ -482,7 +482,7 @@ final class PostgresqlMultipartStore {
 
     private static UUID owner(Connection connection, SourceId source) throws SQLException {
         try (var statement = connection.prepareStatement(
-                "SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ?")) {
+                "SELECT execution_id FROM sendium.message_execution_source WHERE source_id = ?")) {
             statement.setObject(1, source.value());
             try (var row = statement.executeQuery()) {
                 return row.next() ? row.getObject(1, UUID.class) : null;

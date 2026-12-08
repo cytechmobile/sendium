@@ -244,6 +244,8 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
     public int type;
     public String body;
     public String serial;
+    /** Runtime correlation only; restored from the owning execution before routing or dispatch. */
+    public transient UUID executionId;
     public String message_center;
     public String owner_id;
     public String systemId;

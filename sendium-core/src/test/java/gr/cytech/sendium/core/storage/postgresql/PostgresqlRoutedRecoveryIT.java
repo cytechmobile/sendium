@@ -4,9 +4,8 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.DefaultOutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.SelectedRouterStore;
 import gr.cytech.sendium.core.storage.memory.MemorySelectedRouterStore;
 import org.junit.jupiter.api.Test;
@@ -31,7 +30,7 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
     void unknownCommitReturnsOriginalWork() throws Exception {
         var faults = configure(new FaultDataSource());
         Assignment<StandardMessage> assignment;
-        WorkId committed;
+        ExecutionId committed;
         try (var pending = new PostgresqlPendingMessageStore(faults, 1);
              var routed = new PostgresqlRoutedWorkStore(pending, 1)) {
             pending.open();
@@ -73,7 +72,7 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
              var routed = new PostgresqlRoutedWorkStore(pending, 1)) {
             pending.open();
             routed.open();
-            assertThat(routed.record(assignment).selection()).isEqualTo(assignment.selection());
+            assertThat(routed.record(assignment).id()).isEqualTo(assignment.id());
         }
     }
 
@@ -145,7 +144,7 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
 
     @Test
     void corruptionBeyondInitialDestinationWindowRejectsStartup() throws Exception {
-        WorkId last = null;
+        ExecutionId last = null;
         try (var pending = new PostgresqlPendingMessageStore(dataSource, 4);
              var routed = new PostgresqlRoutedWorkStore(pending, 4, 1)) {
             pending.open();
@@ -155,7 +154,7 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
             }
         }
         try (var connection = dataSource.getConnection(); var statement = connection.prepareStatement(
-                "UPDATE sendium.message_execution SET routed_snapshot = ? WHERE work_id = ?")) {
+                "UPDATE sendium.message_execution SET routed_snapshot = ? WHERE execution_id = ?")) {
             statement.setBytes(1, new byte[]{0});
             statement.setObject(2, last.value());
             assertThat(statement.executeUpdate()).isOne();
@@ -169,7 +168,7 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void multipartRoutedRecoveryRetainsAndCleansDuplicates(boolean durableSelected) throws Exception {
-        WorkId id;
+        ExecutionId id;
         Set<SourceId> sources;
         try (var pending = new PostgresqlPendingMessageStore(dataSource, 3);
              SelectedRouterStore<StandardMessage> selected = durableSelected ?
@@ -228,7 +227,7 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
             assertReason(() -> pending.admit(source, message(source, "too early")), INVALID_TRANSITION);
             pending.complete(completed.sources());
             assertThat(count("message_source")).isZero();
-            routed.forget(completed.selection());
+            routed.forget(completed.id());
             // Once every stage has forgotten this identity, normal acceptance can use it again.
             pending.admit(source, message(source, "new lifetime"));
             assertThat(pending.find(source).orElseThrow().body).isEqualTo("new lifetime");
@@ -262,7 +261,7 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
     @Test
     void corruptedCleanupReceiptCannotDeleteUnrelatedAcceptedWork() throws Exception {
         SourceId unrelated;
-        WorkId completedId;
+        ExecutionId completedId;
         try (var pending = new PostgresqlPendingMessageStore(dataSource, 2);
              var routed = new PostgresqlRoutedWorkStore(pending, 2)) {
             pending.open();
@@ -275,7 +274,7 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
             pending.admit(unrelated, message(unrelated, "must survive"));
         }
         try (var connection = dataSource.getConnection(); var statement = connection.prepareStatement("""
-                UPDATE sendium.message_execution SET cleanup_sources = array_append(cleanup_sources, ?) WHERE work_id = ?
+                UPDATE sendium.message_execution SET cleanup_sources = array_append(cleanup_sources, ?) WHERE execution_id = ?
                 """)) {
             statement.setObject(1, unrelated.value());
             statement.setObject(2, completedId.value());
@@ -290,7 +289,7 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
 
     @Test
     void routedRefillHydratesOnlyFreeDestinationSlots() throws Exception {
-        WorkId last;
+        ExecutionId last;
         try (var pending = new PostgresqlPendingMessageStore(dataSource, 3);
              var routed = new PostgresqlRoutedWorkStore(pending, 3, 1)) {
             pending.open();
@@ -304,7 +303,7 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
             pending.open();
             routed.open();
             try (var connection = dataSource.getConnection(); var statement = connection.prepareStatement(
-                    "UPDATE sendium.message_execution SET routed_snapshot = ? WHERE work_id = ?")) {
+                    "UPDATE sendium.message_execution SET routed_snapshot = ? WHERE execution_id = ?")) {
                 statement.setBytes(1, new byte[]{0});
                 statement.setObject(2, last.value());
                 statement.executeUpdate();
@@ -328,14 +327,14 @@ class PostgresqlRoutedRecoveryIT extends PostgresqlStorageITSupport {
         var source = source();
         var message = message(source, body);
         pending.admit(source, message);
-        return new Assignment<>(new SelectionId(UUID.randomUUID()), Set.of(source), new Destination<>("provider", message));
+        return new Assignment<>(new ExecutionId(UUID.randomUUID()), Set.of(source), new Destination<>("provider", message));
     }
 
-    private static WorkId retainedWork() throws Exception {
+    private static ExecutionId retainedWork() throws Exception {
         try (var connection = dataSource.getConnection(); var statement = connection.createStatement();
-             var row = statement.executeQuery("SELECT work_id FROM sendium.message_execution WHERE status = 'DESTINATION_ASSIGNED'")) {
+             var row = statement.executeQuery("SELECT execution_id FROM sendium.message_execution WHERE status = 'DESTINATION_ASSIGNED'")) {
             assertThat(row.next()).isTrue();
-            return new WorkId(row.getObject(1, UUID.class));
+            return new ExecutionId(row.getObject(1, UUID.class));
         }
     }
 

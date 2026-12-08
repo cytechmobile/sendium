@@ -1,6 +1,6 @@
 package gr.cytech.sendium.core.storage.postgresql;
 
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -71,7 +71,7 @@ class PostgresqlSelectedWindowIT extends PostgresqlStorageITSupport {
         for (var failure : new FaultDataSource.Failure[]{FaultDataSource.Failure.BEFORE_COMMIT, FaultDataSource.Failure.AFTER_COMMIT}) {
             var faults = configure(new FaultDataSource());
             var source = source();
-            SelectionId id;
+            ExecutionId id;
             try (var pending = new PostgresqlPendingMessageStore(faults, 1);
                  var selected = new PostgresqlSelectedRouterStore(pending, 1)) {
                 pending.open();
@@ -101,8 +101,8 @@ class PostgresqlSelectedWindowIT extends PostgresqlStorageITSupport {
         }
     }
 
-    private static java.util.List<SelectionId> selectFive() throws Exception {
-        var ids = new ArrayList<SelectionId>();
+    private static java.util.List<ExecutionId> selectFive() throws Exception {
+        var ids = new ArrayList<ExecutionId>();
         try (var pending = new PostgresqlPendingMessageStore(dataSource, 5);
              var selected = new PostgresqlSelectedRouterStore(pending, 5)) {
             pending.open();
@@ -119,9 +119,9 @@ class PostgresqlSelectedWindowIT extends PostgresqlStorageITSupport {
         return ids;
     }
 
-    private static void corruptSnapshot(SelectionId id) throws Exception {
+    private static void corruptSnapshot(ExecutionId id) throws Exception {
         try (var connection = dataSource.getConnection(); var statement = connection.prepareStatement(
-                "UPDATE sendium.message_execution SET selected_snapshot = ? WHERE selection_id = ?")) {
+                "UPDATE sendium.message_execution SET selected_snapshot = ? WHERE execution_id = ?")) {
             statement.setBytes(1, new byte[]{0});
             statement.setObject(2, id.value());
             assertThat(statement.executeUpdate()).isOne();

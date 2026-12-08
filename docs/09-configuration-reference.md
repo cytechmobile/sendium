@@ -121,7 +121,7 @@ Acceptance follows commit; startup reconciliation precedes admission. Memory sel
 selection on restart. With `router-queue.backend=postgresql`, committed selected IDs, payloads and
 complete source ownership restore without reselection; runtime release mutations do not overwrite
 the committed restart snapshot. With memory routed storage, routing repeats after restart.
-With `routed-work.backend=postgresql`, committed work IDs, destinations and routed payloads restore
+With `routed-work.backend=postgresql`, committed execution IDs, destinations and routed payloads restore
 without rerouting; these assignments outrank selected scheduling. Terminal authorization resumes cleanup
 without resending. Workers hydrate at most `selection-batch-size` queued plus taken messages per requested
 destination; pre-provider deferral advances bounded traversal past blocked work.

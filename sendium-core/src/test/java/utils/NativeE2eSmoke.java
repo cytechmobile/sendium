@@ -1105,11 +1105,10 @@ public class NativeE2eSmoke {
     private static Map<String, String> stageSources(String container, String namespace) throws Exception {
         var identities = new TreeMap<String, String>();
         if (POSTGRESQL_PENDING) {
-            String identity = namespace.equals("routed") ? "e.work_id" : "e.selection_id";
             try (var connection = postgresqlConnection();
                  var statement = connection.prepareStatement(
-                         "SELECT m.source_id, " + identity + " FROM sendium.message_execution e " +
-                                 "JOIN sendium.message_execution_source m USING (selection_id) WHERE e.status = ?")) {
+                         "SELECT m.source_id, e.execution_id FROM sendium.message_execution e " +
+                                 "JOIN sendium.message_execution_source m USING (execution_id) WHERE e.status = ?")) {
                 statement.setQueryTimeout(5);
                 statement.setString(1, namespace.equals("routed") ? "DESTINATION_ASSIGNED" : "SELECTED");
                 try (var rows = statement.executeQuery()) {
@@ -1132,7 +1131,7 @@ public class NativeE2eSmoke {
             byte[] bytes = read.getInputStream().readAllBytes();
             require(read.waitFor(10, TimeUnit.SECONDS) && read.exitValue() == 0, "Cannot read stage record");
             var node = mapper.readTree(bytes);
-            String identity = node.required(namespace.equals("routed") ? "workId" : "selectionId").textValue();
+            String identity = node.required(namespace.equals("routed") ? "executionId" : "selectionId").textValue();
             for (var source : node.required("sources")) {
                 require(identities.put(source.textValue(), identity) == null, "Conflicting stage identity probe");
             }

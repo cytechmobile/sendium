@@ -2,8 +2,8 @@ package gr.cytech.sendium.core.outbound;
 
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.RoutedWorkStore;
 import gr.cytech.sendium.core.storage.SelectedRouterStore;
 import gr.cytech.sendium.core.storage.file.FilePendingMessageStore;
@@ -100,7 +100,7 @@ class ForcedStageRestartTest {
             }
             var work = recovered.coordinator.takeFromRouted("old-provider", Duration.ZERO).orElseThrow();
             if (profile.endsWith("file")) {
-                assertThat(work.id()).isEqualTo(new WorkId(UUID.fromString(Files.readString(root.resolve("work-id")))));
+                assertThat(work.id()).isEqualTo(new ExecutionId(UUID.fromString(Files.readString(root.resolve("work-id")))));
             }
             Files.writeString(root.resolve("provider-effects"), "submitted\n", StandardOpenOption.APPEND);
             assertThat(Files.readAllLines(root.resolve("provider-effects"))).containsExactly("submitted", "submitted");

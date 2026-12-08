@@ -4,11 +4,10 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Completed;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStage.Role;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
@@ -66,10 +65,9 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
     private final OutboundDlrPolicy dlrPolicy;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
-    private final Map<SelectionId, Context<M>> selections = new HashMap<>();
+    private final Map<ExecutionId, Context<M>> selections = new HashMap<>();
     private final Map<SourceId, Context<M>> sourceSelections = new HashMap<>();
-    private final Map<WorkId, Execution<M>> executions = new HashMap<>();
-    private final Set<Execution<M>> pendingReturns = new HashSet<>();
+    private final Set<RoutedExecution<M>> pendingReturns = new HashSet<>();
     private final Map<String, OutboundDlrPolicy.BlockReason> blockedDestinations = new HashMap<>();
     private final int recoveryBatchSize;
     private final Clock recoveryClock;
@@ -233,19 +231,19 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         if (!(routed instanceof FileRoutedWorkStore) && !(routed instanceof PostgresqlRoutedWorkStore)) {
             return;
         }
-        WorkId after = null;
+        ExecutionId after = null;
         while (true) {
-            List<WorkId> page = routed instanceof FileRoutedWorkStore fileRouted ?
+            List<ExecutionId> page = routed instanceof FileRoutedWorkStore fileRouted ?
                     fileRouted.terminalWorkAfter(after, recoveryBatchSize) :
                     ((PostgresqlRoutedWorkStore) routed).terminalWorkAfter(after, recoveryBatchSize);
             if (page.isEmpty()) {
                 return;
             }
-            for (WorkId id : page) {
+            for (ExecutionId id : page) {
                 Completed completed = routed.complete(id);
                 pending.complete(completed.sources());
-                router.complete(completed.selection());
-                routed.forget(completed.selection());
+                router.complete(completed.id());
+                routed.forget(completed.id());
                 after = id;
             }
         }
@@ -595,7 +593,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
                 requireRunning(Role.ROUTED_WORK);
                 var returns = pendingReturns.iterator();
                 while (returns.hasNext()) {
-                    Execution<M> execution = returns.next();
+                    RoutedExecution<M> execution = returns.next();
                     if (execution.deferring) {
                         routed.defer(execution.take);
                         retireDeferred(execution);
@@ -608,7 +606,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
                 Optional<Routed<M>> next = routed.take(destination, Duration.ZERO);
                 if (next.isPresent()) {
                     Routed<M> taken = next.orElseThrow();
-                    Execution<M> execution;
+                    RoutedExecution<M> execution;
                     try {
                         execution = registerTaken(taken);
                     } catch (RuntimeException failure) {
@@ -661,7 +659,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
     }
 
     @Override
-    public Optional<Consumer<M>> providerPreparation(WorkId work) {
+    public Optional<Consumer<M>> providerPreparation(ExecutionId work) {
         Objects.requireNonNull(work, "dlrProvider|error|reason:missingWork");
         if (dlrPolicy == OutboundDlrPolicy.UNRESTRICTED) {
             return Optional.empty();
@@ -694,17 +692,17 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
             dlrPolicy.prepareProvider(message.serial, required, context.dlrSources);
             context.blockedReason = null;
             if (!required.isEmpty()) {
-                blockedDestinations.remove(executions.get(context.workId).destination);
+                blockedDestinations.remove(context.routedExecution.destination);
             }
         } catch (OutboundDlrPolicy.Blocked blocked) {
-            String destination = executions.get(context.workId).destination;
+            String destination = context.routedExecution.destination;
             if (context.blockedReason != blocked.blockReason() && blockedDestinations.get(destination) != blocked.blockReason()) {
                 if (blocked.blockReason() == OutboundDlrPolicy.BlockReason.DISABLED) {
-                    logger.warn("dlrProvider|blocked|workId:{}|gatewayMsgId:{}|reason:disabled|action:enableDlrHandling",
-                            context.workId.value(), MessageTrace.value(message.serial));
+                    logger.warn("dlrProvider|blocked|executionId:{}|gatewayMsgId:{}|reason:disabled|action:enableDlrHandling",
+                            context.id.value(), MessageTrace.value(message.serial));
                 } else {
-                    logger.warn("dlrProvider|blocked|workId:{}|gatewayMsgId:{}|reason:{}|requiredSources:{}|maxTrackedSubmissions:{}|action:{}",
-                            context.workId.value(), MessageTrace.value(message.serial), blocked.blockReason(),
+                    logger.warn("dlrProvider|blocked|executionId:{}|gatewayMsgId:{}|reason:{}|requiredSources:{}|maxTrackedSubmissions:{}|action:{}",
+                            context.id.value(), MessageTrace.value(message.serial), blocked.blockReason(),
                             blocked.required(), blocked.maximum(),
                             blocked.blockReason() == OutboundDlrPolicy.BlockReason.MAXIMUM_TOO_SMALL ?
                                     "increaseMaxTrackedSubmissions" : "waitForCapacity");
@@ -734,7 +732,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         lock.lock();
         try {
             requireActive(Role.ROUTED_WORK);
-            Execution<M> execution = execution(taken.id());
+            RoutedExecution<M> execution = execution(taken.id());
             if (execution.context.finishing) {
                 throw invalid(Role.ROUTED_WORK, "Terminal work cannot be redispatched");
             }
@@ -754,7 +752,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         }
     }
 
-    private void retireDeferred(Execution<M> execution) {
+    private void retireDeferred(RoutedExecution<M> execution) {
         execution.take = null;
         execution.exposed = false;
         execution.deferring = false;
@@ -762,14 +760,13 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
             // Durable ownership can be reconstructed on the next take. Keeping these contexts
             // would gradually hydrate the entire backlog despite the bounded store window.
             var context = execution.context;
-            executions.remove(context.workId);
             context.sources.forEach(sourceSelections::remove);
             selections.remove(context.id);
         }
     }
 
     @Override
-    public CompletionStage<Void> complete(WorkId id, CompletionStage<Void> requiredHandoff) {
+    public CompletionStage<Void> complete(ExecutionId id, CompletionStage<Void> requiredHandoff) {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(requiredHandoff, "requiredHandoff");
         Context<M> context;
@@ -777,11 +774,14 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         lock.lock();
         try {
             requireActive(Role.ROUTED_WORK);
-            Execution<M> execution = executions.get(id);
-            if (execution == null) {
+            context = selections.get(id);
+            if (context == null) {
                 return CompletableFuture.completedStage(null);
             }
-            context = execution.context;
+            RoutedExecution<M> execution = context.routedExecution;
+            if (execution == null) {
+                throw invalid(Role.ROUTED_WORK, "outboundCompletion|error|reason:executionNotAssigned|executionId:" + id.value());
+            }
             if (!context.finishing && (execution.take == null || !execution.exposed)) {
                 throw invalid(Role.ROUTED_WORK, "Completion requires a destination take");
             }
@@ -799,7 +799,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
     }
 
     @Override
-    public CompletionStage<Void> discard(SelectionId id, CompletionStage<Void> requiredHandoff) {
+    public CompletionStage<Void> discard(ExecutionId id, CompletionStage<Void> requiredHandoff) {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(requiredHandoff, "requiredHandoff");
         Context<M> context;
@@ -870,24 +870,24 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
             // Cache before any uncertain deletion so a retry never infers requirements from absence.
             identifyDlrSources(context);
         }
-        if (context.workId != null && !context.destinationCompleted) {
+        if (context.routedExecution != null && !context.destinationCompleted) {
             Completed completed;
             if (pending instanceof PostgresqlPendingMessageStore postgresqlPending &&
                     router instanceof PostgresqlSelectedRouterStore postgresqlSelected &&
                     routed instanceof PostgresqlRoutedWorkStore postgresqlRouted) {
-                completed = postgresqlRouted.completeAndForget(context.workId, context.id, context.sources,
+                completed = postgresqlRouted.completeAndForget(context.id, context.sources,
                         postgresqlPending, postgresqlSelected);
                 context.pendingCompleted = true;
                 context.selectedCompleted = true;
                 context.routedForgotten = true;
             } else {
-                completed = routed.complete(context.workId);
+                completed = routed.complete(context.id);
             }
-            if (!completed.selection().equals(context.id) || !completed.sources().equals(context.sources)) {
+            if (!completed.id().equals(context.id) || !completed.sources().equals(context.sources)) {
                 throw invalid(Role.ROUTED_WORK, "Completion does not match owned source identities");
             }
             context.destinationCompleted = true;
-            executions.get(context.workId).take = null;
+            context.routedExecution.take = null;
         }
         if (!context.pendingCompleted) {
             pending.complete(context.sources);
@@ -897,14 +897,12 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
             router.complete(context.id);
             context.selectedCompleted = true;
         }
-        if (context.workId != null && !context.routedForgotten) {
+        if (context.routedExecution != null && !context.routedForgotten) {
             routed.forget(context.id);
             context.routedForgotten = true;
         }
         dlrPolicy.releaseOutbound(context.sources, context.dlrSources == null ? Set.of() : context.dlrSources);
-        if (context.workId != null) {
-            pendingReturns.remove(executions.remove(context.workId));
-        }
+        pendingReturns.remove(context.routedExecution);
         context.sources.forEach(sourceSelections::remove);
         selections.remove(context.id);
     }
@@ -948,8 +946,9 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
                     context.routingTaken = false;
                 }
             }
-            for (Execution<M> execution : executions.values()) {
-                if (execution.take != null) {
+            for (Context<M> context : selections.values()) {
+                RoutedExecution<M> execution = context.routedExecution;
+                if (execution != null && execution.take != null) {
                     routed.release(execution.take);
                     execution.take = null;
                 }
@@ -969,7 +968,6 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
             lifecycle = Lifecycle.CLOSED;
             selections.clear();
             sourceSelections.clear();
-            executions.clear();
             pendingReturns.clear();
             blockedDestinations.clear();
             if (failure != null) {
@@ -1036,58 +1034,51 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         throw (Error) failure;
     }
 
-    private Execution<M> registerAssignment(Context<M> context, Routed<M> result) {
-        if (!result.selection().equals(context.id) || !result.destination().equals(context.assignment.destination().name()) ||
-                (context.workId != null && !context.workId.equals(result.id()))) {
-            throw invalid(Role.ROUTED_WORK, "Recorded work does not match the routing intent");
+    private RoutedExecution<M> registerAssignment(Context<M> context, Routed<M> result) {
+        if (!result.id().equals(context.id) || !result.destination().equals(context.assignment.destination().name())) {
+            throw invalid(Role.ROUTED_WORK, "outboundAssignment|error|reason:routingIntentMismatch|executionId:" + context.id.value());
         }
-        Execution<M> existing = executions.get(result.id());
-        if (existing != null) {
-            if (existing.context != context || !existing.destination.equals(result.destination())) {
-                throw invalid(Role.ROUTED_WORK, "Work identity is already owned by another assignment");
-            }
-            return existing;
+        if (context.routedExecution == null) {
+            context.routedExecution = new RoutedExecution<>(context, result.destination());
         }
-        Execution<M> execution = new Execution<>(context, result.destination());
-        executions.put(result.id(), execution);
-        context.workId = result.id();
-        return execution;
+        return context.routedExecution;
     }
 
-    private Execution<M> registerTaken(Routed<M> taken) {
-        Execution<M> execution = executions.get(taken.id());
-        if (execution == null && (routed instanceof FileRoutedWorkStore || routed instanceof PostgresqlRoutedWorkStore) &&
-                !selections.containsKey(taken.selection())) {
+    private RoutedExecution<M> registerTaken(Routed<M> taken) {
+        Context<M> context = selections.get(taken.id());
+        if (context == null && (routed instanceof FileRoutedWorkStore || routed instanceof PostgresqlRoutedWorkStore)) {
             Set<SourceId> sources = routed instanceof FileRoutedWorkStore fileRouted ? fileRouted.sourcesFor(taken.id()) :
                     ((PostgresqlRoutedWorkStore) routed).sourcesFor(taken.id());
-            Context<M> restored = new Context<>(new Selected<>(taken.selection(), sources, taken.message()));
+            Context<M> restored = new Context<>(new Selected<>(taken.id(), sources, taken.message()));
             for (SourceId source : restored.sources) {
                 if (sourceSelections.containsKey(source)) {
                     throw invalid(Role.ROUTED_WORK, "routedRecovery|error|reason:conflictingRuntimeOwner");
                 }
             }
-            restored.workId = taken.id();
             restored.markedRouted = true;
+            restored.routedExecution = new RoutedExecution<>(restored, taken.destination());
             selections.put(restored.id, restored);
             restored.sources.forEach(source -> sourceSelections.put(source, restored));
-            execution = new Execution<>(restored, taken.destination());
-            executions.put(taken.id(), execution);
+            context = restored;
         }
+        if (context == null) {
+            throw invalid(Role.ROUTED_WORK, "outboundDispatch|error|reason:unknownExecution|executionId:" + taken.id().value());
+        }
+        RoutedExecution<M> execution = context.routedExecution;
         if (execution == null) {
-            Context<M> context = context(taken.selection());
-            if (context.assignment == null || context.workId != null) {
-                throw invalid(Role.ROUTED_WORK, "No routing intent owns this work");
+            if (context.assignment == null) {
+                throw invalid(Role.ROUTED_WORK, "outboundDispatch|error|reason:noRoutingIntent|executionId:" + taken.id().value());
             }
             execution = registerAssignment(context, taken);
         }
-        if (!execution.context.id.equals(taken.selection()) || !execution.destination.equals(taken.destination()) ||
+        if (!execution.destination.equals(taken.destination()) ||
                 execution.take != null || execution.context.finishing) {
             throw invalid(Role.ROUTED_WORK, "Destination store returned work already owned by another lifecycle step");
         }
         return execution;
     }
 
-    private Context<M> context(SelectionId id) {
+    private Context<M> context(ExecutionId id) {
         Context<M> context = selections.get(Objects.requireNonNull(id, "selection"));
         if (context == null) {
             throw invalid(Role.ROUTER_QUEUE, "Selection is not owned by this coordinator");
@@ -1095,12 +1086,12 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         return context;
     }
 
-    private Execution<M> execution(WorkId id) {
-        Execution<M> execution = executions.get(Objects.requireNonNull(id, "work"));
-        if (execution == null) {
-            throw invalid(Role.ROUTED_WORK, "Work is not owned by this coordinator");
+    private RoutedExecution<M> execution(ExecutionId id) {
+        Context<M> context = selections.get(Objects.requireNonNull(id, "id"));
+        if (context == null || context.routedExecution == null) {
+            throw invalid(Role.ROUTED_WORK, "outboundDispatch|error|reason:executionNotOwned|executionId:" + id.value());
         }
-        return execution;
+        return context.routedExecution;
     }
 
     private void requireRunning(Role role) {
@@ -1151,13 +1142,13 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
     }
 
     private static final class Context<M extends StandardMessage> {
-        private final SelectionId id;
+        private final ExecutionId id;
         private final Set<SourceId> sources;
         private Selected<M> routingTake;
         private Selected<M> lastRoutingReturn;
         private boolean routingTaken;
         private Assignment<M> assignment;
-        private WorkId workId;
+        private RoutedExecution<M> routedExecution;
         private boolean markedRouted;
         private boolean finishing;
         private boolean handoffAccepted;
@@ -1175,7 +1166,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         }
     }
 
-    private static final class Execution<M extends StandardMessage> {
+    private static final class RoutedExecution<M extends StandardMessage> {
         private final Context<M> context;
         private final String destination;
         private Routed<M> take;
@@ -1183,7 +1174,7 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
         private boolean exposed;
         private boolean deferring;
 
-        private Execution(Context<M> context, String destination) {
+        private RoutedExecution(Context<M> context, String destination) {
             this.context = context;
             this.destination = destination;
         }

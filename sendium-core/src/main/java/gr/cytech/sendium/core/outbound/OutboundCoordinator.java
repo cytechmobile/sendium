@@ -2,11 +2,10 @@ package gr.cytech.sendium.core.outbound;
 
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.pending.MultipartMembership;
 import gr.cytech.sendium.core.storage.pending.PendingMultipartRecovery;
 
@@ -95,7 +94,7 @@ public interface OutboundCoordinator<M extends StandardMessage> extends AutoClos
      * Legacy/external ownership remains unchanged when empty; selected managed modes must
      * explicitly compose a coordinator that supplies their enforcement.
      */
-    default Optional<Consumer<M>> providerPreparation(WorkId work) {
+    default Optional<Consumer<M>> providerPreparation(ExecutionId id) {
         return Optional.empty();
     }
 
@@ -114,14 +113,14 @@ public interface OutboundCoordinator<M extends StandardMessage> extends AutoClos
      * completes after work completion and pending/selected cleanup. Duplicate callbacks are harmless,
      * including after cleanup, and may never complete unrelated work.
      */
-    CompletionStage<Void> complete(WorkId work, CompletionStage<Void> requiredHandoff);
+    CompletionStage<Void> complete(ExecutionId id, CompletionStage<Void> requiredHandoff);
 
     /**
      * Terminal filter rejection/drop before a destination exists, with the same handoff rule as complete.
      * A routing miss is not terminal and must instead return to the router. Routed selections cannot
      * be discarded through this operation.
      */
-    CompletionStage<Void> discard(SelectionId selection, CompletionStage<Void> requiredHandoff);
+    CompletionStage<Void> discard(ExecutionId id, CompletionStage<Void> requiredHandoff);
 
     /**
      * After beginShutdown and application-owned drain/stop/join, returns unfinished work to its owning stage and

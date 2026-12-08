@@ -3,8 +3,8 @@ package gr.cytech.sendium.app.storage;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.Test;
@@ -62,7 +62,7 @@ class PostgresqlRoutedProfileTest {
             var profile = new MessageStorageProfile("postgresql", selectedBackend, "postgresql");
             var config = new SmallRyeConfigBuilder().build();
             var source = new SourceId(UUID.randomUUID());
-            WorkId id;
+            ExecutionId id;
             try (var before = StandaloneOutboundPipeline.coordinator(
                     profile, config, null, OutboundDlrPolicy.UNRESTRICTED, database.source)) {
                 var message = new StandardMessage();

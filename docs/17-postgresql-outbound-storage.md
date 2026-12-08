@@ -13,7 +13,7 @@ The statuses below are internal checkpoints in `message_execution`, not delivery
 |---|---|
 | **1. Accept — Pending** | Save the original submission in `message_source`; for ordinary work, create an `ACCEPTED` execution and link it to the source. **Commit before** returning HTTP `202` or SMPP success. Ordinary submissions can share a transaction (up to 100 requests, with a 100 ms collection window). Held and multipart submissions use a direct transaction; a part can be accepted before its execution exists. |
 | **2. Select — Pending supplies inputs; Selected holds the prepared message** | Read eligible work and source payloads, assembling multipart content if needed. With **PostgreSQL Selected**, save and claim `SELECTED` snapshots in one bounded batch transaction, then publish them to the runtime queue. With **memory Selected**, Pending still reads and claims work in PostgreSQL, but the prepared snapshot stays in memory. |
-| **3. Assign a destination — Routed** | Routing rules run in the application. With **PostgreSQL Routed**, save the work ID, destination and payload as `DESTINATION_ASSIGNED`, with **one commit per assignment**. With **memory Routed**, the assignment stays in memory. |
+| **3. Assign a destination — Routed** | Routing rules run in the application. With **PostgreSQL Routed**, save the destination and payload on the same execution row as `DESTINATION_ASSIGNED`, with **one commit per assignment**. With **memory Routed**, the assignment stays in memory. |
 | **4. Claim and dispatch — Routed and the provider worker** | With **PostgreSQL Routed**, read and claim a bounded batch for one destination and **commit before dispatch**. With **memory Routed**, take work from memory. The provider request and response happen outside the database transaction; `DESTINATION_ASSIGNED` does not mean a request was sent or accepted. |
 | **5. Complete outbound — Routed** | After the final success or failure and any required handoffs, **PostgreSQL Routed** marks the execution `OUTBOUND_COMPLETE`: recovery should clean up, not dispatch it again. With **memory Routed**, there is no durable outbound completion marker. |
 | **6. Remove sources and finish — Pending, Selected and Routed** | Delete the accepted sources and their ownership links, and clean up multipart membership as needed. Retire the selected snapshot and delete the execution. Where cleanup is staged, `SOURCES_REMOVED` records that the sources are gone but the execution still needs final cleanup. **It is not waiting for a delivery receipt (DLR).** |
@@ -86,8 +86,8 @@ SMPP `STATUS_SYSERR`; capacity maps to HTTP 503 / SMPP `STATUS_THROTTLED`.
 
 `message_source` holds full accepted envelopes using the existing versioned CBOR format.
 `message_execution` records the execution checkpoints, and `message_execution_source` links
-every owned source, including duplicates. A `SelectionId` alone does not mean a selected
-snapshot has been committed.
+every owned source, including duplicates. The `execution_id` key remains the same through selection,
+assignment and cleanup. An execution ID alone does not mean a selected snapshot has been committed.
 `multipart_group` / `multipart_member` retain matching identity, original/duplicate membership,
 closure and exact seconds/nanoseconds deadlines. Publication closes a group and binds every
 retained contributing source atomically. Complete groups assemble originals in ordinal order;

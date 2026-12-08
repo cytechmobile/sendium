@@ -3,10 +3,9 @@ package gr.cytech.sendium.core.storage.memory;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Completed;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.RoutedWorkStore;
 import io.micrometer.core.instrument.Gauge;
@@ -19,7 +18,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.UnaryOperator;
@@ -39,9 +37,8 @@ public final class MemoryRoutedWorkStore<M extends StandardMessage> implements R
     private final Condition changed = lock.newCondition();
     private final int capacity;
     private final UnaryOperator<M> snapshots;
-    private final Map<SelectionId, Entry<M>> selections = new HashMap<>();
-    private final Map<SourceId, SelectionId> sourceOwners = new HashMap<>();
-    private final Map<WorkId, Entry<M>> work = new HashMap<>();
+    private final Map<SourceId, ExecutionId> sourceOwners = new HashMap<>();
+    private final Map<ExecutionId, Entry<M>> work = new HashMap<>();
     private final Map<String, ArrayDeque<Entry<M>>> ready = new HashMap<>();
     private State state = State.NEW;
     private MeterRegistry metrics;
@@ -126,7 +123,7 @@ public final class MemoryRoutedWorkStore<M extends StandardMessage> implements R
         lock.lock();
         try {
             requireReady();
-            Entry<M> existing = selections.get(assignment.selection());
+            Entry<M> existing = work.get(assignment.id());
             if (existing != null) {
                 if (!existing.sources.equals(assignment.sources()) ||
                         !existing.destination.equals(assignment.destination().name())) {
@@ -137,14 +134,13 @@ public final class MemoryRoutedWorkStore<M extends StandardMessage> implements R
             if (assignment.sources().stream().anyMatch(sourceOwners::containsKey)) {
                 throw invalid("A source already belongs to another routed selection");
             }
-            if (selections.size() >= capacity) {
+            if (work.size() >= capacity) {
                 throw new OutboundStorageException(Role.ROUTED_WORK, CAPACITY_EXCEEDED, "Memory routed selection capacity reached");
             }
-            Entry<M> entry = new Entry<>(new WorkId(UUID.randomUUID()), assignment.selection(), assignment.sources(),
+            Entry<M> entry = new Entry<>(assignment.id(), assignment.sources(),
                     assignment.destination().name(), snapshot(assignment.destination().message()));
             final Routed<M> result = projection(entry, entry.original);
-            selections.put(entry.selection, entry);
-            entry.sources.forEach(source -> sourceOwners.put(source, entry.selection));
+            entry.sources.forEach(source -> sourceOwners.put(source, entry.id));
             work.put(entry.id, entry);
             enqueue(entry);
             count(entry, Phase.QUEUED, 1);
@@ -219,7 +215,7 @@ public final class MemoryRoutedWorkStore<M extends StandardMessage> implements R
     }
 
     @Override
-    public Completed complete(WorkId id) {
+    public Completed complete(ExecutionId id) {
         Objects.requireNonNull(id, "id");
         lock.lock();
         try {
@@ -231,7 +227,7 @@ public final class MemoryRoutedWorkStore<M extends StandardMessage> implements R
             if (entry.phase != Phase.TAKEN) {
                 throw invalid("Only taken destination work can complete");
             }
-            entry.completed = new Completed(entry.selection, entry.sources);
+            entry.completed = new Completed(entry.id, entry.sources);
             entry.phase = Phase.COMPLETED;
             count(entry, Phase.TAKEN, -1);
             count(entry, Phase.COMPLETED, 1);
@@ -245,12 +241,12 @@ public final class MemoryRoutedWorkStore<M extends StandardMessage> implements R
     }
 
     @Override
-    public void forget(SelectionId id) {
+    public void forget(ExecutionId id) {
         Objects.requireNonNull(id, "id");
         lock.lock();
         try {
             requireReady();
-            Entry<M> entry = selections.get(id);
+            Entry<M> entry = work.get(id);
             if (entry == null) {
                 return;
             }
@@ -259,7 +255,6 @@ public final class MemoryRoutedWorkStore<M extends StandardMessage> implements R
             }
             work.remove(entry.id);
             entry.sources.forEach(sourceOwners::remove);
-            selections.remove(id);
             count(entry, Phase.COMPLETED, -1);
         } finally {
             lock.unlock();
@@ -271,7 +266,6 @@ public final class MemoryRoutedWorkStore<M extends StandardMessage> implements R
         lock.lock();
         try {
             state = State.CLOSED;
-            selections.clear();
             sourceOwners.clear();
             work.clear();
             ready.clear();
@@ -287,7 +281,7 @@ public final class MemoryRoutedWorkStore<M extends StandardMessage> implements R
     }
 
     private Routed<M> projection(Entry<M> entry, M message) {
-        return new Routed<>(entry.id, entry.selection, entry.destination, snapshot(message));
+        return new Routed<>(entry.id, entry.destination, snapshot(message));
     }
 
     private M snapshot(M message) {
@@ -310,7 +304,7 @@ public final class MemoryRoutedWorkStore<M extends StandardMessage> implements R
         }
     }
 
-    private Entry<M> requireEntry(WorkId id) {
+    private Entry<M> requireEntry(ExecutionId id) {
         Entry<M> entry = work.get(id);
         if (entry == null) {
             throw invalid("Unknown routed work");
@@ -346,8 +340,7 @@ public final class MemoryRoutedWorkStore<M extends StandardMessage> implements R
     }
 
     private static final class Entry<M extends StandardMessage> {
-        private final WorkId id;
-        private final SelectionId selection;
+        private final ExecutionId id;
         private final Set<SourceId> sources;
         private final String destination;
         private final M original;
@@ -357,9 +350,8 @@ public final class MemoryRoutedWorkStore<M extends StandardMessage> implements R
         private Routed<M> inFlight;
         private Routed<M> lastReturned;
 
-        private Entry(WorkId id, SelectionId selection, Set<SourceId> sources, String destination, M original) {
+        private Entry(ExecutionId id, Set<SourceId> sources, String destination, M original) {
             this.id = id;
-            this.selection = selection;
             this.sources = sources;
             this.destination = destination;
             this.original = original;

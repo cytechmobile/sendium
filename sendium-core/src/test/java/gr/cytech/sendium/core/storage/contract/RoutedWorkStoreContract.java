@@ -3,7 +3,7 @@ package gr.cytech.sendium.core.storage.contract;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.PendingMessageStore;
@@ -26,10 +26,11 @@ abstract class RoutedWorkStoreContract {
     abstract Stores createStores(int pendingCapacity, int routedCapacity);
 
     @Test
-    void assignmentRetryPreservesWorkIdentity() throws Exception {
+    void assignmentAndRetryPreserveExecutionId() throws Exception {
         try (var stores = createStores(1, 1)) {
             var assignment = assignment(stores, 1, "A");
             var recorded = stores.routed.record(assignment);
+            assertThat(recorded.id()).isEqualTo(assignment.id());
             assertThat(stores.routed.record(assignment).id()).isEqualTo(recorded.id());
             assertThat(stores.routed.take("A", Duration.ZERO).orElseThrow().id()).isEqualTo(recorded.id());
             assertThat(stores.routed.take("A", Duration.ZERO)).isEmpty();
@@ -55,7 +56,7 @@ abstract class RoutedWorkStoreContract {
         try (var stores = createStores(1, 2)) {
             var assignment = assignment(stores, 1, "A");
             var recorded = stores.routed.record(assignment);
-            var conflict = new Assignment<>(assignment.selection(), assignment.sources(),
+            var conflict = new Assignment<>(assignment.id(), assignment.sources(),
                     new Destination<>("B", assignment.destination().message()));
             assertThatThrownBy(() -> stores.routed.record(conflict))
                     .isInstanceOfSatisfying(OutboundStorageException.class,
@@ -89,9 +90,9 @@ abstract class RoutedWorkStoreContract {
             assertThat(stores.pending.find(first.sources().iterator().next())).isPresent();
             stores.routed.complete(taken.id());
             stores.pending.complete(first.sources());
-            stores.routed.forget(first.selection());
+            stores.routed.forget(first.id());
             stores.routed.record(second);
-            assertThat(stores.routed.take("B", Duration.ZERO).orElseThrow().selection()).isEqualTo(second.selection());
+            assertThat(stores.routed.take("B", Duration.ZERO).orElseThrow().id()).isEqualTo(second.id());
         }
     }
 
@@ -113,11 +114,11 @@ abstract class RoutedWorkStoreContract {
             var first = assignment(stores, 1, "A");
             var second = assignment(stores, 2, "A");
             var sources = Set.of(first.sources().iterator().next(), second.sources().iterator().next());
-            var assignment = new Assignment<>(first.selection(), sources, first.destination());
+            var assignment = new Assignment<>(first.id(), sources, first.destination());
             stores.routed.record(assignment);
             var taken = stores.routed.take("A", Duration.ZERO).orElseThrow();
             var completed = stores.routed.complete(taken.id());
-            assertThat(completed.selection()).isEqualTo(assignment.selection());
+            assertThat(completed.id()).isEqualTo(assignment.id());
             assertThat(completed.sources()).isEqualTo(sources);
             assertThat(stores.routed.complete(taken.id())).isEqualTo(completed);
             for (SourceId source : sources) {
@@ -143,7 +144,7 @@ abstract class RoutedWorkStoreContract {
         try (var stores = createStores(1, 1)) {
             var assignment = assignment(stores, 1, "A");
             var recorded = stores.routed.record(assignment);
-            assertThatThrownBy(() -> stores.routed.forget(assignment.selection()))
+            assertThatThrownBy(() -> stores.routed.forget(assignment.id()))
                     .isInstanceOfSatisfying(OutboundStorageException.class,
                             failure -> assertThat(failure.reason()).isEqualTo(INVALID_TRANSITION));
             assertThat(stores.routed.take("A", Duration.ZERO).orElseThrow().id()).isEqualTo(recorded.id());
@@ -160,8 +161,8 @@ abstract class RoutedWorkStoreContract {
             var taken = stores.routed.take("A", Duration.ZERO).orElseThrow();
             stores.routed.complete(taken.id());
             stores.pending.complete(first.sources());
-            stores.routed.forget(first.selection());
-            stores.routed.forget(first.selection());
+            stores.routed.forget(first.id());
+            stores.routed.forget(first.id());
             assertThat(stores.routed.take("A", Duration.ZERO)).isEmpty();
             assertThat(stores.routed.take("B", Duration.ZERO).orElseThrow().id()).isEqualTo(retained.id());
             assertThat(stores.pending.find(unrelated.sources().iterator().next())).isPresent();
@@ -175,7 +176,7 @@ abstract class RoutedWorkStoreContract {
         message.priority = 2;
         message.body = "accepted-" + value;
         stores.pending.admit(source, message);
-        return new Assignment<>(new SelectionId(new UUID(1, value)), Set.of(source),
+        return new Assignment<>(new ExecutionId(new UUID(1, value)), Set.of(source),
                 new Destination<>(destination, message));
     }
 

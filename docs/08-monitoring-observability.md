@@ -128,7 +128,7 @@ sum by (provider) (rate(sendium_sms_provider_response_seconds_count[5m]))
 File stages use `sendium.sms.storage.operation` timers (Prometheus
 `sendium_sms_storage_operation_seconds_count` / `_sum`) with only `backend`, `operation`, `outcome`
 and `reason` labels. Selected operations use `selected_*`; routed operations use `routed_*`, including
-record, take, release, complete and forget. There are no message/source/work IDs, account IDs or paths
+record, take, release, complete and forget. There are no message/source/execution IDs, account IDs or paths
 in these labels. Operation counts are activity, not durable backlog counts.
 
 The memory occupancy gauges above do **not** enumerate file-backed selected/routed records. Missing

@@ -2,7 +2,7 @@ package gr.cytech.sendium.core.storage.postgresql;
 
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -20,7 +20,7 @@ class PostgresqlBulkRoutedIT extends PostgresqlStorageITSupport {
     @EnumSource(value = FaultDataSource.Failure.class, names = {"BEFORE_COMMIT", "AFTER_COMMIT"})
     void rollbackRetainsAssignments(FaultDataSource.Failure failure) throws Exception {
         var faults = configure(new FaultDataSource());
-        var expected = new ArrayList<WorkId>();
+        var expected = new ArrayList<ExecutionId>();
         try (var pending = new PostgresqlPendingMessageStore(faults, 3);
              var routed = new PostgresqlRoutedWorkStore(pending, 3, 2)) {
             pending.open();
@@ -38,14 +38,14 @@ class PostgresqlBulkRoutedIT extends PostgresqlStorageITSupport {
              var routed = new PostgresqlRoutedWorkStore(pending, 3, 2)) {
             pending.open();
             routed.open();
-            var recovered = new ArrayList<WorkId>();
+            var recovered = new ArrayList<ExecutionId>();
             for (int index = 0; index < 3; index++) {
                 var item = routed.take("provider", Duration.ZERO).orElseThrow();
                 recovered.add(item.id());
                 assertThat(item.message().body).isEqualTo("retained-" + index);
                 var completed = routed.complete(item.id());
                 pending.complete(completed.sources());
-                routed.forget(completed.selection());
+                routed.forget(completed.id());
             }
             assertThat(recovered).containsExactlyElementsOf(expected);
             assertThat(routed.take("provider", Duration.ZERO)).isEmpty();
@@ -70,15 +70,15 @@ class PostgresqlBulkRoutedIT extends PostgresqlStorageITSupport {
             assertThat(routed.take("b", Duration.ZERO).orElseThrow().id()).isEqualTo(other);
             var completed = routed.complete(first);
             pending.complete(completed.sources());
-            routed.forget(completed.selection());
+            routed.forget(completed.id());
             assertThat(routed.take("a", Duration.ZERO).orElseThrow().id()).isEqualTo(later);
         }
     }
 
-    private static WorkId record(PostgresqlPendingMessageStore pending, PostgresqlRoutedWorkStore routed,
+    private static ExecutionId record(PostgresqlPendingMessageStore pending, PostgresqlRoutedWorkStore routed,
                                  String destination, String body) {
         var assignment = PostgresqlRoutedRecoveryIT.admit(pending, body);
-        return routed.record(new Assignment<>(assignment.selection(), assignment.sources(),
+        return routed.record(new Assignment<>(assignment.id(), assignment.sources(),
                 new Destination<>(destination, assignment.destination().message()))).id();
     }
 }

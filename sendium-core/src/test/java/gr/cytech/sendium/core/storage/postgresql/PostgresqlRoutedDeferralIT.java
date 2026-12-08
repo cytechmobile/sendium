@@ -6,9 +6,8 @@ import gr.cytech.sendium.core.outbound.DefaultOutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.memory.MemorySelectedRouterStore;
 import gr.cytech.sendium.core.worker.MemoryDlrReservations;
 import org.junit.jupiter.api.Test;
@@ -28,9 +27,9 @@ class PostgresqlRoutedDeferralIT extends PostgresqlStorageITSupport {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void eligibleWorkBeyondBlockedWindow(boolean disabled) throws Exception {
-        WorkId eligible;
-        WorkId smaller;
-        WorkId blocked;
+        ExecutionId eligible;
+        ExecutionId smaller;
+        ExecutionId blocked;
         try (var pending = new PostgresqlPendingMessageStore(dataSource, 16);
              var routed = new PostgresqlRoutedWorkStore(pending, 16, 2)) {
             pending.open();
@@ -48,7 +47,7 @@ class PostgresqlRoutedDeferralIT extends PostgresqlStorageITSupport {
                 routed, 2, policy)) {
             coordinator.start();
             assertThat(coordinator.enforcesDlrPolicy(policy)).isTrue();
-            var seen = new HashSet<WorkId>();
+            var seen = new HashSet<ExecutionId>();
             for (int cycle = 0; cycle < 10; cycle++) {
                 var next = coordinator.takeFromRouted("provider", Duration.ZERO);
                 if (next.isPresent()) {
@@ -58,7 +57,6 @@ class PostgresqlRoutedDeferralIT extends PostgresqlStorageITSupport {
                 }
                 assertThat(size(routed, "active")).isLessThanOrEqualTo(2);
                 assertThat(size(coordinator, "selections")).isLessThanOrEqualTo(2);
-                assertThat(size(coordinator, "executions")).isLessThanOrEqualTo(2);
             }
             assertThat(seen).contains(eligible).doesNotContain(blocked);
             if (disabled) {
@@ -73,7 +71,7 @@ class PostgresqlRoutedDeferralIT extends PostgresqlStorageITSupport {
 
     @Test
     void deferredProjectionResetsToRecordedSnapshotAndSurvivesRestart() throws Exception {
-        WorkId id;
+        ExecutionId id;
         try (var pending = new PostgresqlPendingMessageStore(dataSource, 2);
              var routed = new PostgresqlRoutedWorkStore(pending, 2, 1)) {
             pending.open();
@@ -97,7 +95,7 @@ class PostgresqlRoutedDeferralIT extends PostgresqlStorageITSupport {
         }
     }
 
-    private static WorkId seed(PostgresqlPendingMessageStore pending, PostgresqlRoutedWorkStore routed, int dlrSources) {
+    private static ExecutionId seed(PostgresqlPendingMessageStore pending, PostgresqlRoutedWorkStore routed, int dlrSources) {
         var sources = new HashSet<SourceId>();
         StandardMessage projection = null;
         for (int index = 0; index < Math.max(1, dlrSources); index++) {
@@ -110,7 +108,7 @@ class PostgresqlRoutedDeferralIT extends PostgresqlStorageITSupport {
             sources.add(source);
             projection = message;
         }
-        return routed.record(new Assignment<>(new SelectionId(UUID.randomUUID()), sources, new Destination<>("provider", projection))).id();
+        return routed.record(new Assignment<>(new ExecutionId(UUID.randomUUID()), sources, new Destination<>("provider", projection))).id();
     }
 
     private static int size(Object object, String name) throws Exception {

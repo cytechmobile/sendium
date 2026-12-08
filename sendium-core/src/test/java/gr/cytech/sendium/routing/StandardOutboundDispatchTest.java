@@ -3,10 +3,9 @@ package gr.cytech.sendium.routing;
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundCoordinator;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.smpp.client.SmppClientWorker;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.external.filter.FilterException;
@@ -38,7 +37,7 @@ class StandardOutboundDispatchTest {
         var coordinator = mock(OutboundCoordinator.class);
         var first = new CopyingCompletion();
         var replacement = new CopyingCompletion();
-        var work = new Routed<>(new WorkId(UUID.randomUUID()), new SelectionId(UUID.randomUUID()),
+        var work = new Routed<>(new ExecutionId(UUID.randomUUID()),
                 "smpp.provider", message("hello"));
         when(coordinator.complete(any(), any())).thenReturn(first, replacement);
         var provider = mock(SmppClientWorker.class);

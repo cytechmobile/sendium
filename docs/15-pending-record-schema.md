@@ -31,7 +31,7 @@ separate from the accepted-record schema version 1 documented here. File admissi
 3, 2 and 1, storing the record under `accepted/<priority>/<UUID-prefix>/<sourceId>.cbor`.
 
 The spool marker versions the shared physical layout; each envelope has its own schema version.
-Selected/routed schema version 1 does not mean an older spool format is compatible. Older formats
+Record schema versions do not make an older spool format compatible. Older formats
 are rejected without automatic conversion or deletion. See the
 [physical layout and recovery guide](16-filesystem-pending-storage.md#physical-layout).
 
@@ -72,12 +72,12 @@ This applies to ordinary SMS as well as multipart work.
 
 ### Selected execution — schema version 1
 
-Path: `selected/<UUID-prefix>/<SelectionId>.cbor`.
+Path: `selected/<UUID-prefix>/<ExecutionId>.cbor`.
 
 | Field | Type / meaning |
 |---|---|
 | `schemaVersion` | Integer `1` |
-| `selectionId` | Canonical lowercase UUID text; stable selected-work identity |
+| `selectionId` | Canonical lowercase UUID text containing the execution ID |
 | `sources` | Nonempty array of distinct canonical source UUIDs; includes owned multipart duplicates |
 | `message` | Explicit selected execution snapshot; may be the assembled multipart result |
 
@@ -86,29 +86,28 @@ When `reassembledParts` is present, it contains distinct owned original source I
 the representative serial; duplicate handles remain in `sources`, not independent assembled parts.
 Priority must be 1, 2 or 3. Recovery also validates retained accepted ownership.
 
-### Routed assignment — schema version 1
+### Routed assignment — schema version 2
 
-Path: `routed/<UUID-prefix>/<WorkId>.cbor`.
+Path: `routed/<UUID-prefix>/<ExecutionId>.cbor`.
 
 | Field | Type / meaning |
 |---|---|
-| `schemaVersion` | Integer `1` |
-| `workId` | Canonical lowercase UUID text; stable routed-work identity |
-| `selectionId` | Canonical lowercase UUID text; owning selection |
+| `schemaVersion` | Integer `2` |
+| `executionId` | Canonical lowercase UUID text; the same ID as the selected execution |
 | `sources` | Nonempty array of distinct canonical source UUIDs |
 | `destination` | Nonblank text; the single recorded worker destination |
 | `message` | Explicit routing-time execution snapshot |
 
-Exactly these six keys are required. One retained selection has one work identity and destination.
+Exactly these five keys are required. One execution has one recorded destination.
 Recovery checks source/selection ownership and any overlapping selected source set. Destination strings
 are stored as data; disposable destination directory names use SHA-256, never raw worker names.
 Retrying an assignment cannot overwrite its recorded payload or destination.
 
-### Routed terminal fact — schema version 1
+### Routed terminal fact — schema version 2
 
-Path: `routed-terminal/<UUID-prefix>/<WorkId>.cbor`.
+Path: `routed-terminal/<UUID-prefix>/<ExecutionId>.cbor`.
 
-The four required keys are `schemaVersion` (integer `1`), `workId`, `selectionId`, and `sources`, with
+The three required keys are `schemaVersion` (integer `2`), `executionId`, and `sources`, with
 the same identity types as the routed envelope. There is **no message payload**. The identity and source
 set must match the retained routed assignment; an orphan or mismatched fact fails recovery.
 
@@ -126,8 +125,8 @@ Path: `terminal/<intentId>.cbor`. This is distinct from a routed terminal fact.
 | `intentId` | Canonical lowercase UUID text; must match the filename |
 | `sources` | Nonempty array of distinct canonical source UUIDs authorizing source cleanup |
 | `closedGroups` | Array of distinct canonical multipart group UUIDs |
-| `selections` | Array of distinct canonical selection UUIDs authorizing selected-record deletion |
-| `routedWork` | Array of distinct canonical work UUIDs authorizing routed assignment/terminal deletion |
+| `selections` | Array of distinct canonical execution UUIDs authorizing selected-record deletion |
+| `routedWork` | Array of distinct canonical execution UUIDs authorizing routed assignment/terminal deletion |
 
 The encoder emits all six keys. The decoder permits absent `selections` and `routedWork` as empty sets;
 that envelope allowance does not make old spool layouts supported. An intent stays present until its

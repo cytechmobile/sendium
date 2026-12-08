@@ -52,10 +52,11 @@ Set `sendium.message.routed-work.backend=file` (or `SENDIUM_MESSAGE_ROUTED_WORK_
 with file pending. Selection may remain memory-backed or also use file storage. All stages share one
 spool root and exclusive owner; memory remains the default for every selector.
 
-An immutable `routed/<UUID-prefix>/<WorkId>.cbor` envelope contains `schemaVersion=1`, `workId`,
-`selectionId`, the complete `sources` UUID set, the single `destination`, and explicit `message` fields.
-This routing-time snapshot outranks earlier selected/pending scheduling. Startup rebuilds source,
-selection and hashed-destination references on disk, not a whole-backlog payload/ownership map.
+An immutable `routed/<UUID-prefix>/<ExecutionId>.cbor` envelope contains `schemaVersion=2`,
+`executionId`, the complete `sources` UUID set, the single `destination`, and explicit `message` fields.
+This routing-time snapshot outranks earlier selected/pending scheduling. Startup rebuilds source and
+hashed-destination references on disk, not a whole-backlog payload/ownership map.
+Routed records from the earlier two-ID format require a compatible binary; use a fresh spool for this format.
 Only requested destinations load payloads: queued plus taken projections are bounded per destination
 by `sendium.message.selection-batch-size`. Unopened destinations load no execution window and do not
 block other destinations. Routed record capacity is the pending source-capacity setting; recovered
@@ -68,7 +69,7 @@ Normal worker startup/reconnection is unchanged. A removed destination retains i
 usage until a compatible worker can process them; there is no grace timer or automatic fallback route.
 
 After terminal processing and required tracking/DLR handoffs succeed, a separate
-`routed-terminal/<UUID-prefix>/<WorkId>.cbor` fact records schema version, work/selection IDs and sources,
+`routed-terminal/<UUID-prefix>/<ExecutionId>.cbor` fact records schema version, execution ID and sources,
 without a message payload. Recovery resumes cleanup rather than sending this work. Cleanup deletes
 accepted/selected records before forgetting the routed assignment and terminal fact; a journaled cleanup
 intent's optional `routedWork` UUID array authorizes deletion through an interrupted final forget.
@@ -87,7 +88,7 @@ identical payloads, but represent different committed decisions and share stable
 They are not three independent messages.
 
 Commit the next stage before suppressing earlier scheduling: if a crash follows routed publication,
-recovery uses its selection/source IDs to resume the recorded destination rather than route or select
+recovery uses its execution/source IDs to resume the recorded destination rather than route or select
 the earlier records again. Earlier full payloads remain until terminal cleanup under the implemented
 ownership design. Once routed work is committed, its payload is sufficient for dispatch; retaining
 earlier snapshots through completion is a deliberate disk/write tradeoff, not a universal durability

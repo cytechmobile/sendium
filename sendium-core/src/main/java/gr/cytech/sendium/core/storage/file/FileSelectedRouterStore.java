@@ -1,8 +1,8 @@
 package gr.cytech.sendium.core.storage.file;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.SelectedRouterStore;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -27,7 +27,7 @@ public final class FileSelectedRouterStore implements SelectedRouterStore<Standa
     private final int capacity;
     private final MeterRegistry metrics;
     private final Map<String, Timer> timers = new ConcurrentHashMap<>();
-    private final Map<SelectionId, Entry> active = new HashMap<>();
+    private final Map<ExecutionId, Entry> active = new HashMap<>();
     private final ArrayDeque<Entry> ready = new ArrayDeque<>();
     private State state = State.NEW;
     private PendingSpool spool;
@@ -198,14 +198,14 @@ public final class FileSelectedRouterStore implements SelectedRouterStore<Standa
     }
 
     @Override
-    public void markRouted(SelectionId selection) {
+    public void markRouted(ExecutionId selection) {
         measured("selected_mark_routed", () -> {
             markSelectionRouted(selection);
             return null;
         });
     }
 
-    private void markSelectionRouted(SelectionId selection) {
+    private void markSelectionRouted(ExecutionId selection) {
         Objects.requireNonNull(selection, "selection");
         pending.selectionLock().lock();
         try {
@@ -229,14 +229,14 @@ public final class FileSelectedRouterStore implements SelectedRouterStore<Standa
     }
 
     @Override
-    public void complete(SelectionId selection) {
+    public void complete(ExecutionId selection) {
         measured("selected_complete", () -> {
             completeSelection(selection);
             return null;
         });
     }
 
-    private void completeSelection(SelectionId selection) {
+    private void completeSelection(ExecutionId selection) {
         Objects.requireNonNull(selection, "selection");
         pending.selectionLock().lock();
         try {
@@ -257,7 +257,7 @@ public final class FileSelectedRouterStore implements SelectedRouterStore<Standa
         if (space <= 0) {
             return;
         }
-        for (SelectionId id : spool.selectedCandidates(space)) {
+        for (ExecutionId id : spool.selectedCandidates(space)) {
             var selected = spool.findSelected(id).orElseThrow(() -> invalid("missingScheduledRecord"));
             spool.unscheduleSelected(id);
             Entry entry = new Entry(selected);

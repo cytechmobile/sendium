@@ -1,7 +1,6 @@
 package gr.cytech.sendium.core.storage.file;
 
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.file.RoutedRecordCodec.StoredWork;
 import org.junit.jupiter.api.Test;
@@ -11,7 +10,6 @@ import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -22,7 +20,7 @@ class RoutedRecordCodecTest {
     @Test
     void rejectsInvalidDestinationAndOwnership() throws Exception {
         var assignment = FileRoutedWorkStoreTest.assignment(1, "provider-A");
-        var work = new Routed<>(new WorkId(UUID.fromString("abcdef01-0000-0000-0000-000000000001")), assignment.selection(),
+        var work = new Routed<>(assignment.id(),
                 assignment.destination().name(), assignment.destination().message());
         FileRoutedWorkStoreTest.writeRecord(root, work, assignment.sources());
         byte[] bytes = Files.readAllBytes(FileRoutedWorkStoreTest.stagePath(root, "routed", work.id()));
@@ -41,7 +39,7 @@ class RoutedRecordCodecTest {
                 case "blankDestination" -> node.put("destination", " ");
                 case "emptySources" -> node.withArray("sources").removeAll();
                 case "duplicateSource" -> node.withArray("sources").add(FileRoutedWorkStoreTest.source(1).value().toString());
-                case "nonCanonicalId" -> node.put("workId", work.id().value().toString().toUpperCase(java.util.Locale.ROOT));
+                case "nonCanonicalId" -> node.put("executionId", "ABCDEF01-0000-0000-0000-000000000001");
                 case "classField" -> node.put("@class", "java.lang.ProcessBuilder");
                 case "truncated" -> node.remove("message");
                 default -> throw new AssertionError(corruption);

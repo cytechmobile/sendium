@@ -612,6 +612,10 @@ class SmppClientWorkerTest {
                 first.awaitRequests(2);
                 respond(handler(first), first.coordinatedRequests.getFirst(), SmppConstants.STATUS_INVDSTADR);
                 second.awaitRequests(2);
+                assertThat(parent.id()).isEqualTo(selected.id());
+                assertThat(parent.message().executionId).isEqualTo(selected.id().value());
+                verify(routing).lookupForLifecycle(org.mockito.ArgumentMatchers.argThat(
+                        replacement -> selected.id().value().equals(replacement.executionId)));
                 assertThat(parent.destination()).isEqualTo(first.getFullName());
                 assertThat(execution.attempts()).extracting(StandardOutboundDispatch.AttemptSnapshot::destination)
                         .containsExactly(first.getFullName(), second.getFullName());

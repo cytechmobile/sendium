@@ -1,8 +1,8 @@
 package gr.cytech.sendium.core.storage.memory;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.PendingMessageStore;
@@ -445,7 +445,7 @@ public final class MemoryPendingMessageStore<M extends StandardMessage> implemen
             return false;
         }
         M message = snapshot(source.message, Role.ROUTER_QUEUE);
-        publication.accept(new Selected<>(new SelectionId(UUID.randomUUID()), source.sources, message));
+        publication.accept(new Selected<>(new ExecutionId(UUID.randomUUID()), source.sources, message));
         removeWaiting(source);
         return true;
     }

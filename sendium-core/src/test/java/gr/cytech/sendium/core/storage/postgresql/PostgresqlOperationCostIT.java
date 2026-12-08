@@ -114,7 +114,7 @@ class PostgresqlOperationCostIT extends PostgresqlStorageITSupport {
             assertThat(routed.take("provider", Duration.ZERO).orElseThrow().id()).isEqualTo(first.id());
             var completed = routed.complete(first.id());
             pending.complete(completed.sources());
-            routed.forget(completed.selection());
+            routed.forget(completed.id());
             var later = routed.record(PostgresqlRoutedRecoveryIT.admit(pending, "later"));
 
             var before = counter.snapshot();
@@ -192,7 +192,7 @@ class PostgresqlOperationCostIT extends PostgresqlStorageITSupport {
                 var item = index == 0 ? first : routed.take("provider", Duration.ZERO).orElseThrow();
                 var completed = routed.complete(item.id());
                 pending.complete(completed.sources());
-                routed.forget(completed.selection());
+                routed.forget(completed.id());
             }
             writeEvidence("routed-" + size + ".tsv", Map.of("routed_prefetch", new Observation(costs, elapsed)), size);
             return costs;
@@ -347,7 +347,7 @@ class PostgresqlOperationCostIT extends PostgresqlStorageITSupport {
             observe(phases, counter, "terminal_cleanup", () -> {
                 var bySelection = selections.stream().collect(Collectors.toMap(Selected::id, item -> item));
                 for (var item : work) {
-                    routed.completeAndForget(item.id(), item.selection(), bySelection.get(item.selection()).sources(),
+                    routed.completeAndForget(item.id(), bySelection.get(item.id()).sources(),
                             pending, selected);
                 }
             });

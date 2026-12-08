@@ -1,8 +1,7 @@
 package gr.cytech.sendium.core.storage.file;
 
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.file.RoutedRecordCodec.StoredWork;
 import gr.cytech.sendium.core.storage.pending.PendingSourceRecord;
 
@@ -99,11 +98,11 @@ final class FolderPendingIndex {
         return multipart;
     }
 
-    void addSelected(SelectionId selection, java.util.Set<SourceId> sources) throws IOException {
+    void addSelected(ExecutionId selection, java.util.Set<SourceId> sources) throws IOException {
         for (SourceId source : sources) {
             Path target = selectedOwnerPath(source);
             Files.createDirectories(target.getParent());
-            Optional<SelectionId> existing = selectedOwner(source);
+            Optional<ExecutionId> existing = selectedOwner(source);
             if (existing.isPresent() && !existing.orElseThrow().equals(selection)) {
                 throw new IOException("selectedRecovery|error|reason:conflictingSourceOwner");
             }
@@ -112,7 +111,7 @@ final class FolderPendingIndex {
         selectedReady.add(sourceKey(new SourceId(selection.value())));
     }
 
-    Optional<SelectionId> selectedOwner(SourceId source) throws IOException {
+    Optional<ExecutionId> selectedOwner(SourceId source) throws IOException {
         Path path = selectedOwnerPath(source);
         if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
             return Optional.empty();
@@ -120,25 +119,25 @@ final class FolderPendingIndex {
         if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("selectedLookup|error|reason:invalidReference");
         }
-        return Optional.of(new SelectionId(UUID.fromString(Files.readString(path))));
+        return Optional.of(new ExecutionId(UUID.fromString(Files.readString(path))));
     }
 
-    List<SelectionId> selectedReady(int limit) throws IOException {
-        return selectedReady.after(null, limit).stream().map(key -> new SelectionId(source(key).value())).toList();
+    List<ExecutionId> selectedReady(int limit) throws IOException {
+        return selectedReady.after(null, limit).stream().map(key -> new ExecutionId(source(key).value())).toList();
     }
 
-    void unscheduleSelected(SelectionId id) throws IOException {
+    void unscheduleSelected(ExecutionId id) throws IOException {
         selectedReady.remove(sourceKey(new SourceId(id.value())));
     }
 
-    boolean selectedScheduled(SelectionId id) throws IOException {
+    boolean selectedScheduled(ExecutionId id) throws IOException {
         String key = sourceKey(new SourceId(id.value()));
         var value = new java.math.BigInteger(key, 16);
         String before = value.signum() == 0 ? null : "%032x".formatted(value.subtract(java.math.BigInteger.ONE));
         return selectedReady.after(before, 1).contains(key);
     }
 
-    void removeSelected(SelectionId id, java.util.Set<SourceId> sources) throws IOException {
+    void removeSelected(ExecutionId id, java.util.Set<SourceId> sources) throws IOException {
         unscheduleSelected(id);
         for (SourceId source : sources) {
             Files.deleteIfExists(selectedOwnerPath(source));
@@ -152,19 +151,13 @@ final class FolderPendingIndex {
 
     void addRouted(StoredWork record, boolean terminal) throws IOException {
         var work = record.work();
-        Path selection = routedSelectionPath(work.selection());
-        Files.createDirectories(selection.getParent());
-        if (routedSelection(work.selection()).filter(id -> !id.equals(work.id())).isPresent()) {
-            throw new IOException("routedRecovery|error|reason:conflictingSelectionOwner");
-        }
-        Files.writeString(selection, work.id().value().toString());
         for (SourceId source : record.sources()) {
             Path path = routedOwnerPath(source);
             Files.createDirectories(path.getParent());
-            if (routedOwner(source).filter(owner -> !owner.work().equals(work.id())).isPresent()) {
+            if (routedOwner(source).filter(owner -> !owner.equals(work.id())).isPresent()) {
                 throw new IOException("routedRecovery|error|reason:conflictingSourceOwner");
             }
-            Files.writeString(path, work.selection().value() + "\n" + work.id().value());
+            Files.writeString(path, work.id().value().toString());
         }
         if (terminal) {
             routedTerminal.add(sourceKey(new SourceId(work.id().value())));
@@ -173,44 +166,31 @@ final class FolderPendingIndex {
         }
     }
 
-    Optional<WorkId> routedSelection(SelectionId id) throws IOException {
-        Path path = routedSelectionPath(id);
-        if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
-            return Optional.empty();
-        }
-        requireReference(path);
-        return Optional.of(new WorkId(UUID.fromString(Files.readString(path))));
-    }
-
-    Optional<RoutedOwner> routedOwner(SourceId id) throws IOException {
+    Optional<ExecutionId> routedOwner(SourceId id) throws IOException {
         Path path = routedOwnerPath(id);
         if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
             return Optional.empty();
         }
         requireReference(path);
-        String[] values = Files.readString(path).split("\n", -1);
-        if (values.length != 2) {
-            throw new IOException("routedLookup|error|reason:invalidOwnerReference");
-        }
-        return Optional.of(new RoutedOwner(new SelectionId(UUID.fromString(values[0])), new WorkId(UUID.fromString(values[1]))));
+        return Optional.of(new ExecutionId(UUID.fromString(Files.readString(path))));
     }
 
-    List<WorkId> routedReady(String destination, int limit) throws IOException {
+    List<ExecutionId> routedReady(String destination, int limit) throws IOException {
         return routedReadyAfter(destination, null, limit);
     }
 
-    List<WorkId> routedReadyAfter(String destination, WorkId after, int limit) throws IOException {
+    List<ExecutionId> routedReadyAfter(String destination, ExecutionId after, int limit) throws IOException {
         return routedReadyIndex(destination).after(after == null ? null : sourceKey(new SourceId(after.value())), limit)
-                .stream().map(key -> new WorkId(source(key).value())).toList();
+                .stream().map(key -> new ExecutionId(source(key).value())).toList();
     }
 
     void scheduleRouted(StoredWork record) throws IOException {
         routedReadyIndex(record.work().destination()).add(sourceKey(new SourceId(record.work().id().value())));
     }
 
-    List<WorkId> terminalRoutedAfter(WorkId after, int limit) throws IOException {
+    List<ExecutionId> terminalRoutedAfter(ExecutionId after, int limit) throws IOException {
         return routedTerminal.after(after == null ? null : sourceKey(new SourceId(after.value())), limit).stream()
-                .map(key -> new WorkId(source(key).value())).toList();
+                .map(key -> new ExecutionId(source(key).value())).toList();
     }
 
     void unscheduleRouted(StoredWork record) throws IOException {
@@ -225,7 +205,6 @@ final class FolderPendingIndex {
     void removeRouted(StoredWork record) throws IOException {
         unscheduleRouted(record);
         routedTerminal.remove(sourceKey(new SourceId(record.work().id().value())));
-        Files.deleteIfExists(routedSelectionPath(record.work().selection()));
         for (SourceId source : record.sources()) {
             Files.deleteIfExists(routedOwnerPath(source));
         }
@@ -239,11 +218,6 @@ final class FolderPendingIndex {
         } catch (NoSuchAlgorithmException failure) {
             throw new IllegalStateException("routedIndex|error|reason:sha256Unavailable", failure);
         }
-    }
-
-    private Path routedSelectionPath(SelectionId id) {
-        String name = id.value().toString();
-        return root.resolve("routed/selections").resolve(name.substring(0, 2)).resolve(name);
     }
 
     private Path routedOwnerPath(SourceId id) {
@@ -275,5 +249,4 @@ final class FolderPendingIndex {
         Files.delete(path);
     }
 
-    record RoutedOwner(SelectionId selection, WorkId work) {}
 }

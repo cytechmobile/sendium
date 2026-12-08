@@ -2,10 +2,10 @@ package gr.cytech.sendium.core.storage.memory;
 
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.DefaultOutboundCoordinator;
-import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
+import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
@@ -57,7 +57,7 @@ class MemoryStoreMetricsTest {
         })) {
             routed.bindMetrics(metrics);
             routed.open();
-            var assignment = new Assignment<>(new SelectionId(UUID.randomUUID()), Set.of(new SourceId(UUID.randomUUID())),
+            var assignment = new Assignment<>(new ExecutionId(UUID.randomUUID()), Set.of(new SourceId(UUID.randomUUID())),
                     new Destination<>("provider", new StandardMessage()));
             assertThatThrownBy(() -> routed.record(assignment)).isInstanceOf(RuntimeException.class);
             assertThat(metrics.getMeters()).isEmpty();
@@ -88,7 +88,7 @@ class MemoryStoreMetricsTest {
         try (var routed = new MemoryRoutedWorkStore<StandardMessage>(1, MemoryStoreMetricsTest::copy)) {
             routed.bindMetrics(metrics);
             routed.open();
-            var assignment = new Assignment<>(new SelectionId(UUID.randomUUID()), Set.of(new SourceId(UUID.randomUUID())),
+            var assignment = new Assignment<>(new ExecutionId(UUID.randomUUID()), Set.of(new SourceId(UUID.randomUUID())),
                     new Destination<>("provider", new StandardMessage()));
             var recorded = routed.record(assignment);
             routed.record(assignment);
@@ -96,7 +96,7 @@ class MemoryStoreMetricsTest {
             var taken = routed.take("provider", Duration.ZERO).orElseThrow();
             assertThat(routedWork(metrics, "waiting")).isZero();
             assertThat(routedWork(metrics, "active")).isEqualTo(1);
-            assertThatThrownBy(() -> routed.forget(assignment.selection())).isInstanceOf(RuntimeException.class);
+            assertThatThrownBy(() -> routed.forget(assignment.id())).isInstanceOf(RuntimeException.class);
             routed.release(taken);
             routed.release(taken);
             assertThat(routedWork(metrics, "waiting")).isEqualTo(1);
@@ -106,8 +106,8 @@ class MemoryStoreMetricsTest {
             routed.complete(recorded.id());
             assertThat(routedWork(metrics, "active")).isZero();
             assertThat(routedWork(metrics, "terminal")).isEqualTo(1);
-            routed.forget(assignment.selection());
-            routed.forget(assignment.selection());
+            routed.forget(assignment.id());
+            routed.forget(assignment.id());
             assertThat(routedWork(metrics, "terminal")).isZero();
             routed.close();
             assertThat(routedWork(metrics, "waiting")).isNaN();

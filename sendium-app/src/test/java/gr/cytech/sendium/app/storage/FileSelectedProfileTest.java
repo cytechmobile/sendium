@@ -98,7 +98,7 @@ class FileSelectedProfileTest {
         var file = new MessageStorageProfile("file", "file", "memory");
         var memory = new MessageStorageProfile("file", "memory", "memory");
         var message = message();
-        gr.cytech.sendium.core.outbound.OutboundWork.SelectionId id;
+        gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId id;
         try (var coordinator = StandaloneOutboundPipeline.coordinator(file, config)) {
             coordinator.accept(source(message), message);
             coordinator.selectToRouter(1);

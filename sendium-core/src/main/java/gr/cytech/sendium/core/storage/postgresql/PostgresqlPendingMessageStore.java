@@ -1,8 +1,8 @@
 package gr.cytech.sendium.core.storage.postgresql;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.PendingMessageStore;
@@ -62,7 +62,7 @@ public final class PostgresqlPendingMessageStore
         implements PendingMessageStore<StandardMessage>, PendingSelectionSource<StandardMessage>, IndexedMultipartSource {
     public static final String OPERATION_METRIC = "sendium.sms.storage.operation";
     static final String NEXT_READY_SQL = """
-            SELECT selection_id, original_sources, assembled FROM sendium.message_execution
+            SELECT execution_id, original_sources, assembled FROM sendium.message_execution
             WHERE status = 'ACCEPTED' AND claim_owner IS NULL AND priority = ? AND eligible_at <= ?
             ORDER BY eligible_at, sequence
             LIMIT ? FOR UPDATE
@@ -71,7 +71,7 @@ public final class PostgresqlPendingMessageStore
             SELECT source_id, payload, initially_held, priority FROM sendium.message_source WHERE source_id = ANY (?)
             """;
     static final String EXECUTION_SOURCES_SQL =
-            "SELECT selection_id, source_id FROM sendium.message_execution_source WHERE selection_id = ANY (?)";
+            "SELECT execution_id, source_id FROM sendium.message_execution_source WHERE execution_id = ANY (?)";
     private static final Logger LOGGER = LoggerFactory.getLogger(PostgresqlPendingMessageStore.class);
     private static final String SOURCE_COLUMNS = "source_id, payload, initially_held, priority";
     final PostgresqlOutboundDatabase database;
@@ -178,21 +178,21 @@ public final class PostgresqlPendingMessageStore
                 SELECT EXISTS (
                     SELECT 1 FROM sendium.message_execution e
                     WHERE e.status <> 'SOURCES_REMOVED' AND NOT EXISTS (
-                        SELECT 1 FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
+                        SELECT 1 FROM sendium.message_execution_source m WHERE m.execution_id = e.execution_id)
                     OR e.status = 'SOURCES_REMOVED' AND EXISTS (
-                        SELECT 1 FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
+                        SELECT 1 FROM sendium.message_execution_source m WHERE m.execution_id = e.execution_id)
                 ) OR EXISTS (
                     SELECT 1 FROM sendium.message_source s
                     WHERE NOT s.initially_held AND NOT EXISTS (
                         SELECT 1 FROM sendium.message_execution_source m WHERE m.source_id = s.source_id)
                 ) OR EXISTS (
                     SELECT 1 FROM sendium.message_execution e
-                    JOIN sendium.message_execution_source m USING (selection_id)
+                    JOIN sendium.message_execution_source m USING (execution_id)
                     JOIN sendium.message_source s USING (source_id)
                     WHERE e.status IN ('ACCEPTED', 'SELECTED') AND e.original_sources IS NULL AND
                         (s.initially_held OR s.priority <> e.priority OR
                             (SELECT count(*) FROM sendium.message_execution_source x
-                             WHERE x.selection_id = e.selection_id) <> 1)
+                             WHERE x.execution_id = e.execution_id) <> 1)
                 )
                 """);
              var row = statement.executeQuery()) {
@@ -235,7 +235,7 @@ public final class PostgresqlPendingMessageStore
                 if (!held) {
                     UUID selection = UUID.randomUUID();
                     try (var statement = connection.prepareStatement("""
-                            INSERT INTO sendium.message_execution (selection_id, priority, eligible_at) VALUES (?, ?, ?)
+                            INSERT INTO sendium.message_execution (execution_id, priority, eligible_at) VALUES (?, ?, ?)
                             """)) {
                         statement.setObject(1, selection);
                         statement.setInt(2, record.message().priority());
@@ -243,7 +243,7 @@ public final class PostgresqlPendingMessageStore
                         statement.executeUpdate();
                     }
                     try (var statement = connection.prepareStatement("""
-                            INSERT INTO sendium.message_execution_source (selection_id, source_id) VALUES (?, ?)
+                            INSERT INTO sendium.message_execution_source (execution_id, source_id) VALUES (?, ?)
                             """)) {
                         statement.setObject(1, selection);
                         statement.setObject(2, source.value());
@@ -360,10 +360,10 @@ public final class PostgresqlPendingMessageStore
                 INSERT INTO sendium.message_source (source_id, initially_held, priority, payload) VALUES (?, ?, ?, ?)
                 """);
              var executions = connection.prepareStatement("""
-                     INSERT INTO sendium.message_execution (selection_id, priority, eligible_at) VALUES (?, ?, ?)
+                     INSERT INTO sendium.message_execution (execution_id, priority, eligible_at) VALUES (?, ?, ?)
                      """);
              var memberships = connection.prepareStatement("""
-                     INSERT INTO sendium.message_execution_source (selection_id, source_id) VALUES (?, ?)
+                     INSERT INTO sendium.message_execution_source (execution_id, source_id) VALUES (?, ?)
                      """)) {
             int ready = 0;
             for (var item : prepared) {
@@ -524,7 +524,7 @@ public final class PostgresqlPendingMessageStore
             var groups = new HashSet<UUID>();
             try (var statement = connection.prepareStatement("""
                     SELECT 1 FROM sendium.message_execution e
-                    JOIN sendium.message_execution_source m USING (selection_id)
+                    JOIN sendium.message_execution_source m USING (execution_id)
                     WHERE m.source_id = ANY (?) AND e.status = 'DESTINATION_ASSIGNED' LIMIT 1
                     """)) {
                 statement.setArray(1, ids);
@@ -549,8 +549,8 @@ public final class PostgresqlPendingMessageStore
             }
             try (var statement = connection.prepareStatement("""
                     SELECT 1 FROM sendium.message_execution_source m
-                    WHERE m.selection_id IN (
-                        SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
+                    WHERE m.execution_id IN (
+                        SELECT execution_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
                     AND NOT (m.source_id = ANY (?))
                     LIMIT 1
                     """)) {
@@ -567,9 +567,9 @@ public final class PostgresqlPendingMessageStore
             try (var statement = connection.prepareStatement("""
                     UPDATE sendium.message_execution e
                     SET status = 'SOURCES_REMOVED', cleanup_sources = ARRAY(
-                        SELECT source_id FROM sendium.message_execution_source m WHERE m.selection_id = e.selection_id)
-                    WHERE e.status = 'OUTBOUND_COMPLETE' AND e.selection_id IN (
-                        SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
+                        SELECT source_id FROM sendium.message_execution_source m WHERE m.execution_id = e.execution_id)
+                    WHERE e.status = 'OUTBOUND_COMPLETE' AND e.execution_id IN (
+                        SELECT execution_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
                     """)) {
                 statement.setArray(1, ids);
                 statement.executeUpdate();
@@ -577,14 +577,14 @@ public final class PostgresqlPendingMessageStore
             try (var statement = connection.prepareStatement("""
                     DELETE FROM sendium.message_execution_source m
                     USING sendium.message_execution e
-                    WHERE m.selection_id = e.selection_id AND e.status = 'SOURCES_REMOVED' AND m.source_id = ANY (?)
+                    WHERE m.execution_id = e.execution_id AND e.status = 'SOURCES_REMOVED' AND m.source_id = ANY (?)
                     """)) {
                 statement.setArray(1, ids);
                 statement.executeUpdate();
             }
             try (var statement = connection.prepareStatement("""
-                    DELETE FROM sendium.message_execution WHERE status IN ('ACCEPTED', 'SELECTED') AND selection_id IN (
-                        SELECT selection_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
+                    DELETE FROM sendium.message_execution WHERE status IN ('ACCEPTED', 'SELECTED') AND execution_id IN (
+                        SELECT execution_id FROM sendium.message_execution_source WHERE source_id = ANY (?))
                     """)) {
                 statement.setArray(1, ids);
                 statement.executeUpdate();
@@ -615,7 +615,7 @@ public final class PostgresqlPendingMessageStore
                     return null;
                 }
                 try (var statement = connection.prepareStatement(
-                        "UPDATE sendium.message_execution SET claim_owner = ? WHERE selection_id = ?")) {
+                        "UPDATE sendium.message_execution SET claim_owner = ? WHERE execution_id = ?")) {
                     statement.setObject(1, claimOwner);
                     statement.setObject(2, prepared.id().value());
                     statement.executeUpdate();
@@ -694,7 +694,7 @@ public final class PostgresqlPendingMessageStore
             if (message.priority != execution.priority()) {
                 throw invalidState("pendingSelection", "inconsistentPriorityOrSources");
             }
-            prepared.add(new Selected<>(new SelectionId(execution.identity()), owned, message));
+            prepared.add(new Selected<>(new ExecutionId(execution.identity()), owned, message));
         }
         return List.copyOf(prepared);
     }
@@ -726,7 +726,7 @@ public final class PostgresqlPendingMessageStore
             var sources = new HashMap<UUID, Set<SourceId>>();
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    sources.computeIfAbsent(rows.getObject("selection_id", UUID.class), ignored -> new HashSet<>())
+                    sources.computeIfAbsent(rows.getObject("execution_id", UUID.class), ignored -> new HashSet<>())
                             .add(new SourceId(rows.getObject("source_id", UUID.class)));
                 }
             }
@@ -739,7 +739,7 @@ public final class PostgresqlPendingMessageStore
     static Set<SourceId> executionSources(Connection connection, UUID selection) throws SQLException {
         var sources = new HashSet<SourceId>();
         try (var statement = connection.prepareStatement(
-                "SELECT source_id FROM sendium.message_execution_source WHERE selection_id = ?")) {
+                "SELECT source_id FROM sendium.message_execution_source WHERE execution_id = ?")) {
             statement.setObject(1, selection);
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
@@ -822,7 +822,7 @@ public final class PostgresqlPendingMessageStore
         if (!durable) {
             measured("routed_profile", () -> database.transaction(Role.ROUTED_WORK, "routedRecovery", connection -> {
                 try (var statement = connection.prepareStatement(
-                        "SELECT 1 FROM sendium.message_execution WHERE work_id IS NOT NULL LIMIT 1");
+                         "SELECT 1 FROM sendium.message_execution WHERE routed_snapshot IS NOT NULL LIMIT 1");
                      var row = statement.executeQuery()) {
                     if (row.next()) {
                         throw new OutboundStorageException(Role.ROUTED_WORK, UNSUPPORTED,

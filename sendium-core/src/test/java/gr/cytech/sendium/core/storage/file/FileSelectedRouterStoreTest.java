@@ -1,8 +1,8 @@
 package gr.cytech.sendium.core.storage.file;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
@@ -34,7 +34,7 @@ class FileSelectedRouterStoreTest {
 
     @Test
     void reopenRestoresCommittedSelectionWithoutReselecting() throws Exception {
-        SelectionId id;
+        ExecutionId id;
         try (var pending = pending(); var router = router(pending, 2)) {
             pending.open();
             router.open();
@@ -67,7 +67,7 @@ class FileSelectedRouterStoreTest {
 
     @Test
     void interruptedSelectionLeavesCommittedOrEligibleOwners() throws Exception {
-        SelectionId first;
+        ExecutionId first;
         try (var pending = pending(); var router = router(pending, 3)) {
             pending.open();
             router.open();
@@ -86,7 +86,7 @@ class FileSelectedRouterStoreTest {
             pending.open();
             router.open();
             assertThat(router.selectToRouter(3)).isEqualTo(1);
-            var owners = new HashMap<SourceId, SelectionId>();
+            var owners = new HashMap<SourceId, ExecutionId>();
             for (int i = 0; i < 3; i++) {
                 var item = router.take(Duration.ZERO).orElseThrow();
                 for (SourceId source : item.sources()) {
@@ -230,7 +230,7 @@ class FileSelectedRouterStoreTest {
         }
         // Physical fixture also runs on the baseline: failure is about recovery behavior, not new symbols.
         for (int i = 1; i <= count; i++) {
-            writeSelected(root, new Selected<>(new SelectionId(new UUID(0, i)), Set.of(source(i)), message(i, 2)));
+            writeSelected(root, new Selected<>(new ExecutionId(new UUID(0, i)), Set.of(source(i)), message(i, 2)));
         }
     }
 
@@ -257,7 +257,7 @@ class FileSelectedRouterStoreTest {
         Files.write(path, mapper.writeValueAsBytes(node));
     }
 
-    static Path selectedPath(Path directory, SelectionId id) {
+    static Path selectedPath(Path directory, ExecutionId id) {
         return directory.resolve("selected").resolve(id.value().toString().substring(0, 2)).resolve(id.value() + ".cbor");
     }
 

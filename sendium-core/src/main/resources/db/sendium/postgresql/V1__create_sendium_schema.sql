@@ -116,7 +116,7 @@ CREATE INDEX message_source_recovery_idx
 
 CREATE TABLE sendium.message_execution (
     -- Allocated before selection; ACCEPTED ownership alone is not a committed selection.
-    selection_id UUID PRIMARY KEY,
+    execution_id UUID PRIMARY KEY,
     priority SMALLINT NOT NULL CHECK (priority BETWEEN 1 AND 3),
     eligible_at TIMESTAMPTZ NOT NULL,
     sequence BIGINT GENERATED ALWAYS AS IDENTITY,
@@ -127,14 +127,9 @@ CREATE TABLE sendium.message_execution (
     assembled BOOLEAN NOT NULL DEFAULT FALSE,
     status TEXT NOT NULL DEFAULT 'ACCEPTED',
     selected_snapshot BYTEA,
-    work_id UUID UNIQUE,
     destination TEXT,
     routed_snapshot BYTEA,
     cleanup_sources UUID[],
-    work_msb BIGINT GENERATED ALWAYS AS
-        ((('x' || substr(replace(work_id::text, '-', ''), 1, 16))::bit(64))::bigint) STORED,
-    work_lsb BIGINT GENERATED ALWAYS AS
-        ((('x' || substr(replace(work_id::text, '-', ''), 17, 16))::bit(64))::bigint) STORED,
     CONSTRAINT message_execution_recipe_check CHECK (
         (original_sources IS NULL AND NOT assembled) OR
         (original_sources IS NOT NULL AND array_ndims(original_sources) = 1
@@ -151,8 +146,8 @@ CREATE TABLE sendium.message_execution (
             (selected_snapshot IS NULL OR octet_length(selected_snapshot) > 0))
     ),
     CONSTRAINT message_execution_routed_check CHECK (
-        (status IN ('ACCEPTED', 'SELECTED') AND work_id IS NULL AND destination IS NULL AND routed_snapshot IS NULL) OR
-        (status IN ('DESTINATION_ASSIGNED', 'OUTBOUND_COMPLETE', 'SOURCES_REMOVED') AND work_id IS NOT NULL AND
+        (status IN ('ACCEPTED', 'SELECTED') AND destination IS NULL AND routed_snapshot IS NULL) OR
+        (status IN ('DESTINATION_ASSIGNED', 'OUTBOUND_COMPLETE', 'SOURCES_REMOVED') AND
             destination IS NOT NULL AND length(btrim(destination)) > 0 AND
             routed_snapshot IS NOT NULL AND octet_length(routed_snapshot) > 0)
     ),
@@ -173,16 +168,16 @@ CREATE INDEX message_execution_routed_idx
     ON sendium.message_execution (destination, sequence)
     WHERE status = 'DESTINATION_ASSIGNED' AND claim_owner IS NULL;
 CREATE INDEX message_execution_terminal_idx
-    ON sendium.message_execution (work_msb, work_lsb)
+    ON sendium.message_execution (execution_id)
     WHERE status IN ('OUTBOUND_COMPLETE', 'SOURCES_REMOVED');
 CREATE INDEX message_execution_cleanup_sources_idx
     ON sendium.message_execution USING GIN (cleanup_sources)
     WHERE status = 'SOURCES_REMOVED';
 
 CREATE TABLE sendium.message_execution_source (
-    selection_id UUID NOT NULL REFERENCES sendium.message_execution (selection_id) ON DELETE CASCADE,
+    execution_id UUID NOT NULL REFERENCES sendium.message_execution (execution_id) ON DELETE CASCADE,
     source_id UUID NOT NULL UNIQUE REFERENCES sendium.message_source (source_id),
-    PRIMARY KEY (selection_id, source_id)
+    PRIMARY KEY (execution_id, source_id)
 );
 
 CREATE TABLE sendium.multipart_group (

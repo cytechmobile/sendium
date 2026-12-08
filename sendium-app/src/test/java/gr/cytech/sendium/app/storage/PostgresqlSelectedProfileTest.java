@@ -5,7 +5,6 @@ import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.Test;
 
@@ -24,7 +23,6 @@ class PostgresqlSelectedProfileTest {
             var config = new SmallRyeConfigBuilder().build();
             var source = new SourceId(UUID.randomUUID());
             Selected<StandardMessage> committed;
-            WorkId oldWork;
             try (var before = StandaloneOutboundPipeline.coordinator(
                     profile, config, null, OutboundDlrPolicy.UNRESTRICTED, database.source)) {
                 var message = new StandardMessage();
@@ -35,7 +33,7 @@ class PostgresqlSelectedProfileTest {
                 committed = before.takeForRouting(Duration.ZERO).orElseThrow();
                 committed.message().body = "volatile routed projection";
                 var work = before.recordToRouted(committed, new Destination<>("old-provider", committed.message()));
-                oldWork = work.id();
+                assertThat(work.id()).isEqualTo(committed.id());
                 var taken = before.takeFromRouted("old-provider", Duration.ZERO).orElseThrow();
                 assertThat(taken.message().body).isEqualTo("volatile routed projection");
                 before.returnToRouted(taken);
@@ -50,7 +48,7 @@ class PostgresqlSelectedProfileTest {
                 assertThat(selected.message().body).isEqualTo("committed selection");
                 assertThat(after.takeFromRouted("old-provider", Duration.ZERO)).isEmpty();
                 var rerouted = after.recordToRouted(selected, new Destination<>("new-provider", selected.message()));
-                assertThat(rerouted.id()).isNotEqualTo(oldWork);
+                assertThat(rerouted.id()).isEqualTo(committed.id());
                 var taken = after.takeFromRouted("new-provider", Duration.ZERO).orElseThrow();
                 after.complete(taken.id(), CompletableFuture.completedFuture(null)).toCompletableFuture().join();
                 assertThat(database.retained()).isZero();

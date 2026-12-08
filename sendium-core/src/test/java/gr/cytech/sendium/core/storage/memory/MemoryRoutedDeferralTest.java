@@ -3,8 +3,8 @@ package gr.cytech.sendium.core.storage.memory;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.RoutedWorkStore;
 import gr.cytech.sendium.core.storage.pending.PendingMessageData;
@@ -32,7 +32,6 @@ class MemoryRoutedDeferralTest {
             assertThat(store.take("provider", Duration.ZERO).orElseThrow().id()).isEqualTo(second.id());
             var deferred = store.take("provider", Duration.ZERO).orElseThrow();
             assertThat(deferred.id()).isEqualTo(first.id());
-            assertThat(deferred.selection()).isEqualTo(first.selection());
             assertThat(deferred.destination()).isEqualTo(first.destination());
             assertThat(store.complete(deferred.id()).sources()).hasSize(1);
             assertThat(store.take("other", Duration.ZERO)).isEmpty();
@@ -62,7 +61,7 @@ class MemoryRoutedDeferralTest {
     private static Assignment<StandardMessage> assignment(String body) {
         var message = new StandardMessage();
         message.body = body;
-        return new Assignment<>(new SelectionId(UUID.randomUUID()), Set.of(new SourceId(UUID.randomUUID())),
+        return new Assignment<>(new ExecutionId(UUID.randomUUID()), Set.of(new SourceId(UUID.randomUUID())),
                 new Destination<>("provider", message));
     }
 }

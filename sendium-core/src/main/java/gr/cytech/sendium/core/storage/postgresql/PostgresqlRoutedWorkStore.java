@@ -3,10 +3,9 @@ package gr.cytech.sendium.core.storage.postgresql;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Completed;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.RoutedWorkStore;
 
@@ -36,7 +35,7 @@ import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.UNS
 /** One committed assignment per execution, sharing the pending owner's physical JDBC session. */
 public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<StandardMessage> {
     static final String CANDIDATES_SQL = """
-            SELECT work_id, selection_id, destination, routed_snapshot, sequence,
+            SELECT execution_id, destination, routed_snapshot, sequence,
                 selected_snapshot IS NOT NULL AS selected_retained
             FROM sendium.message_execution WHERE status = 'DESTINATION_ASSIGNED' AND claim_owner IS NULL
                 AND destination = ? AND sequence > ? ORDER BY sequence LIMIT ? FOR UPDATE
@@ -46,7 +45,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
     private final int prefetch;
     private final UUID claimOwner = UUID.randomUUID();
     private final PostgresqlSelectedSnapshotCodec codec = new PostgresqlSelectedSnapshotCodec(ROUTED_WORK);
-    private final Map<WorkId, Entry> active = new HashMap<>();
+    private final Map<ExecutionId, Entry> active = new HashMap<>();
     private final Map<String, ArrayDeque<Entry>> ready = new HashMap<>();
     private final Map<String, Long> cursors = new HashMap<>();
     private long retained;
@@ -79,7 +78,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
                 pending.attachRouted(this);
                 retained = pending.database.transaction(ROUTED_WORK, "routedRecovery", connection -> {
                     try (var statement = connection.prepareStatement(
-                            "SELECT count(*) FROM sendium.message_execution WHERE work_id IS NOT NULL");
+                            "SELECT count(*) FROM sendium.message_execution WHERE routed_snapshot IS NOT NULL");
                          var row = statement.executeQuery()) {
                         row.next();
                         return row.getLong(1);
@@ -112,7 +111,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
             requireReady();
             boolean[] inserted = {false};
             var result = pending.database.transaction(ROUTED_WORK, "routedPublication", connection -> {
-                var found = findSelection(connection, assignment.selection());
+                var found = findWork(connection, assignment.id());
                 if (found != null) {
                     if (!found.sources.equals(assignment.sources()) ||
                             !found.work.destination().equals(assignment.destination().name())) {
@@ -125,22 +124,20 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
                 }
                 byte[] snapshot = codec.encode(assignment.destination().message(), assignment.sources());
                 bindExecution(connection, assignment);
-                var work = new WorkId(UUID.randomUUID());
                 try (var statement = connection.prepareStatement("""
                         UPDATE sendium.message_execution
-                        SET status = 'DESTINATION_ASSIGNED', work_id = ?, destination = ?, routed_snapshot = ?, claim_owner = NULL
-                        WHERE selection_id = ? AND status IN ('ACCEPTED', 'SELECTED')
+                        SET status = 'DESTINATION_ASSIGNED', destination = ?, routed_snapshot = ?, claim_owner = NULL
+                        WHERE execution_id = ? AND status IN ('ACCEPTED', 'SELECTED')
                         """)) {
-                    statement.setObject(1, work.value());
-                    statement.setString(2, assignment.destination().name());
-                    statement.setBytes(3, snapshot);
-                    statement.setObject(4, assignment.selection().value());
+                    statement.setString(1, assignment.destination().name());
+                    statement.setBytes(2, snapshot);
+                    statement.setObject(3, assignment.id().value());
                     if (statement.executeUpdate() != 1) {
                         throw invalid("invalidExecution");
                     }
                 }
                 inserted[0] = true;
-                return new Routed<>(work, assignment.selection(), assignment.destination().name(),
+                return new Routed<>(assignment.id(), assignment.destination().name(),
                         codec.decode(snapshot, assignment.sources()));
             });
             if (inserted[0]) {
@@ -151,9 +148,9 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
         });
     }
 
-    /** Direct store callers may supply their own SelectionId; consume only complete, unselected ownership. */
+    /** Direct store callers may supply their own ExecutionId; consume only complete, unselected ownership. */
     private void bindExecution(Connection connection, Assignment<StandardMessage> assignment) throws SQLException {
-        Set<SourceId> owned = PostgresqlPendingMessageStore.executionSources(connection, assignment.selection().value());
+        Set<SourceId> owned = PostgresqlPendingMessageStore.executionSources(connection, assignment.id().value());
         if (!owned.isEmpty()) {
             if (!owned.equals(assignment.sources())) {
                 throw invalid("conflictingSources");
@@ -163,15 +160,15 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
         var owners = new HashSet<UUID>();
         for (SourceId source : assignment.sources()) {
             try (var statement = connection.prepareStatement("""
-                    SELECT e.selection_id, e.status FROM sendium.message_execution e
-                    JOIN sendium.message_execution_source m USING (selection_id) WHERE m.source_id = ?
+                    SELECT e.execution_id, e.status FROM sendium.message_execution e
+                    JOIN sendium.message_execution_source m USING (execution_id) WHERE m.source_id = ?
                     """)) {
                 statement.setObject(1, source.value());
                 try (var row = statement.executeQuery()) {
                     if (!row.next() || !"ACCEPTED".equals(row.getString("status"))) {
                         throw invalid("invalidSourceOwnership");
                     }
-                    owners.add(row.getObject("selection_id", UUID.class));
+                    owners.add(row.getObject("execution_id", UUID.class));
                 }
             }
         }
@@ -181,7 +178,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
             }
             // Multipart recipes cannot be arbitrarily regrouped; normal selection already uses its allocated key.
             try (var statement = connection.prepareStatement("""
-                    DELETE FROM sendium.message_execution WHERE selection_id = ? AND status = 'ACCEPTED' AND original_sources IS NULL
+                    DELETE FROM sendium.message_execution WHERE execution_id = ? AND status = 'ACCEPTED' AND original_sources IS NULL
                     """)) {
                 statement.setObject(1, owner);
                 if (statement.executeUpdate() != 1) {
@@ -190,16 +187,16 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
             }
         }
         try (var statement = connection.prepareStatement("""
-                INSERT INTO sendium.message_execution (selection_id, priority, eligible_at) VALUES (?, ?, '-infinity')
+                INSERT INTO sendium.message_execution (execution_id, priority, eligible_at) VALUES (?, ?, '-infinity')
                 """)) {
-            statement.setObject(1, assignment.selection().value());
+            statement.setObject(1, assignment.id().value());
             statement.setInt(2, assignment.destination().message().priority);
             statement.executeUpdate();
         }
         for (SourceId source : assignment.sources()) {
             try (var statement = connection.prepareStatement(
-                    "INSERT INTO sendium.message_execution_source (selection_id, source_id) VALUES (?, ?)")) {
-                statement.setObject(1, assignment.selection().value());
+                    "INSERT INTO sendium.message_execution_source (execution_id, source_id) VALUES (?, ?)")) {
+                statement.setObject(1, assignment.id().value());
                 statement.setObject(2, source.value());
                 statement.executeUpdate();
             }
@@ -289,7 +286,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
             pending.database.transaction(ROUTED_WORK, "routedDeferral", connection -> {
                 try (var statement = connection.prepareStatement("""
                         UPDATE sendium.message_execution SET claim_owner = NULL
-                        WHERE work_id = ? AND status = 'DESTINATION_ASSIGNED' AND claim_owner = ?
+                        WHERE execution_id = ? AND status = 'DESTINATION_ASSIGNED' AND claim_owner = ?
                         """)) {
                     statement.setObject(1, taken.id().value());
                     statement.setObject(2, claimOwner);
@@ -306,7 +303,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
     }
 
     @Override
-    public Completed complete(WorkId id) {
+    public Completed complete(ExecutionId id) {
         Objects.requireNonNull(id, "id");
         return pending.measured("routed_complete", () -> {
             requireReady();
@@ -321,13 +318,13 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
                         throw invalid("notTaken");
                     }
                     try (var statement = connection.prepareStatement("""
-                            UPDATE sendium.message_execution SET status = 'OUTBOUND_COMPLETE', claim_owner = NULL WHERE work_id = ?
+                            UPDATE sendium.message_execution SET status = 'OUTBOUND_COMPLETE', claim_owner = NULL WHERE execution_id = ?
                             """)) {
                         statement.setObject(1, id.value());
                         statement.executeUpdate();
                     }
                 }
-                return new Completed(found.work.selection(), found.sources);
+                return new Completed(found.work.id(), found.sources);
             });
             active.remove(id);
             pending.selectionChanged().signalAll();
@@ -339,10 +336,9 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
      * Completes co-located ownership after the coordinator has authorized terminal handoffs.
      * SQL and runtime counters remain store-owned; no memory state is retired before commit.
      */
-    public Completed completeAndForget(WorkId id, SelectionId selection, Set<SourceId> sources,
+    public Completed completeAndForget(ExecutionId id, Set<SourceId> sources,
                                       PostgresqlPendingMessageStore owner, PostgresqlSelectedRouterStore selected) {
         Objects.requireNonNull(id, "id");
-        Objects.requireNonNull(selection, "selection");
         Set<SourceId> expectedSources = Set.copyOf(sources);
         if (pending != owner || !selected.sharesPending(pending)) {
             throw invalid("unsharedPendingOwner");
@@ -351,7 +347,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
             requireReady();
             var result = pending.database.transaction(ROUTED_WORK, "outboundCompletion", connection -> {
                 var found = findWork(connection, id);
-                if (found == null || !found.work.selection().equals(selection) || !found.sources.equals(expectedSources)) {
+                if (found == null || !found.sources.equals(expectedSources)) {
                     throw invalid("conflictingCompletionOwnership");
                 }
                 if ("DESTINATION_ASSIGNED".equals(found.status)) {
@@ -360,27 +356,27 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
                         throw invalid("notTaken");
                     }
                     try (var statement = connection.prepareStatement("""
-                            UPDATE sendium.message_execution SET status = 'OUTBOUND_COMPLETE', claim_owner = NULL WHERE work_id = ?
+                            UPDATE sendium.message_execution SET status = 'OUTBOUND_COMPLETE', claim_owner = NULL WHERE execution_id = ?
                             """)) {
                         statement.setObject(1, id.value());
                         statement.executeUpdate();
                     }
                 }
                 int removed = pending.completeSources(connection, expectedSources);
-                selected.completeStored(connection, selection);
+                selected.completeStored(connection, id);
                 try (var statement = connection.prepareStatement("""
                         DELETE FROM sendium.message_execution
-                        WHERE selection_id = ? AND status = 'SOURCES_REMOVED' AND selected_snapshot IS NULL
+                        WHERE execution_id = ? AND status = 'SOURCES_REMOVED' AND selected_snapshot IS NULL
                         """)) {
-                    statement.setObject(1, selection.value());
+                    statement.setObject(1, id.value());
                     if (statement.executeUpdate() != 1) {
                         throw invalid("completeEarlierSourcesFirst");
                     }
                 }
-                return new AtomicCompletion(new Completed(selection, expectedSources), removed);
+                return new AtomicCompletion(new Completed(id, expectedSources), removed);
             });
             pending.sourcesCompleted(result.removedSources());
-            selected.completeRuntime(selection);
+            selected.completeRuntime(id);
             active.remove(id);
             retained--;
             pending.selectionChanged().signalAll();
@@ -388,27 +384,26 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
         });
     }
 
-    public List<WorkId> terminalWorkAfter(WorkId afterExclusive, int limit) {
+    public List<ExecutionId> terminalWorkAfter(ExecutionId afterExclusive, int limit) {
         if (limit <= 0) {
             throw new IllegalArgumentException("routedRecovery|error|reason:nonPositivePageLimit");
         }
         return pending.measured("routed_terminal", () -> {
             requireReady();
             return pending.database.transaction(ROUTED_WORK, "routedRecovery", connection -> {
-                String cursor = afterExclusive == null ? "" : " AND (work_msb, work_lsb) > (?, ?)";
+                String cursor = afterExclusive == null ? "" : " AND execution_id > ?";
                 try (var statement = connection.prepareStatement("""
-                        SELECT work_id FROM sendium.message_execution WHERE status IN ('OUTBOUND_COMPLETE', 'SOURCES_REMOVED')
-                        """ + cursor + " ORDER BY work_msb, work_lsb LIMIT ?")) {
+                        SELECT execution_id FROM sendium.message_execution WHERE status IN ('OUTBOUND_COMPLETE', 'SOURCES_REMOVED')
+                        """ + cursor + " ORDER BY execution_id LIMIT ?")) {
                     int index = 1;
                     if (afterExclusive != null) {
-                        statement.setLong(index++, afterExclusive.value().getMostSignificantBits());
-                        statement.setLong(index++, afterExclusive.value().getLeastSignificantBits());
+                        statement.setObject(index++, afterExclusive.value());
                     }
                     statement.setInt(index, limit);
-                    var ids = new ArrayList<WorkId>();
+                    var ids = new ArrayList<ExecutionId>();
                     try (var rows = statement.executeQuery()) {
                         while (rows.next()) {
-                            ids.add(new WorkId(rows.getObject(1, UUID.class)));
+                            ids.add(new ExecutionId(rows.getObject(1, UUID.class)));
                         }
                     }
                     return List.copyOf(ids);
@@ -417,7 +412,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
         });
     }
 
-    public Set<SourceId> sourcesFor(WorkId id) {
+    public Set<SourceId> sourcesFor(ExecutionId id) {
         Objects.requireNonNull(id, "id");
         return pending.measured("routed_sources", () -> {
             requireReady();
@@ -432,12 +427,12 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
     }
 
     @Override
-    public void forget(SelectionId selection) {
+    public void forget(ExecutionId selection) {
         Objects.requireNonNull(selection, "selection");
         pending.measured("routed_forget", () -> {
             requireReady();
             int removed = pending.database.transaction(ROUTED_WORK, "routedForget", connection -> {
-                var found = findSelection(connection, selection);
+                var found = findWork(connection, selection);
                 if (found == null) {
                     return 0;
                 }
@@ -445,7 +440,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
                     throw invalid("completeEarlierSourcesFirst");
                 }
                 try (var statement = connection.prepareStatement(
-                        "DELETE FROM sendium.message_execution WHERE selection_id = ? AND status = 'SOURCES_REMOVED'")) {
+                        "DELETE FROM sendium.message_execution WHERE execution_id = ? AND status = 'SOURCES_REMOVED'")) {
                     statement.setObject(1, selection.value());
                     return statement.executeUpdate();
                 }
@@ -474,7 +469,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
                 }
                 try (var statement = connection.prepareStatement("""
                         UPDATE sendium.message_execution SET claim_owner = ?
-                        WHERE work_id = ? AND status = 'DESTINATION_ASSIGNED' AND claim_owner IS NULL
+                        WHERE execution_id = ? AND status = 'DESTINATION_ASSIGNED' AND claim_owner IS NULL
                         """)) {
                     for (Stored item : candidates) {
                         statement.setObject(1, claimOwner);
@@ -516,8 +511,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
             statement.setInt(3, limit);
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    snapshots.add(new StoredEnvelope(new WorkId(rows.getObject("work_id", UUID.class)),
-                            new SelectionId(rows.getObject("selection_id", UUID.class)), rows.getString("destination"),
+                    snapshots.add(new StoredEnvelope(new ExecutionId(rows.getObject("execution_id", UUID.class)), rows.getString("destination"),
                             rows.getBytes("routed_snapshot"), rows.getLong("sequence"), rows.getBoolean("selected_retained")));
                 }
             }
@@ -526,28 +520,21 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
             return List.of();
         }
         var sources = PostgresqlPendingMessageStore.executionSources(connection,
-                snapshots.stream().map(item -> item.selection().value()).toList());
+                snapshots.stream().map(item -> item.id().value()).toList());
         var batch = new ArrayList<Stored>();
         for (var item : snapshots) {
-            var owned = Set.copyOf(sources.getOrDefault(item.selection().value(), Set.of()));
-            var work = new Routed<>(item.work(), item.selection(), item.destination(), codec.decode(item.snapshot(), owned));
+            var owned = Set.copyOf(sources.getOrDefault(item.id().value(), Set.of()));
+            var work = new Routed<>(item.id(), item.destination(), codec.decode(item.snapshot(), owned));
             batch.add(new Stored(work, owned, "DESTINATION_ASSIGNED", item.sequence(), item.selectedRetained()));
         }
         return List.copyOf(batch);
     }
 
-    private Stored findSelection(Connection connection, SelectionId id) throws SQLException {
-        return find(connection, "selection_id", id.value());
-    }
-
-    private Stored findWork(Connection connection, WorkId id) throws SQLException {
-        return find(connection, "work_id", id.value());
-    }
-
-    private Stored find(Connection connection, String column, UUID id) throws SQLException {
-        try (var statement = connection.prepareStatement(
-                "SELECT * FROM sendium.message_execution WHERE " + column + " = ? AND work_id IS NOT NULL")) {
-            statement.setObject(1, id);
+    private Stored findWork(Connection connection, ExecutionId id) throws SQLException {
+        try (var statement = connection.prepareStatement("""
+                SELECT * FROM sendium.message_execution WHERE execution_id = ? AND routed_snapshot IS NOT NULL
+                """)) {
+            statement.setObject(1, id.value());
             try (var row = statement.executeQuery()) {
                 return row.next() ? read(connection, row) : null;
             }
@@ -555,16 +542,16 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
     }
 
     private Stored read(Connection connection, ResultSet row) throws SQLException {
-        var selection = new SelectionId(row.getObject("selection_id", UUID.class));
+        var selection = new ExecutionId(row.getObject("execution_id", UUID.class));
         String status = row.getString("status");
         var sources = sources(connection, row, selection);
         var message = codec.decode(row.getBytes("routed_snapshot"), sources);
-        return new Stored(new Routed<>(new WorkId(row.getObject("work_id", UUID.class)), selection,
+        return new Stored(new Routed<>(selection,
                 row.getString("destination"), message), sources, status, row.getLong("sequence"),
                 row.getBytes("selected_snapshot") != null);
     }
 
-    static Set<SourceId> sources(Connection connection, ResultSet row, SelectionId selection) throws SQLException {
+    static Set<SourceId> sources(Connection connection, ResultSet row, ExecutionId selection) throws SQLException {
         if (!"SOURCES_REMOVED".equals(row.getString("status"))) {
             return PostgresqlPendingMessageStore.executionSources(connection, selection.value());
         }
@@ -583,14 +570,14 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
     static void validateSnapshots(Connection connection) throws SQLException {
         var codec = new PostgresqlSelectedSnapshotCodec(ROUTED_WORK);
         try (var statement = connection.prepareStatement(
-                "SELECT * FROM sendium.message_execution WHERE work_id IS NOT NULL")) {
+                "SELECT * FROM sendium.message_execution WHERE routed_snapshot IS NOT NULL")) {
             statement.setFetchSize(100);
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    var sources = sources(connection, rows, new SelectionId(rows.getObject("selection_id", UUID.class)));
+                    var sources = sources(connection, rows, new ExecutionId(rows.getObject("execution_id", UUID.class)));
                     codec.decode(rows.getBytes("routed_snapshot"), sources);
                     if ("SOURCES_REMOVED".equals(rows.getString("status"))) {
-                        validateCleanupSources(connection, rows.getObject("selection_id", UUID.class), sources);
+                        validateCleanupSources(connection, rows.getObject("execution_id", UUID.class), sources);
                     }
                 }
             }
@@ -603,7 +590,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
                 SELECT 1 FROM sendium.message_source WHERE source_id = ANY (?)
                 UNION ALL
                 SELECT 1 FROM sendium.message_execution
-                WHERE status = 'SOURCES_REMOVED' AND selection_id <> ? AND cleanup_sources && ?
+                WHERE status = 'SOURCES_REMOVED' AND execution_id <> ? AND cleanup_sources && ?
                 LIMIT 1
                 """)) {
             statement.setArray(1, ids);
@@ -629,7 +616,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
     }
 
     private Routed<StandardMessage> projection(Routed<StandardMessage> work, StandardMessage message) {
-        return new Routed<>(work.id(), work.selection(), work.destination(), pending.snapshot(message, ROUTED_WORK));
+        return new Routed<>(work.id(), work.destination(), pending.snapshot(message, ROUTED_WORK));
     }
 
     private void requireReady() {
@@ -657,7 +644,7 @@ public final class PostgresqlRoutedWorkStore implements RoutedWorkStore<Standard
 
     private record Stored(Routed<StandardMessage> work, Set<SourceId> sources, String status, long sequence, boolean selectedRetained) { }
 
-    private record StoredEnvelope(WorkId work, SelectionId selection, String destination, byte[] snapshot,
+    private record StoredEnvelope(ExecutionId id, String destination, byte[] snapshot,
                                   long sequence, boolean selectedRetained) { }
 
     private record AtomicCompletion(Completed completed, int removedSources) { }

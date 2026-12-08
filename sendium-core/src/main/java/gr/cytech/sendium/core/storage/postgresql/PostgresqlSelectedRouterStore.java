@@ -1,8 +1,8 @@
 package gr.cytech.sendium.core.storage.postgresql;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.SelectedRouterStore;
 
@@ -32,7 +32,7 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
     private final Clock clock;
     private final UUID claimOwner = UUID.randomUUID();
     private final PostgresqlSelectedSnapshotCodec codec = new PostgresqlSelectedSnapshotCodec();
-    private final Map<SelectionId, Entry> active = new HashMap<>();
+    private final Map<ExecutionId, Entry> active = new HashMap<>();
     private final ArrayDeque<Entry> ready = new ArrayDeque<>();
     private State state = State.NEW;
 
@@ -102,7 +102,7 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
                 try (var statement = connection.prepareStatement("""
                         UPDATE sendium.message_execution
                         SET status = 'SELECTED', selected_snapshot = ?, claim_owner = ?
-                        WHERE selection_id = ? AND status = 'ACCEPTED'
+                        WHERE execution_id = ? AND status = 'ACCEPTED'
                         """)) {
                     for (var selected : batch) {
                         statement.setBytes(1, codec.encode(selected.message(), selected.sources()));
@@ -202,7 +202,7 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
     }
 
     @Override
-    public void markRouted(SelectionId selection) {
+    public void markRouted(ExecutionId selection) {
         Objects.requireNonNull(selection, "selection");
         pending.measured("selected_mark_routed", () -> {
             requireReady();
@@ -211,7 +211,7 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
                 boolean claimed = pending.database.transaction(ROUTER_QUEUE, "selectedRouting", connection -> {
                     try (var statement = connection.prepareStatement("""
                             SELECT 1 FROM sendium.message_execution
-                            WHERE selection_id = ? AND status = 'SELECTED' AND claim_owner = ?
+                            WHERE execution_id = ? AND status = 'SELECTED' AND claim_owner = ?
                             """)) {
                         statement.setObject(1, selection.value());
                         statement.setObject(2, claimOwner);
@@ -235,7 +235,7 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
     }
 
     @Override
-    public void complete(SelectionId selection) {
+    public void complete(ExecutionId selection) {
         Objects.requireNonNull(selection, "selection");
         pending.measured("selected_complete", () -> {
             requireReady();
@@ -252,10 +252,10 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
         return pending == owner;
     }
 
-    void completeStored(Connection connection, SelectionId selection) throws SQLException {
+    void completeStored(Connection connection, ExecutionId selection) throws SQLException {
         requireReady();
         try (var statement = connection.prepareStatement(
-                "SELECT 1 FROM sendium.message_execution WHERE selection_id = ? AND status <> 'SOURCES_REMOVED'")) {
+                "SELECT 1 FROM sendium.message_execution WHERE execution_id = ? AND status <> 'SOURCES_REMOVED'")) {
             statement.setObject(1, selection.value());
             try (var row = statement.executeQuery()) {
                 if (row.next()) {
@@ -265,14 +265,14 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
         }
         try (var statement = connection.prepareStatement("""
                 UPDATE sendium.message_execution SET selected_snapshot = NULL
-                WHERE selection_id = ? AND status = 'SOURCES_REMOVED'
+                WHERE execution_id = ? AND status = 'SOURCES_REMOVED'
                 """)) {
             statement.setObject(1, selection.value());
             statement.executeUpdate();
         }
     }
 
-    void completeRuntime(SelectionId selection) {
+    void completeRuntime(ExecutionId selection) {
         Entry removed = active.remove(selection);
         ready.remove(removed);
         pending.selectionChanged().signalAll();
@@ -288,26 +288,26 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
             recovered = pending.database.transaction(ROUTER_QUEUE, "selectedRefill", connection -> {
                 var batch = new ArrayList<Selected<StandardMessage>>();
                 try (var statement = connection.prepareStatement("""
-                        SELECT selection_id, selected_snapshot, priority FROM sendium.message_execution
+                        SELECT execution_id, selected_snapshot, priority FROM sendium.message_execution
                         WHERE status = 'SELECTED' AND claim_owner IS NULL
                         ORDER BY priority DESC, sequence LIMIT ? FOR UPDATE
                         """)) {
                     statement.setInt(1, space);
                     try (var rows = statement.executeQuery()) {
                         while (rows.next()) {
-                            var id = rows.getObject("selection_id", UUID.class);
+                            var id = rows.getObject("execution_id", UUID.class);
                             var sources = PostgresqlPendingMessageStore.executionSources(connection, id);
                             var message = codec.decode(rows.getBytes("selected_snapshot"), sources);
                             if (message.priority != rows.getInt("priority")) {
                                 throw corrupt("inconsistentSnapshotPriority");
                             }
-                            batch.add(new Selected<>(new SelectionId(id), sources, message));
+                            batch.add(new Selected<>(new ExecutionId(id), sources, message));
                         }
                     }
                 }
                 for (var selected : batch) {
                     try (var statement = connection.prepareStatement(
-                            "UPDATE sendium.message_execution SET claim_owner = ? WHERE selection_id = ?")) {
+                            "UPDATE sendium.message_execution SET claim_owner = ? WHERE execution_id = ?")) {
                         statement.setObject(1, claimOwner);
                         statement.setObject(2, selected.id().value());
                         statement.executeUpdate();
@@ -339,14 +339,14 @@ public final class PostgresqlSelectedRouterStore implements SelectedRouterStore<
     static void validateSnapshots(Connection connection) throws SQLException {
         var codec = new PostgresqlSelectedSnapshotCodec();
         try (var statement = connection.prepareStatement("""
-                SELECT selection_id, selected_snapshot, priority, status, cleanup_sources FROM sendium.message_execution
+                SELECT execution_id, selected_snapshot, priority, status, cleanup_sources FROM sendium.message_execution
                 WHERE selected_snapshot IS NOT NULL
                 """)) {
             statement.setFetchSize(100);
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
                     var sources = PostgresqlRoutedWorkStore.sources(connection, rows,
-                            new SelectionId(rows.getObject("selection_id", UUID.class)));
+                            new ExecutionId(rows.getObject("execution_id", UUID.class)));
                     var message = codec.decode(rows.getBytes("selected_snapshot"), sources);
                     if (message.priority != rows.getInt("priority")) {
                         throw corrupt("inconsistentSnapshotPriority");

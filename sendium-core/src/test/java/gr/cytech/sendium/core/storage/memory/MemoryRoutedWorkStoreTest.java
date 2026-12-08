@@ -3,10 +3,9 @@ package gr.cytech.sendium.core.storage.memory;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
@@ -48,7 +47,7 @@ class MemoryRoutedWorkStoreTest {
             assignment.destination().message().body = "changed input";
             assignment.destination().message().tags.clear();
             recorded.message().body = "changed result";
-            var replay = store.record(new Assignment<>(assignment.selection(), assignment.sources(), destination("A", "retry")));
+            var replay = store.record(new Assignment<>(assignment.id(), assignment.sources(), destination("A", "retry")));
             assertThat(replay.id()).isEqualTo(recorded.id());
             assertThat(replay.message().body).isEqualTo("original");
             assertThat(replay.message().tags).containsExactly("retained");
@@ -58,7 +57,7 @@ class MemoryRoutedWorkStoreTest {
             assertThat(taken.message().tags).containsExactly("retained");
             assertThat(store.take("A", Duration.ZERO)).isEmpty();
             fails(() -> store.record(assignment("B", "full")), CAPACITY_EXCEEDED);
-            fails(() -> store.forget(assignment.selection()), INVALID_TRANSITION);
+            fails(() -> store.forget(assignment.id()), INVALID_TRANSITION);
         }
     }
 
@@ -67,9 +66,9 @@ class MemoryRoutedWorkStoreTest {
         try (var store = store(3)) {
             var assignment = assignment("A", "original");
             store.record(assignment);
-            fails(() -> store.record(new Assignment<>(assignment.selection(), assignment.sources(), destination("B", "copy"))),
+            fails(() -> store.record(new Assignment<>(assignment.id(), assignment.sources(), destination("B", "copy"))),
                     INVALID_TRANSITION);
-            fails(() -> store.record(new Assignment<>(assignment.selection(), Set.of(source()), destination("A", "replacement"))),
+            fails(() -> store.record(new Assignment<>(assignment.id(), Set.of(source()), destination("A", "replacement"))),
                     INVALID_TRANSITION);
             fails(() -> store.record(new Assignment<>(selection(), assignment.sources(), destination("B", "copy"))),
                     INVALID_TRANSITION);
@@ -97,7 +96,7 @@ class MemoryRoutedWorkStoreTest {
             assertThat(store.record(assignment).message().body).isEqualTo("original");
             store.release(first);
             assertThat(store.take("A", Duration.ZERO)).isEmpty();
-            fails(() -> store.release(new Routed<>(second.id(), second.selection(), "B", second.message())), INVALID_TRANSITION);
+            fails(() -> store.release(new Routed<>(second.id(), "B", second.message())), INVALID_TRANSITION);
             store.complete(second.id());
             fails(() -> store.release(second), INVALID_TRANSITION);
         }
@@ -111,21 +110,21 @@ class MemoryRoutedWorkStoreTest {
             var recorded = store.record(assignment);
             fails(() -> store.complete(recorded.id()), INVALID_TRANSITION);
             var taken = store.take("A", Duration.ZERO).orElseThrow();
-            fails(() -> store.forget(assignment.selection()), INVALID_TRANSITION);
+            fails(() -> store.forget(assignment.id()), INVALID_TRANSITION);
             var completed = store.complete(taken.id());
             assertThat(completed.sources()).isEqualTo(sources);
-            assertThat(completed.selection()).isEqualTo(assignment.selection());
+            assertThat(completed.id()).isEqualTo(assignment.id());
             fails(() -> store.record(assignment("B", "capacity still held")), CAPACITY_EXCEEDED);
             assertThat(store.complete(taken.id())).isEqualTo(completed);
             assertThat(store.record(assignment).id()).isEqualTo(taken.id());
             assertThat(store.take("A", Duration.ZERO)).isEmpty();
             fails(() -> store.release(taken), INVALID_TRANSITION);
-            store.forget(assignment.selection());
-            store.forget(assignment.selection());
+            store.forget(assignment.id());
+            store.forget(assignment.id());
             fails(() -> store.complete(taken.id()), INVALID_TRANSITION);
             var replacement = new Assignment<>(selection(), sources, destination("A", "new selection"));
             store.record(replacement);
-            assertThat(store.take("A", Duration.ZERO).orElseThrow().selection()).isEqualTo(replacement.selection());
+            assertThat(store.take("A", Duration.ZERO).orElseThrow().id()).isEqualTo(replacement.id());
         }
     }
 
@@ -195,7 +194,7 @@ class MemoryRoutedWorkStoreTest {
             for (int i = 0; i < 12; i++) {
                 records.add(executor.submit(() -> store.record(assignment)));
             }
-            Set<WorkId> ids = ConcurrentHashMap.newKeySet();
+            Set<ExecutionId> ids = ConcurrentHashMap.newKeySet();
             for (var record : records) {
                 ids.add(record.get(2, TimeUnit.SECONDS).id());
             }
@@ -249,7 +248,7 @@ class MemoryRoutedWorkStoreTest {
                 } else {
                     assertThat(store.take("A", Duration.ZERO)).isEmpty();
                 }
-                store.forget(assignment.selection());
+                store.forget(assignment.id());
             }
         }
     }
@@ -300,7 +299,7 @@ class MemoryRoutedWorkStoreTest {
         try (var fresh = store(1)) {
             assertThat(fresh.take("A", Duration.ZERO)).isEmpty();
             fails(() -> fresh.complete(work.id()), INVALID_TRANSITION);
-            fresh.forget(assignment.selection());
+            fresh.forget(assignment.id());
         }
     }
 
@@ -337,8 +336,8 @@ class MemoryRoutedWorkStoreTest {
         return new SourceId(UUID.randomUUID());
     }
 
-    private static SelectionId selection() {
-        return new SelectionId(UUID.randomUUID());
+    private static ExecutionId selection() {
+        return new ExecutionId(UUID.randomUUID());
     }
 
     private static void fails(ThrowingCallable operation, OutboundStorageException.Reason reason) {
