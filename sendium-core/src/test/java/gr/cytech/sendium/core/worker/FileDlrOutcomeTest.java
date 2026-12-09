@@ -24,7 +24,7 @@ class FileDlrOutcomeTest {
             storage.recordProviderAccepted(g, "P", "X2");
             assertThat(storage.resolveDlr("P", "X1", MessageState.MessageStatus.DELIVERED,
                     StandardMessage.DLR_STAT_DELIVRD, "0")).get().satisfies(resolved -> {
-                        assertThat(resolved.getGatewayMsgId()).isEqualTo(g.getGatewayMsgId());
+                        assertThat(resolved.getSourceId()).isEqualTo(g.getSourceId());
                         assertThat(resolved.getDeliveryStatus()).isEqualTo(MessageState.DeliveryStatus.PENDING);
                         assertThat(resolved.getProviderMessageId()).isEqualTo("X1");
                         assertThat(resolved.getNextAttemptAt()).isNotNull();
@@ -35,7 +35,7 @@ class FileDlrOutcomeTest {
             assertThat(storage.resolveDlr("P", "X1", MessageState.MessageStatus.FAILED, 2, "1")).isEmpty();
         }
         try (var reopened = FileDlrStorage.open(root)) {
-            MessageState stored = reopened.getState(g.getGatewayMsgId()).orElseThrow();
+            MessageState stored = reopened.getState(g.getSourceId()).orElseThrow();
             assertThat(stored.getStatus()).isEqualTo(MessageState.MessageStatus.DELIVERED);
             assertThat(stored.getDeliveryStatus()).isEqualTo(MessageState.DeliveryStatus.PENDING);
             assertThat(stored.getResolvedAt()).isNotNull();
@@ -52,8 +52,8 @@ class FileDlrOutcomeTest {
 
             assertThat(service.resolveDlr("P", "X", StandardMessage.DLR_STAT_ACCEPTD, "0")).isEmpty();
             assertThat(service.resolveDlr("P", "X", StandardMessage.DLR_STAT_BUFFRED, "0")).isEmpty();
-            assertThat(storage.correlationOwner("P", "X")).contains(g.getGatewayMsgId());
-            assertThat(storage.getState(g.getGatewayMsgId()).orElseThrow().getDeliveryStatus())
+            assertThat(storage.correlationOwner("P", "X")).contains(g.getSourceId());
+            assertThat(storage.getState(g.getSourceId()).orElseThrow().getDeliveryStatus())
                     .isEqualTo(MessageState.DeliveryStatus.WAITING_PROVIDER);
 
             assertThat(service.resolveDlr("P", "X", StandardMessage.DLR_STAT_DELIVRD, "0")).isPresent();
@@ -83,8 +83,8 @@ class FileDlrOutcomeTest {
                     .isEmpty();
         }
         try (var reopened = FileDlrStorage.open(root)) {
-            assertThat(reopened.getState(unidentified.getGatewayMsgId()).orElseThrow().getErrorCode()).isEqualTo("22");
-            assertThat(reopened.getState(correlated.getGatewayMsgId()).orElseThrow().getErrorCode()).isEqualTo("23");
+            assertThat(reopened.getState(unidentified.getSourceId()).orElseThrow().getErrorCode()).isEqualTo("22");
+            assertThat(reopened.getState(correlated.getSourceId()).orElseThrow().getErrorCode()).isEqualTo("23");
         }
     }
 
@@ -102,7 +102,7 @@ class FileDlrOutcomeTest {
             storage.resolveDlr("P", "S", MessageState.MessageStatus.DELIVERED, StandardMessage.DLR_STAT_DELIVRD, "0");
         }
         try (var reopened = FileDlrStorage.open(root)) {
-            assertThat(reopened.getState(http.getGatewayMsgId())).get().satisfies(state -> {
+            assertThat(reopened.getState(http.getSourceId())).get().satisfies(state -> {
                 assertThat(state.getDeliveryChannel()).isEqualTo(MessageState.DeliveryChannel.HTTP);
                 assertThat(state.getHttpCallbackFormat()).isEqualTo(HttpCallbackFormat.JSON_POST);
                 assertThat(state.getDlrMask()).isEqualTo(1);
@@ -110,7 +110,7 @@ class FileDlrOutcomeTest {
                 assertThat(state.getErrorCode()).isEqualTo("7");
                 assertThat(state.getForwardDlrUrl()).isEqualTo("https://callback.test/dlr");
             });
-            assertThat(reopened.getState(smpp.getGatewayMsgId())).get().satisfies(state -> {
+            assertThat(reopened.getState(smpp.getSourceId())).get().satisfies(state -> {
                 assertThat(state.getDeliveryChannel()).isEqualTo(MessageState.DeliveryChannel.SMPP);
                 assertThat(state.getSystemId()).isEqualTo("smpp-system");
                 assertThat(state.getDlrMask()).isEqualTo(2);

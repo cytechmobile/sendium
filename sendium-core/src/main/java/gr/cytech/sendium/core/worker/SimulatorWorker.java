@@ -184,15 +184,15 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
 
     /** Retains ownership after a failed handoff; the dispatch loop explicitly retries without resubmission. */
     private final class PendingHandoff implements Submission {
-        private final String gatewayId;
+        private final String sourceId;
         private final Supplier<CompletionStage<Void>> operation;
         private final CompletableFuture<Void> completed = new CompletableFuture<>();
         private final CompletableFuture<Void> firstAttempt = new CompletableFuture<>();
         private boolean active;
         private boolean failureReported;
 
-        private PendingHandoff(String gatewayId, Supplier<CompletionStage<Void>> operation) {
-            this.gatewayId = gatewayId;
+        private PendingHandoff(String sourceId, Supplier<CompletionStage<Void>> operation) {
+            this.sourceId = sourceId;
             this.operation = operation;
             retryPendingHandoffs();
         }
@@ -226,8 +226,8 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
         private void reportFailure(Throwable failure) {
             if (!failureReported) {
                 failureReported = true;
-                logger.warn("simulatorHandoff|retry|gatewayMsgId:{}|reason:trackingFailure",
-                        MessageTrace.value(gatewayId), failure);
+                logger.warn("simulatorHandoff|retry|sourceId:{}|reason:trackingFailure",
+                        MessageTrace.value(sourceId), failure);
             }
         }
 

@@ -65,7 +65,7 @@ class DlrFileStartupTest {
             assertThat(flyway.getHandle().getBean().isActive()).isFalse();
         }
         MessageState state = accepted();
-        assertThat(storage.getState(state.getGatewayMsgId())).isPresent();
+        assertThat(storage.getState(state.getSourceId())).isPresent();
         assertThat(DLR.resolve("dlr.db")).isRegularFile();
         assertThat(readiness().getPayload().toString()).contains("\"backend\":\"file\"").contains("UP");
     }

@@ -883,11 +883,11 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         try {
             started = messageStore.startDlrDeliveryAttempt(message);
         } catch (RuntimeException e) {
-            logger.error("Failed to start SMPP DLR attempt gatewayMsgId={}", message.serial, e);
+            logger.error("smppDlrDelivery|error|sourceId:{}|reason:startFailed", MessageTrace.value(message.serial), e);
             return;
         }
         if (started.isEmpty()) {
-            logger.debug("SMPP DLR attempt already active gatewayMsgId={}", message.serial);
+            logger.debug("smppDlrDelivery|deferred|sourceId:{}|reason:alreadyActive", MessageTrace.value(message.serial));
             return;
         }
 
@@ -913,8 +913,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                     logger.info("deliverToClient|enqueued|worker:{}|{}", MessageTrace.value(getFullName()), MessageTrace.identifiers(message));
                 }
             } catch (RuntimeException e) {
-                logger.warn("Failed to enqueue SMPP DLR gatewayMsgId={} attempt={}",
-                        message.serial, started.getAsInt(), e);
+                logger.warn("smppDlrDelivery|error|sourceId:{}|attempt:{}|reason:enqueueFailed",
+                        MessageTrace.value(message.serial), started.getAsInt(), e);
                 batch.fail("enqueue_failed");
                 return;
             }

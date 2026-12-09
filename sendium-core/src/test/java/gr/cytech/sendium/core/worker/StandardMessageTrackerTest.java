@@ -70,7 +70,7 @@ class StandardMessageTrackerTest {
         ArgumentCaptor<MessageState> captor = ArgumentCaptor.forClass(MessageState.class);
         verify(dlrService).recordProviderAcceptedAsync(
                 captor.capture(), eq("provider-1"), eq("provider-message-456"));
-        assertEquals("gw-123", captor.getValue().getGatewayMsgId());
+        assertEquals("gw-123", captor.getValue().getSourceId());
         assertEquals("accountId", captor.getValue().getAccountId());
         assertEquals("systemId", captor.getValue().getSystemId());
         assertEquals(MessageState.DeliveryChannel.SMPP, captor.getValue().getDeliveryChannel());

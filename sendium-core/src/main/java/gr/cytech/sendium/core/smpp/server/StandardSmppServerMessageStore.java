@@ -3,6 +3,7 @@ package gr.cytech.sendium.core.smpp.server;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.worker.DlrService;
 import gr.cytech.sendium.core.worker.MessageState;
+import gr.cytech.sendium.util.MessageTrace;
 import gr.cytech.sendium.util.SensitiveLogSanitizer;
 import jakarta.inject.Inject;
 import org.slf4j.Logger;
@@ -78,20 +79,20 @@ public class StandardSmppServerMessageStore implements SmppServerMessageStore<St
             StandardMessage dlr = toDlrMessage(state);
             try {
                 worker.enqueue(dlr);
-                logger.info("SMPP DLR replay enqueued gatewayMsgId={}", state.getGatewayMsgId());
+                logger.info("smppDlrReplay|enqueued|sourceId:{}", MessageTrace.value(state.getSourceId()));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                logger.warn("SMPP DLR replay enqueue interrupted gatewayMsgId={}", state.getGatewayMsgId());
+                logger.warn("smppDlrReplay|error|sourceId:{}|reason:interrupted", MessageTrace.value(state.getSourceId()));
                 return;
             } catch (RuntimeException e) {
-                logger.warn("SMPP DLR replay enqueue failed gatewayMsgId={}", state.getGatewayMsgId(), e);
+                logger.warn("smppDlrReplay|error|sourceId:{}|reason:enqueueFailed", MessageTrace.value(state.getSourceId()), e);
             }
         }
     }
 
     private StandardMessage toDlrMessage(MessageState state) {
         StandardMessage dlr = new StandardMessage();
-        dlr.serial = state.getGatewayMsgId();
+        dlr.serial = state.getSourceId();
         dlr.from = state.getDestAddr();
         dlr.to = state.getSourceAddr();
         dlr.state = state.getDlrState();

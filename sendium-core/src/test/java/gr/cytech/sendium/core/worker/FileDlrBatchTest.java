@@ -36,17 +36,17 @@ class FileDlrBatchTest {
                     new ProviderDlrEvent.Accepted(other, "P", "other")));
 
             assertThat(results).hasSize(5);
-            assertThat(results.get(2).state()).get().extracting(MessageState::getGatewayMsgId)
-                    .isEqualTo(h.getGatewayMsgId());
+            assertThat(results.get(2).state()).get().extracting(MessageState::getSourceId)
+                    .isEqualTo(h.getSourceId());
             assertThat(results.get(3).failure()).isNotNull();
             assertThat(results.get(4).failure()).isNull();
         }
         try (var reopened = FileDlrStorage.open(root)) {
-            assertThat(reopened.getState(g.getGatewayMsgId()).orElseThrow().getProviderMessageId()).isNull();
-            assertThat(reopened.getState(h.getGatewayMsgId()).orElseThrow().getDeliveryStatus())
+            assertThat(reopened.getState(g.getSourceId()).orElseThrow().getProviderMessageId()).isNull();
+            assertThat(reopened.getState(h.getSourceId()).orElseThrow().getDeliveryStatus())
                     .isEqualTo(MessageState.DeliveryStatus.PENDING);
             assertThat(reopened.correlationOwner("P", "late")).isEmpty();
-            assertThat(reopened.correlationOwner("P", "other")).contains(other.getGatewayMsgId());
+            assertThat(reopened.correlationOwner("P", "other")).contains(other.getSourceId());
         }
     }
 
@@ -79,8 +79,8 @@ class FileDlrBatchTest {
             metrics.close();
         }
         try (var reopened = FileDlrStorage.open(root)) {
-            assertThat(reopened.getState(g.getGatewayMsgId())).isEmpty();
-            assertThat(reopened.getState(h.getGatewayMsgId())).isEmpty();
+            assertThat(reopened.getState(g.getSourceId())).isEmpty();
+            assertThat(reopened.getState(h.getSourceId())).isEmpty();
             assertThat(reopened.correlationOwner("P", "Y")).isEmpty();
         }
     }

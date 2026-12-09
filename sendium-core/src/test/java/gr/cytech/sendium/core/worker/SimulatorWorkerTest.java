@@ -242,7 +242,7 @@ class SimulatorWorkerTest {
             var http = message();
             worker.submitPrepared(http, (payload, router) -> null, false).completion().toCompletableFuture().join();
             assertThat(storage.claimDueHttpDeliveries(1)).singleElement()
-                    .extracting(MessageState::getGatewayMsgId).isEqualTo(http.serial);
+                    .extracting(MessageState::getSourceId).isEqualTo(http.serial);
             var smpp = message();
             smpp.dlrReturnMetadata = DlrReturnMetadata.smpp("account", "system", smpp.from, smpp.to);
             worker.submitPrepared(smpp, (payload, router) -> null, false).completion().toCompletableFuture().join();

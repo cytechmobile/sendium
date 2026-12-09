@@ -305,8 +305,8 @@ public class ManagedDlrStorage implements DlrStorage {
     }
 
     @Override
-    public Optional<MessageState> getState(String gatewayMsgId) {
-        return timed("get_state", () -> delegate.getState(gatewayMsgId));
+    public Optional<MessageState> getState(String sourceId) {
+        return timed("get_state", () -> delegate.getState(sourceId));
     }
 
     @Override
@@ -320,31 +320,31 @@ public class ManagedDlrStorage implements DlrStorage {
     }
 
     @Override
-    public Optional<MessageState> startDeliveryAttempt(String gatewayMsgId,
+    public Optional<MessageState> startDeliveryAttempt(String sourceId,
                                                        MessageState.DeliveryChannel expectedChannel) {
-        return timed("start_delivery", () -> delegate.startDeliveryAttempt(gatewayMsgId, expectedChannel));
+        return timed("start_delivery", () -> delegate.startDeliveryAttempt(sourceId, expectedChannel));
     }
 
     @Override
-    public boolean completeDelivery(String gatewayMsgId, int expectedAttempt) {
-        return timed("complete_delivery", () -> delegate.completeDelivery(gatewayMsgId, expectedAttempt));
+    public boolean completeDelivery(String sourceId, int expectedAttempt) {
+        return timed("complete_delivery", () -> delegate.completeDelivery(sourceId, expectedAttempt));
     }
 
     @Override
-    public boolean retryDelivery(String gatewayMsgId, int expectedAttempt, String result, long nextAttemptAt) {
+    public boolean retryDelivery(String sourceId, int expectedAttempt, String result, long nextAttemptAt) {
         return timed("retry_delivery", () -> delegate.retryDelivery(
-                gatewayMsgId, expectedAttempt, result, nextAttemptAt));
+                sourceId, expectedAttempt, result, nextAttemptAt));
     }
 
     @Override
-    public boolean failDelivery(String gatewayMsgId, int expectedAttempt, String result) {
-        return timed("fail_delivery", () -> delegate.failDelivery(gatewayMsgId, expectedAttempt, result));
+    public boolean failDelivery(String sourceId, int expectedAttempt, String result) {
+        return timed("fail_delivery", () -> delegate.failDelivery(sourceId, expectedAttempt, result));
     }
 
     @Override
-    public boolean failInvalidDelivery(String gatewayMsgId, int expectedAttempt, String result) {
+    public boolean failInvalidDelivery(String sourceId, int expectedAttempt, String result) {
         return timed("fail_invalid_delivery", () -> delegate.failInvalidDelivery(
-                gatewayMsgId, expectedAttempt, result));
+                sourceId, expectedAttempt, result));
     }
 
     private <T> T timed(String operation, Supplier<T> action) {

@@ -87,7 +87,7 @@ class PostgresqlSharedPoolIT extends PostgresqlStorageITSupport {
 
     private static int dlrCount(String id) throws Exception {
         try (var connection = dataSource.getConnection(); var statement = connection.prepareStatement(
-                "SELECT count(*) FROM sendium.dlr_message WHERE gateway_message_id = ?::uuid")) {
+                "SELECT count(*) FROM sendium.dlr_message WHERE source_id = ?::uuid")) {
             statement.setString(1, id);
             try (var rows = statement.executeQuery()) {
                 rows.next();

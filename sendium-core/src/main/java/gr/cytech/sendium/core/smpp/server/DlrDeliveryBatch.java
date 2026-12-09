@@ -1,6 +1,7 @@
 package gr.cytech.sendium.core.smpp.server;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.util.MessageTrace;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
@@ -44,7 +45,7 @@ public final class DlrDeliveryBatch<M extends StandardMessage> {
     public DlrDeliveryBatch(M message, int attempt, Set<Integer> expectedParts,
                              SmppServerMessageStore<M> messageStore, SmppServerSessionHandler<?> owner, MeterRegistry metrics) {
         if (message == null || message.serial == null || message.serial.isBlank()) {
-            throw new IllegalArgumentException("DLR batch requires a gateway message ID");
+            throw new IllegalArgumentException("smppDlrDelivery|error|reason:missingSourceId");
         }
         if (expectedParts == null || expectedParts.isEmpty()) {
             throw new IllegalArgumentException("DLR batch requires at least one part");
@@ -77,8 +78,16 @@ public final class DlrDeliveryBatch<M extends StandardMessage> {
         return attempt;
     }
 
-    public String getGatewayMessageId() {
+    public String getSourceId() {
         return message.serial;
+    }
+
+    /**
+     * @deprecated Use {@link #getSourceId()}.
+     */
+    @Deprecated
+    public String getGatewayMessageId() {
+        return getSourceId();
     }
 
     public M getMessage() {
@@ -123,11 +132,11 @@ public final class DlrDeliveryBatch<M extends StandardMessage> {
         try {
             completed = messageStore.completeDlrDeliveryAttempt(message, attempt);
         } catch (RuntimeException e) {
-            logger.error("SMPP DLR completion storage error gatewayMsgId={} attempt={}",
-                    message.serial, attempt, e);
+            logger.error("smppDlrDelivery|error|sourceId:{}|attempt:{}|reason:completionStorageError",
+                    MessageTrace.value(getSourceId()), attempt, e);
         }
         if (completed) {
-            logger.info("SMPP DLR delivery completed gatewayMsgId={} attempt={}", message.serial, attempt);
+            logger.info("smppDlrDelivery|success|sourceId:{}|attempt:{}", MessageTrace.value(getSourceId()), attempt);
         } else {
             release(COMPLETION_STORAGE_ERROR);
         }
@@ -137,15 +146,15 @@ public final class DlrDeliveryBatch<M extends StandardMessage> {
     private void release(String result) {
         try {
             if (!messageStore.releaseDlrDeliveryAttempt(message, attempt, result)) {
-                logger.error("SMPP DLR attempt release was not applied gatewayMsgId={} attempt={} result={}",
-                        message.serial, attempt, result);
+                logger.error("smppDlrDelivery|error|sourceId:{}|attempt:{}|reason:releaseNotApplied|result:{}",
+                        MessageTrace.value(getSourceId()), attempt, result);
             } else {
-                logger.warn("SMPP DLR delivery attempt failed gatewayMsgId={} attempt={} result={}",
-                        message.serial, attempt, result);
+                logger.warn("smppDlrDelivery|error|sourceId:{}|attempt:{}|reason:{}",
+                        MessageTrace.value(getSourceId()), attempt, result);
             }
         } catch (RuntimeException e) {
-            logger.error("SMPP DLR attempt release failed gatewayMsgId={} attempt={} result={}",
-                    message.serial, attempt, result, e);
+            logger.error("smppDlrDelivery|error|sourceId:{}|attempt:{}|reason:releaseFailed|result:{}",
+                    MessageTrace.value(getSourceId()), attempt, result, e);
         }
     }
 

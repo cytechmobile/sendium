@@ -222,7 +222,7 @@ class ForwardDlrServiceTest {
         verify(dlrService, times(499)).completeDelivery(completed.capture(), eq(1));
         assertThat(completed.getAllValues()).doesNotHaveDuplicates().doesNotContain("message-42");
         assertThat(completed.getAllValues()).containsExactlyInAnyOrderElementsOf(
-                deliveries.stream().map(MessageState::getGatewayMsgId).filter(id -> !id.equals("message-42")).toList());
+                deliveries.stream().map(MessageState::getSourceId).filter(id -> !id.equals("message-42")).toList());
         verify(dlrService).retryDelivery(eq("message-42"), eq(1), eq("http_failure"), anyLong());
         verify(dlrService, never()).failDelivery(anyString(), anyInt(), anyString());
         assertThat(returns("success")).isEqualTo(499);

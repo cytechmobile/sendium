@@ -118,7 +118,7 @@ class MemoryDlrRecoveryTest {
             assertThat(owner.usedCapacity()).isEqualTo(1);
             storage.resolveDlr("P", "id", MessageState.MessageStatus.DELIVERED, 1, "0").orElseThrow();
             storage.claimDueHttpDeliveries(1);
-            storage.completeDelivery(state.getGatewayMsgId(), 1);
+            storage.completeDelivery(state.getSourceId(), 1);
             assertThat(owner.usedCapacity()).isZero();
         }
     }

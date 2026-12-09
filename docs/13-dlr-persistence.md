@@ -16,11 +16,11 @@ Message paths degrade rather than fail when the subsystem is absent. HTTP and do
 
 The SQL rows below describe the durable backends. Memory mode uses bounded process-local ownership instead; it reserves capacity at ingress, before acceptance, rather than waiting for a provider response.
 
-`sendium.dlr_message` contains one row per tracked gateway UUID. A row is created only when the upstream provider accepts or rejects the submission, never at HTTP or downstream SMPP ingress. It holds body-free return metadata, the provider outcome, the downstream delivery channel and status, the retry schedule, and the monotonically increasing attempt number used for fencing. SMS message bodies are never stored in the DLR tables.
+`sendium.dlr_message` contains one row per tracked original submission UUID (`source_id`). A row is created only when the upstream provider accepts or rejects the submission, never at HTTP or downstream SMPP ingress. It holds body-free return metadata, the provider outcome, the downstream delivery channel and status, the retry schedule, and the monotonically increasing attempt number used for fencing. SMS message bodies are never stored in the DLR tables.
 
-`sendium.provider_correlation` maps the exact `(provider_name, provider_message_id)` pair to the gateway UUID after provider acceptance. Multiple provider correlations, including multipart provider IDs, can point to one message. Provider rejection creates the terminal `dlr_message` row directly and does not create a correlation. Terminal resolution stores the resolving provider pair and outcome in `dlr_message`, removes every correlation for that gateway message, and retains the message row for HTTP or SMPP delivery.
+`sendium.provider_correlation` maps the exact `(provider_name, provider_message_id)` pair to `source_id` after provider acceptance. Multiple provider correlations, including multipart provider IDs, can point to one source. Provider rejection creates the terminal `dlr_message` row directly and does not create a correlation. Terminal resolution stores the resolving provider pair and outcome in `dlr_message`, removes every correlation for that source, and retains the message row for HTTP or SMPP delivery.
 
-The local file backend stores the same body-free records and provider correlations in one SQLite database inside its owned directory.
+The local file backend stores the same body-free records and provider correlations in one SQLite database inside its owned directory. Both backends use `source_id` in the DLR tables. When switching from the earlier `gateway_message_id` layout, use a fresh PostgreSQL database or an empty SQLite storage directory.
 
 ## Local File Storage
 

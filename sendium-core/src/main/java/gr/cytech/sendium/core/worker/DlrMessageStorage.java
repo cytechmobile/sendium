@@ -13,20 +13,20 @@ public interface DlrMessageStorage {
     Optional<MessageState> resolveDlr(String providerName, String providerMessageId,
                                       MessageState.MessageStatus status, int dlrState, String errorCode);
 
-    Optional<MessageState> getState(String gatewayMsgId);
+    Optional<MessageState> getState(String sourceId);
 
     List<MessageState> listPendingSmppDeliveries(String systemId);
 
     List<MessageState> claimDueHttpDeliveries(int limit);
 
-    Optional<MessageState> startDeliveryAttempt(String gatewayMsgId,
+    Optional<MessageState> startDeliveryAttempt(String sourceId,
                                                 MessageState.DeliveryChannel expectedChannel);
 
-    boolean completeDelivery(String gatewayMsgId, int expectedAttempt);
+    boolean completeDelivery(String sourceId, int expectedAttempt);
 
-    boolean retryDelivery(String gatewayMsgId, int expectedAttempt, String result, long nextAttemptAt);
+    boolean retryDelivery(String sourceId, int expectedAttempt, String result, long nextAttemptAt);
 
-    boolean failDelivery(String gatewayMsgId, int expectedAttempt, String result);
+    boolean failDelivery(String sourceId, int expectedAttempt, String result);
 
-    boolean failInvalidDelivery(String gatewayMsgId, int expectedAttempt, String result);
+    boolean failInvalidDelivery(String sourceId, int expectedAttempt, String result);
 }

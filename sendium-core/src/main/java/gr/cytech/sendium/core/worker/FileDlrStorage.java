@@ -44,33 +44,33 @@ final class FileDlrStorage implements DlrStorageBackend {
     static final String DATABASE_FILE = "dlr.db";
     static final String LOCK_FILE = "owner.lock";
     static final int APPLICATION_ID = 0x53444C52; // "SDLR"
-    static final int SCHEMA_VERSION = 1;
+    static final int SCHEMA_VERSION = 2;
     static final String CORRELATION_OWNER_SQL =
-            "SELECT gateway_message_id FROM provider_correlation WHERE provider_name = ? AND provider_message_id = ?";
+            "SELECT source_id FROM provider_correlation WHERE provider_name = ? AND provider_message_id = ?";
     static final String CLEAR_PREVIOUS_OWNER_SQL = """
             UPDATE dlr_message SET provider_name = NULL, provider_message_id = NULL, updated_at = ?
-            WHERE provider_name = ? AND provider_message_id = ? AND gateway_message_id <> ?
+            WHERE provider_name = ? AND provider_message_id = ? AND source_id <> ?
               AND delivery_status = 'WAITING_PROVIDER'
             """;
     static final String LIST_PENDING_SMPP_SQL = """
-            SELECT gateway_message_id FROM dlr_message
+            SELECT source_id FROM dlr_message
             WHERE system_id = ? AND delivery_channel = 'SMPP' AND delivery_status = 'PENDING'
-            ORDER BY resolved_at, created_at, gateway_message_id
+            ORDER BY resolved_at, created_at, source_id
             """;
     // Live leases inside the due range are skipped while scanning the due index.
     static final String DUE_HTTP_SQL = """
-            SELECT gateway_message_id FROM dlr_message
+            SELECT source_id FROM dlr_message
             WHERE delivery_channel = 'HTTP' AND delivery_status = 'PENDING' AND next_attempt_at <= ?
               AND (claimed_until IS NULL OR claimed_until <= ?)
-            ORDER BY next_attempt_at, gateway_message_id
+            ORDER BY next_attempt_at, source_id
             LIMIT ?
             """;
     // Only terminal delivery failures expire; active work is never selected.
     static final String EXPIRED_FAILURES_SQL = """
-            DELETE FROM dlr_message WHERE gateway_message_id IN (
-                SELECT gateway_message_id FROM dlr_message
+            DELETE FROM dlr_message WHERE source_id IN (
+                SELECT source_id FROM dlr_message
                 WHERE delivery_status = 'FAILED' AND failed_at <= ?
-                ORDER BY failed_at, gateway_message_id
+                ORDER BY failed_at, source_id
                 LIMIT ?
             )
             """;
@@ -80,7 +80,7 @@ final class FileDlrStorage implements DlrStorageBackend {
     private static final int MAX_BATCH_SIZE = 1_000;
     private static final Duration DEFAULT_CLAIM_DURATION = Duration.ofMinutes(5);
     private static final Set<String> REQUIRED_OBJECTS = Set.of(
-            "dlr_meta", "dlr_message", "provider_correlation", "provider_correlation_gateway_idx",
+            "dlr_meta", "dlr_message", "provider_correlation", "provider_correlation_source_idx",
             "dlr_message_provider_idx", "dlr_message_http_due_idx", "dlr_message_smpp_replay_idx",
             "dlr_message_failed_expiry_idx");
     private static final Duration DEFAULT_FAILED_RETENTION = Duration.ofDays(7);
@@ -94,7 +94,7 @@ final class FileDlrStorage implements DlrStorageBackend {
             ) STRICT
             """, """
             CREATE TABLE dlr_message (
-                gateway_message_id TEXT PRIMARY KEY,
+                source_id TEXT PRIMARY KEY,
                 account_id TEXT,
                 system_id TEXT,
                 source_address TEXT,
@@ -125,33 +125,33 @@ final class FileDlrStorage implements DlrStorageBackend {
             CREATE TABLE provider_correlation (
                 provider_name TEXT NOT NULL,
                 provider_message_id TEXT NOT NULL,
-                gateway_message_id TEXT NOT NULL REFERENCES dlr_message (gateway_message_id) ON DELETE CASCADE,
+                source_id TEXT NOT NULL REFERENCES dlr_message (source_id) ON DELETE CASCADE,
                 created_at INTEGER NOT NULL,
                 PRIMARY KEY (provider_name, provider_message_id)
             ) STRICT
             """, """
-            CREATE INDEX provider_correlation_gateway_idx ON provider_correlation (gateway_message_id)
+            CREATE INDEX provider_correlation_source_idx ON provider_correlation (source_id)
             """, """
             CREATE INDEX dlr_message_provider_idx ON dlr_message (provider_name, provider_message_id)
             WHERE provider_name IS NOT NULL
             """, """
-            CREATE INDEX dlr_message_http_due_idx ON dlr_message (next_attempt_at, gateway_message_id)
+            CREATE INDEX dlr_message_http_due_idx ON dlr_message (next_attempt_at, source_id)
             WHERE delivery_channel = 'HTTP' AND delivery_status = 'PENDING'
             """, """
-            CREATE INDEX dlr_message_smpp_replay_idx ON dlr_message (system_id, resolved_at, created_at, gateway_message_id)
+            CREATE INDEX dlr_message_smpp_replay_idx ON dlr_message (system_id, resolved_at, created_at, source_id)
             WHERE delivery_channel = 'SMPP' AND delivery_status = 'PENDING'
             """, """
-            CREATE INDEX dlr_message_failed_expiry_idx ON dlr_message (failed_at, gateway_message_id)
+            CREATE INDEX dlr_message_failed_expiry_idx ON dlr_message (failed_at, source_id)
             WHERE delivery_status = 'FAILED'
             """);
     private static final String START_ATTEMPT_SQL = """
             UPDATE dlr_message SET delivery_attempt_count = delivery_attempt_count + 1, last_attempt_at = ?,
                 claimed_until = ?, updated_at = ?
-            WHERE gateway_message_id = ? AND delivery_channel = ? AND delivery_status = 'PENDING'
+            WHERE source_id = ? AND delivery_channel = ? AND delivery_status = 'PENDING'
               AND (claimed_until IS NULL OR claimed_until <= ?)
             """;
     private static final String STATE_COLUMNS = """
-            gateway_message_id, account_id, system_id, source_address, destination_address, provider_name,
+            source_id, account_id, system_id, source_address, destination_address, provider_name,
             provider_message_id, forward_dlr_url, http_callback_format, dlr_mask, reassembled_parts, provider_status,
             dlr_state, error_code, delivery_channel, delivery_status, delivery_attempt_count, last_attempt_at,
             next_attempt_at, last_delivery_result, resolved_at, updated_at
@@ -323,11 +323,11 @@ final class FileDlrStorage implements DlrStorageBackend {
 
     @Override
     public synchronized void recordProviderAccepted(MessageState state, String providerName, String providerMessageId) {
-        String gatewayId = prepareAccepted(state, providerName, providerMessageId);
+        String sourceId = prepareAccepted(state, providerName, providerMessageId);
         boolean accepted = write("record provider acceptance",
-            c -> acceptIn(c, gatewayId, state, providerName, providerMessageId));
+            c -> acceptIn(c, sourceId, state, providerName, providerMessageId));
         if (!accepted) {
-            throw new DlrStorageException("fileDlrAcceptance|error|gatewayMsgId:" + gatewayId +
+            throw new DlrStorageException("fileDlrAcceptance|error|sourceId:" + sourceId +
                 "|reason:terminalStateExists");
         }
     }
@@ -335,8 +335,8 @@ final class FileDlrStorage implements DlrStorageBackend {
     @Override
     public synchronized Optional<MessageState> recordProviderRejected(MessageState state, String providerName,
                                                                String providerMessageId, int dlrState, String errorCode) {
-        String gatewayId = prepareRejected(state, providerName, providerMessageId, dlrState, errorCode);
-        return write("record provider rejection", c -> rejectIn(c, gatewayId, state));
+        String sourceId = prepareRejected(state, providerName, providerMessageId, dlrState, errorCode);
+        return write("record provider rejection", c -> rejectIn(c, sourceId, state));
     }
 
     @Override
@@ -384,20 +384,20 @@ final class FileDlrStorage implements DlrStorageBackend {
         });
     }
 
-    private boolean acceptIn(Connection c, String gatewayId, MessageState state, String providerName,
+    private boolean acceptIn(Connection c, String sourceId, MessageState state, String providerName,
                              String providerMessageId) throws SQLException {
-        if (!persistAccepted(c, gatewayId, state, providerName, providerMessageId)) {
+        if (!persistAccepted(c, sourceId, state, providerName, providerMessageId)) {
             return false;
         }
         try (PreparedStatement correlation = c.prepareStatement("""
-                INSERT INTO provider_correlation (provider_name, provider_message_id, gateway_message_id, created_at)
+                INSERT INTO provider_correlation (provider_name, provider_message_id, source_id, created_at)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT (provider_name, provider_message_id) DO UPDATE SET
-                    gateway_message_id = excluded.gateway_message_id, created_at = excluded.created_at
+                    source_id = excluded.source_id, created_at = excluded.created_at
                 """)) {
             correlation.setString(1, providerName);
             correlation.setString(2, providerMessageId);
-            correlation.setString(3, gatewayId);
+            correlation.setString(3, sourceId);
             correlation.setLong(4, state.getTimestamp());
             correlation.executeUpdate();
         }
@@ -406,33 +406,33 @@ final class FileDlrStorage implements DlrStorageBackend {
             previous.setLong(1, state.getTimestamp());
             previous.setString(2, providerName);
             previous.setString(3, providerMessageId);
-            previous.setString(4, gatewayId);
+            previous.setString(4, sourceId);
             previous.executeUpdate();
         }
         return true;
     }
 
-    private Optional<MessageState> rejectIn(Connection c, String gatewayId, MessageState state) throws SQLException {
-        String existing = deliveryStatus(c, gatewayId);
+    private Optional<MessageState> rejectIn(Connection c, String sourceId, MessageState state) throws SQLException {
+        String existing = deliveryStatus(c, sourceId);
         if (existing != null && !MessageState.DeliveryStatus.WAITING_PROVIDER.name().equals(existing)) {
             return Optional.empty();
         }
         String sql = existing == null ? """
-                INSERT INTO dlr_message (gateway_message_id, account_id, system_id, source_address, destination_address,
+                INSERT INTO dlr_message (source_id, account_id, system_id, source_address, destination_address,
                     provider_name, provider_message_id, forward_dlr_url, http_callback_format, dlr_mask, reassembled_parts,
                     provider_status, dlr_state, error_code, delivery_channel, delivery_status, delivery_attempt_count,
                     last_attempt_at, next_attempt_at, last_delivery_result, resolved_at, updated_at, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """ : """
-                UPDATE dlr_message SET gateway_message_id = ?, account_id = ?, system_id = ?, source_address = ?,
+                UPDATE dlr_message SET source_id = ?, account_id = ?, system_id = ?, source_address = ?,
                     destination_address = ?, provider_name = ?, provider_message_id = ?, forward_dlr_url = ?,
                     http_callback_format = ?, dlr_mask = ?, reassembled_parts = ?, provider_status = ?, dlr_state = ?,
                     error_code = ?, delivery_channel = ?, delivery_status = ?, delivery_attempt_count = ?,
                     last_attempt_at = ?, next_attempt_at = ?, last_delivery_result = ?, resolved_at = ?, updated_at = ?
-                WHERE gateway_message_id = ? AND delivery_status = 'WAITING_PROVIDER'
+                WHERE source_id = ? AND delivery_status = 'WAITING_PROVIDER'
                 """;
         try (PreparedStatement statement = c.prepareStatement(sql)) {
-            bindAccepted(statement, gatewayId, state, state.getProviderName(), state.getProviderMessageId());
+            bindAccepted(statement, sourceId, state, state.getProviderName(), state.getProviderMessageId());
             setNullableLong(statement, 13, state.getDlrState() == null ? null : state.getDlrState().longValue());
             statement.setString(14, state.getErrorCode());
             statement.setString(15, state.getDeliveryChannel().name());
@@ -446,18 +446,18 @@ final class FileDlrStorage implements DlrStorageBackend {
             if (existing == null) {
                 statement.setLong(23, state.getTimestamp());
             } else {
-                statement.setString(23, gatewayId);
+                statement.setString(23, sourceId);
             }
             statement.executeUpdate();
         }
-        deleteCorrelations(c, gatewayId);
-        return stateIn(c, gatewayId);
+        deleteCorrelations(c, sourceId);
+        return stateIn(c, sourceId);
     }
 
     private Optional<MessageState> resolveIn(Connection c, String providerName, String providerMessageId,
                                              MessageState.MessageStatus status, int dlrState, String errorCode)
             throws SQLException {
-        String gatewayId;
+        String sourceId;
         try (PreparedStatement owner = c.prepareStatement(CORRELATION_OWNER_SQL)) {
             owner.setString(1, providerName);
             owner.setString(2, providerMessageId);
@@ -465,7 +465,7 @@ final class FileDlrStorage implements DlrStorageBackend {
                 if (!rows.next()) {
                     return Optional.empty();
                 }
-                gatewayId = rows.getString(1);
+                sourceId = rows.getString(1);
             }
         }
         long now = clock.millis();
@@ -474,7 +474,7 @@ final class FileDlrStorage implements DlrStorageBackend {
                     error_code = ?, delivery_status = 'PENDING',
                     next_attempt_at = CASE WHEN delivery_channel = 'HTTP' THEN ? ELSE NULL END,
                     resolved_at = ?, updated_at = ?
-                WHERE gateway_message_id = ? AND delivery_status = 'WAITING_PROVIDER'
+                WHERE source_id = ? AND delivery_status = 'WAITING_PROVIDER'
                 """)) {
             resolve.setString(1, providerName);
             resolve.setString(2, providerMessageId);
@@ -484,38 +484,38 @@ final class FileDlrStorage implements DlrStorageBackend {
             resolve.setLong(6, now);
             resolve.setLong(7, now);
             resolve.setLong(8, now);
-            resolve.setString(9, gatewayId);
+            resolve.setString(9, sourceId);
             if (resolve.executeUpdate() == 0) {
                 return Optional.empty();
             }
         }
         // First terminal outcome wins: every part correlation of the message is consumed together.
-        deleteCorrelations(c, gatewayId);
-        return stateIn(c, gatewayId);
+        deleteCorrelations(c, sourceId);
+        return stateIn(c, sourceId);
     }
 
-    private static void deleteCorrelations(Connection c, String gatewayId) throws SQLException {
+    private static void deleteCorrelations(Connection c, String sourceId) throws SQLException {
         try (PreparedStatement delete = c.prepareStatement(
-                "DELETE FROM provider_correlation WHERE gateway_message_id = ?")) {
-            delete.setString(1, gatewayId);
+                "DELETE FROM provider_correlation WHERE source_id = ?")) {
+            delete.setString(1, sourceId);
             delete.executeUpdate();
         }
     }
 
-    private static String deliveryStatus(Connection c, String gatewayId) throws SQLException {
+    private static String deliveryStatus(Connection c, String sourceId) throws SQLException {
         try (PreparedStatement select = c.prepareStatement(
-                "SELECT delivery_status FROM dlr_message WHERE gateway_message_id = ?")) {
-            select.setString(1, gatewayId);
+                "SELECT delivery_status FROM dlr_message WHERE source_id = ?")) {
+            select.setString(1, sourceId);
             try (ResultSet rows = select.executeQuery()) {
                 return rows.next() ? rows.getString(1) : null;
             }
         }
     }
 
-    private static Optional<MessageState> stateIn(Connection c, String gatewayId) throws SQLException {
+    private static Optional<MessageState> stateIn(Connection c, String sourceId) throws SQLException {
         try (PreparedStatement statement = c.prepareStatement(
-                "SELECT " + STATE_COLUMNS + " FROM dlr_message WHERE gateway_message_id = ?")) {
-            statement.setString(1, gatewayId);
+                "SELECT " + STATE_COLUMNS + " FROM dlr_message WHERE source_id = ?")) {
+            statement.setString(1, sourceId);
             try (ResultSet rows = statement.executeQuery()) {
                 return rows.next() ? Optional.of(readState(rows)) : Optional.empty();
             }
@@ -531,9 +531,9 @@ final class FileDlrStorage implements DlrStorageBackend {
     }
 
     @Override
-    public synchronized Optional<MessageState> getState(String gatewayMsgId) {
-        String gatewayId = parseGatewayId(gatewayMsgId);
-        return read("read DLR state", c -> stateIn(c, gatewayId));
+    public synchronized Optional<MessageState> getState(String sourceId) {
+        String canonicalSourceId = parseSourceId(sourceId);
+        return read("read DLR state", c -> stateIn(c, canonicalSourceId));
     }
 
     /** Current gateway owner of a provider correlation. */
@@ -701,59 +701,59 @@ final class FileDlrStorage implements DlrStorageBackend {
     }
 
     @Override
-    public synchronized Optional<MessageState> startDeliveryAttempt(String gatewayMsgId,
+    public synchronized Optional<MessageState> startDeliveryAttempt(String sourceId,
                                                              MessageState.DeliveryChannel expectedChannel) {
         Objects.requireNonNull(expectedChannel, "expectedChannel");
         if (expectedChannel == MessageState.DeliveryChannel.NONE) {
             throw new IllegalArgumentException("A delivery attempt requires HTTP or SMPP channel");
         }
-        String gatewayId = parseGatewayId(gatewayMsgId);
-        return write("start DLR delivery attempt", c -> startAttemptIn(c, gatewayId, expectedChannel, clock.millis()) ?
-            stateIn(c, gatewayId) : Optional.empty());
+        String canonicalSourceId = parseSourceId(sourceId);
+        return write("start DLR delivery attempt", c -> startAttemptIn(c, canonicalSourceId, expectedChannel, clock.millis()) ?
+            stateIn(c, canonicalSourceId) : Optional.empty());
     }
 
     // Successful completion of the current attempt removes the record and its correlations (cascade).
     @Override
-    public synchronized boolean completeDelivery(String gatewayMsgId, int expectedAttempt) {
-        return finishAttempt("complete DLR delivery", gatewayMsgId, expectedAttempt,
-            "DELETE FROM dlr_message WHERE gateway_message_id = ? AND delivery_status = 'PENDING' " +
+    public synchronized boolean completeDelivery(String sourceId, int expectedAttempt) {
+        return finishAttempt("complete DLR delivery", sourceId, expectedAttempt,
+            "DELETE FROM dlr_message WHERE source_id = ? AND delivery_status = 'PENDING' " +
                 "AND delivery_attempt_count = ?", null, null);
     }
 
     @Override
-    public synchronized boolean retryDelivery(String gatewayMsgId, int expectedAttempt, String result, long nextAttemptAt) {
-        return finishAttempt("retry DLR delivery", gatewayMsgId, expectedAttempt, """
+    public synchronized boolean retryDelivery(String sourceId, int expectedAttempt, String result, long nextAttemptAt) {
+        return finishAttempt("retry DLR delivery", sourceId, expectedAttempt, """
                 UPDATE dlr_message SET last_delivery_result = ?, next_attempt_at = ?, claimed_until = NULL,
                     updated_at = ?
-                WHERE gateway_message_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
+                WHERE source_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
                 """, normalizeResult(result), nextAttemptAt);
     }
 
     @Override
-    public synchronized boolean failDelivery(String gatewayMsgId, int expectedAttempt, String result) {
-        return finishAttempt("fail DLR delivery", gatewayMsgId, expectedAttempt, """
+    public synchronized boolean failDelivery(String sourceId, int expectedAttempt, String result) {
+        return finishAttempt("fail DLR delivery", sourceId, expectedAttempt, """
                 UPDATE dlr_message SET delivery_status = 'FAILED', last_delivery_result = ?, next_attempt_at = NULL,
                     claimed_until = NULL, failed_at = ?, updated_at = ?
-                WHERE gateway_message_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
+                WHERE source_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
                 """, normalizeResult(result), clock.millis());
     }
 
     @Override
-    public synchronized boolean failInvalidDelivery(String gatewayMsgId, int expectedAttempt, String result) {
-        return finishAttempt("mark invalid DLR delivery failed", gatewayMsgId, expectedAttempt, """
+    public synchronized boolean failInvalidDelivery(String sourceId, int expectedAttempt, String result) {
+        return finishAttempt("mark invalid DLR delivery failed", sourceId, expectedAttempt, """
                 UPDATE dlr_message SET delivery_status = 'FAILED', last_delivery_result = ?, next_attempt_at = NULL,
                     claimed_until = NULL, failed_at = ?, resolved_at = COALESCE(resolved_at, failed_at), updated_at = ?
-                WHERE gateway_message_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
+                WHERE source_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
                 """, normalizeResult(result), clock.millis());
     }
 
     // Applies an outcome only when the expected attempt is still the current one (stale-attempt fence).
-    private boolean finishAttempt(String operation, String gatewayMsgId, int expectedAttempt, String sql,
+    private boolean finishAttempt(String operation, String sourceId, int expectedAttempt, String sql,
                                   String result, Long timestamp) {
         if (expectedAttempt < 1) {
             throw new IllegalArgumentException("Expected attempt must be positive");
         }
-        String gatewayId = parseGatewayId(gatewayMsgId);
+        String canonicalSourceId = parseSourceId(sourceId);
         return write(operation, c -> {
             try (PreparedStatement statement = c.prepareStatement(sql)) {
                 int index = 1;
@@ -762,20 +762,20 @@ final class FileDlrStorage implements DlrStorageBackend {
                     statement.setLong(index++, timestamp);
                     statement.setLong(index++, clock.millis());
                 }
-                statement.setString(index++, gatewayId);
+                statement.setString(index++, canonicalSourceId);
                 statement.setInt(index, expectedAttempt);
                 return statement.executeUpdate() == 1;
             }
         });
     }
 
-    private boolean startAttemptIn(Connection c, String gatewayId, MessageState.DeliveryChannel channel, long now)
+    private boolean startAttemptIn(Connection c, String sourceId, MessageState.DeliveryChannel channel, long now)
             throws SQLException {
         try (PreparedStatement start = c.prepareStatement(START_ATTEMPT_SQL)) {
             start.setLong(1, now);
             start.setLong(2, now + claimDurationMillis);
             start.setLong(3, now);
-            start.setString(4, gatewayId);
+            start.setString(4, sourceId);
             start.setString(5, channel.name());
             start.setLong(6, now);
             return start.executeUpdate() == 1;
@@ -825,21 +825,21 @@ final class FileDlrStorage implements DlrStorageBackend {
         }
     }
 
-    private boolean persistAccepted(Connection c, String gatewayId, MessageState state,
+    private boolean persistAccepted(Connection c, String sourceId, MessageState state,
                                     String providerName, String providerMessageId) throws SQLException {
-        String existing = deliveryStatus(c, gatewayId);
+        String existing = deliveryStatus(c, sourceId);
         if (existing != null && !MessageState.DeliveryStatus.WAITING_PROVIDER.name().equals(existing)) {
             return false;
         }
         if (existing == null) {
             try (PreparedStatement insert = c.prepareStatement("""
-                    INSERT INTO dlr_message (gateway_message_id, account_id, system_id, source_address,
+                    INSERT INTO dlr_message (source_id, account_id, system_id, source_address,
                         destination_address, provider_name, provider_message_id, forward_dlr_url, http_callback_format,
                         dlr_mask, reassembled_parts, provider_status, delivery_channel, delivery_status,
                         delivery_attempt_count, created_at, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                     """)) {
-                bindAccepted(insert, gatewayId, state, providerName, providerMessageId);
+                bindAccepted(insert, sourceId, state, providerName, providerMessageId);
                 insert.setString(13, state.getDeliveryChannel().name());
                 insert.setString(14, state.getDeliveryStatus().name());
                 insert.setLong(15, state.getTimestamp());
@@ -849,21 +849,21 @@ final class FileDlrStorage implements DlrStorageBackend {
             return true;
         }
         try (PreparedStatement update = c.prepareStatement("""
-                UPDATE dlr_message SET gateway_message_id = ?, account_id = ?, system_id = ?, source_address = ?,
+                UPDATE dlr_message SET source_id = ?, account_id = ?, system_id = ?, source_address = ?,
                     destination_address = ?, provider_name = ?, provider_message_id = ?, forward_dlr_url = ?,
                     http_callback_format = ?, dlr_mask = ?, reassembled_parts = ?, provider_status = ?, updated_at = ?
-                WHERE gateway_message_id = ? AND delivery_status = 'WAITING_PROVIDER'
+                WHERE source_id = ? AND delivery_status = 'WAITING_PROVIDER'
                 """)) {
-            bindAccepted(update, gatewayId, state, providerName, providerMessageId);
+            bindAccepted(update, sourceId, state, providerName, providerMessageId);
             update.setLong(13, state.getTimestamp());
-            update.setString(14, gatewayId);
+            update.setString(14, sourceId);
             return update.executeUpdate() == 1;
         }
     }
 
-    private static void bindAccepted(PreparedStatement statement, String gatewayId, MessageState state,
+    private static void bindAccepted(PreparedStatement statement, String sourceId, MessageState state,
                                      String providerName, String providerMessageId) throws SQLException {
-        statement.setString(1, gatewayId);
+        statement.setString(1, sourceId);
         statement.setString(2, state.getAccountId());
         statement.setString(3, state.getSystemId());
         statement.setString(4, state.getSourceAddr());
@@ -883,7 +883,7 @@ final class FileDlrStorage implements DlrStorageBackend {
     }
 
     private static MessageState readState(ResultSet rows) throws SQLException {
-        MessageState state = new MessageState(rows.getString("gateway_message_id"), rows.getString("account_id"),
+        MessageState state = new MessageState(rows.getString("source_id"), rows.getString("account_id"),
                 rows.getString("system_id"), rows.getString("source_address"), rows.getString("destination_address"),
                 rows.getString("forward_dlr_url"));
         state.setProviderName(rows.getString("provider_name"));
@@ -944,7 +944,7 @@ final class FileDlrStorage implements DlrStorageBackend {
             state.setProviderName(null);
             state.setProviderMessageId(null);
         }
-        final String gatewayId = parseGatewayId(state.getGatewayMsgId());
+        final String sourceId = parseSourceId(state.getSourceId());
         long now = clock.millis();
         state.setStatus(MessageState.MessageStatus.FAILED);
         state.setDlrState(dlrState);
@@ -957,7 +957,7 @@ final class FileDlrStorage implements DlrStorageBackend {
         state.setResolvedAt(now);
         state.setTimestamp(now);
         validateDeliveryTarget(state);
-        return gatewayId;
+        return sourceId;
     }
 
     private static void requireCorrelation(String providerName, String providerMessageId) {
@@ -969,7 +969,7 @@ final class FileDlrStorage implements DlrStorageBackend {
     private String prepareAccepted(MessageState state, String providerName, String providerMessageId) {
         Objects.requireNonNull(state, "state");
         requireCorrelation(providerName, providerMessageId);
-        final String gatewayId = parseGatewayId(state.getGatewayMsgId());
+        final String sourceId = parseSourceId(state.getSourceId());
         state.setProviderName(providerName);
         state.setProviderMessageId(providerMessageId);
         state.setStatus(MessageState.MessageStatus.SENT);
@@ -982,7 +982,7 @@ final class FileDlrStorage implements DlrStorageBackend {
         state.setResolvedAt(null);
         state.setTimestamp(clock.millis());
         validateDeliveryTarget(state);
-        return gatewayId;
+        return sourceId;
     }
 
     private static void validateDeliveryTarget(MessageState state) {
@@ -999,11 +999,11 @@ final class FileDlrStorage implements DlrStorageBackend {
         }
     }
 
-    private static String parseGatewayId(String gatewayMsgId) {
+    private static String parseSourceId(String sourceId) {
         try {
-            return UUID.fromString(Objects.requireNonNull(gatewayMsgId)).toString();
+            return UUID.fromString(Objects.requireNonNull(sourceId)).toString();
         } catch (IllegalArgumentException | NullPointerException e) {
-            throw new DlrStorageException("Invalid gateway message ID", e);
+            throw new DlrStorageException("dlrSource|error|reason:invalidSourceId", e);
         }
     }
 

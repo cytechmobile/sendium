@@ -12,6 +12,7 @@ import java.util.Objects;
 public class MessageState implements Serializable {
     private static final long serialVersionUID = 1L;
 
+    // Keep the serialized field name for compatibility with existing MessageState values.
     private String gatewayMsgId;
     private String accountId;
     private String systemId;
@@ -38,12 +39,12 @@ public class MessageState implements Serializable {
     public MessageState() {
     }
 
-    public MessageState(String gatewayMsgId, String systemId, String sourceAddr, String destAddr, String forwardDlrUrl) {
-        this(gatewayMsgId, systemId, systemId, sourceAddr, destAddr, forwardDlrUrl);
+    public MessageState(String sourceId, String systemId, String sourceAddr, String destAddr, String forwardDlrUrl) {
+        this(sourceId, systemId, systemId, sourceAddr, destAddr, forwardDlrUrl);
     }
 
-    public MessageState(String gatewayMsgId, String accountId, String systemId, String sourceAddr, String destAddr, String forwardDlrUrl) {
-        this.gatewayMsgId = gatewayMsgId;
+    public MessageState(String sourceId, String accountId, String systemId, String sourceAddr, String destAddr, String forwardDlrUrl) {
+        this.gatewayMsgId = sourceId;
         this.accountId = accountId;
         this.systemId = systemId;
         this.sourceAddr = sourceAddr;
@@ -56,8 +57,16 @@ public class MessageState implements Serializable {
         this.forwardDlrUrl = forwardDlrUrl;
     }
 
-    public String getGatewayMsgId() {
+    public String getSourceId() {
         return gatewayMsgId;
+    }
+
+    /**
+     * @deprecated Use {@link #getSourceId()}.
+     */
+    @Deprecated
+    public String getGatewayMsgId() {
+        return getSourceId();
     }
 
     public String getAccountId() {

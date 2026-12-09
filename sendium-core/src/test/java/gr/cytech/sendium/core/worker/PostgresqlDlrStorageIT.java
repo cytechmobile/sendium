@@ -99,9 +99,9 @@ class PostgresqlDlrStorageIT {
         saveResolve(pending, "pending");
         var failed = state(MessageState.DeliveryChannel.HTTP, "system", "https://example.test/dlr");
         saveResolve(failed, "failed");
-        var attempt = storage.startDeliveryAttempt(failed.getGatewayMsgId(), MessageState.DeliveryChannel.HTTP).orElseThrow();
-        assertThat(storage.failDelivery(failed.getGatewayMsgId(), attempt.getDeliveryAttemptCount(), "http_failure")).isTrue();
-        setCreatedAt(waiting.getGatewayMsgId(), "CURRENT_TIMESTAMP - INTERVAL '8 days'");
+        var attempt = storage.startDeliveryAttempt(failed.getSourceId(), MessageState.DeliveryChannel.HTTP).orElseThrow();
+        assertThat(storage.failDelivery(failed.getSourceId(), attempt.getDeliveryAttemptCount(), "http_failure")).isTrue();
+        setCreatedAt(waiting.getSourceId(), "CURRENT_TIMESTAMP - INTERVAL '8 days'");
         assertThat(storage.readMetricSnapshot(3, Duration.ofSeconds(2)))
                 .contains(new DlrStorageBackend.ReceiptCounts(1, 1, 1));
         assertThat(storage.readMetricSnapshot(2, Duration.ofSeconds(2))).isEmpty();
@@ -111,7 +111,7 @@ class PostgresqlDlrStorageIT {
     void metricQueryStopsAtTheBudgetSentinelWithoutSortingOrAggregatingTheBacklog() throws Exception {
         executeSql("""
                 INSERT INTO sendium.dlr_message
-                    (gateway_message_id, provider_status, delivery_channel, delivery_status, forward_dlr_url)
+                    (source_id, provider_status, delivery_channel, delivery_status, forward_dlr_url)
                 SELECT md5(number::text)::uuid, 'SENT', 'HTTP', 'WAITING_PROVIDER', 'https://example.test/dlr'
                 FROM generate_series(1, 100001) AS number
                 """);
@@ -159,7 +159,7 @@ class PostgresqlDlrStorageIT {
 
         storage.recordProviderAccepted(state, PROVIDER, "provider-message-1");
 
-        assertThat(storage.getState(state.getGatewayMsgId())).get().satisfies(actual -> {
+        assertThat(storage.getState(state.getSourceId())).get().satisfies(actual -> {
             assertThat(actual.getStatus()).isEqualTo(MessageState.MessageStatus.SENT);
             assertThat(actual.getProviderName()).isEqualTo(PROVIDER);
             assertThat(actual.getProviderMessageId()).isEqualTo("provider-message-1");
@@ -167,7 +167,7 @@ class PostgresqlDlrStorageIT {
             assertThat(actual.getReassembledParts()).containsExactly("part-1", "part-2");
             assertThat(actual.getDlrMask()).isEqualTo(1);
         });
-        assertThat(countCorrelations(state.getGatewayMsgId())).isOne();
+        assertThat(countCorrelations(state.getSourceId())).isOne();
     }
 
     @Test
@@ -195,8 +195,8 @@ class PostgresqlDlrStorageIT {
                 new ForwardDlrService(dlrService, client).dispatchDueDeliveries();
                 verify(client, times((mask & event) != 0 ? 1 : 0))
                         .send(any(HttpRequest.class), org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<Void>>any());
-                assertThat(storage.getState(message.getGatewayMsgId())).isEmpty();
-                assertThat(countCorrelations(message.getGatewayMsgId())).isZero();
+                assertThat(storage.getState(message.getSourceId())).isEmpty();
+                assertThat(countCorrelations(message.getSourceId())).isZero();
             }
         }
     }
@@ -219,7 +219,7 @@ class PostgresqlDlrStorageIT {
             message.setHttpCallbackFormat(HttpCallbackFormat.JSON_POST);
             storage.applyProviderBatch(List.of(acceptedEvent(message, "native-provider-id")));
             var recreated = new PostgresqlDlrStorage(dataSource);
-            assertThat(recreated.getState(message.getGatewayMsgId())).get()
+            assertThat(recreated.getState(message.getSourceId())).get()
                     .extracting(MessageState::getHttpCallbackFormat).isEqualTo(HttpCallbackFormat.JSON_POST);
             recreated.applyProviderBatch(List.of(receiptEvent("native-provider-id")));
             var service = new DlrService();
@@ -228,13 +228,13 @@ class PostgresqlDlrStorageIT {
 
             forwarder.dispatchDueDeliveries();
 
-            assertThat(recreated.getState(message.getGatewayMsgId())).get().satisfies(actual -> {
+            assertThat(recreated.getState(message.getSourceId())).get().satisfies(actual -> {
                 assertThat(actual.getHttpCallbackFormat()).isEqualTo(HttpCallbackFormat.JSON_POST);
                 assertThat(actual.getDeliveryAttemptCount()).isEqualTo(1);
                 assertThat(actual.getLastDeliveryResult()).isEqualTo("http_failure");
                 assertThat(actual.getNextAttemptAt()).isGreaterThan(System.currentTimeMillis());
             });
-            setNextAttemptAt(message.getGatewayMsgId(), "CURRENT_TIMESTAMP - INTERVAL '1 second'");
+            setNextAttemptAt(message.getSourceId(), "CURRENT_TIMESTAMP - INTERVAL '1 second'");
             service.storage = new PostgresqlDlrStorage(dataSource);
 
             new ForwardDlrService(service, client).dispatchDueDeliveries();
@@ -243,9 +243,9 @@ class PostgresqlDlrStorageIT {
             assertThat(received).hasSize(2);
             assertThat(received.get(1)).isEqualTo(received.getFirst());
             var payload = new JsonMapper().readTree(received.getFirst());
-            assertThat(payload.get("messageId").asText()).isEqualTo(message.getGatewayMsgId());
+            assertThat(payload.get("messageId").asText()).isEqualTo(message.getSourceId());
             assertThat(payload.get("status").asText()).isEqualTo("delivered");
-            assertThat(storage.getState(message.getGatewayMsgId())).isEmpty();
+            assertThat(storage.getState(message.getSourceId())).isEmpty();
         } finally {
             server.stop(0);
         }
@@ -286,7 +286,7 @@ class PostgresqlDlrStorageIT {
         storage.recordProviderAccepted(state, PROVIDER, "provider-message-1");
         storage.recordProviderAccepted(state, PROVIDER, "provider-message-2");
 
-        assertThat(countCorrelations(state.getGatewayMsgId())).isEqualTo(2);
+        assertThat(countCorrelations(state.getSourceId())).isEqualTo(2);
         assertThat(resolve("provider-message-1")).isPresent();
         assertThat(resolve("provider-message-2")).isEmpty();
     }
@@ -301,8 +301,8 @@ class PostgresqlDlrStorageIT {
         assertThat(results).hasSize(4).allSatisfy(result -> assertThat(result.failure()).isNull());
         assertThat(results.get(2).state()).isPresent();
         assertThat(results.get(3).state()).isEmpty();
-        assertThat(countCorrelations(message.getGatewayMsgId())).isZero();
-        assertThat(storage.getState(message.getGatewayMsgId())).get()
+        assertThat(countCorrelations(message.getSourceId())).isZero();
+        assertThat(storage.getState(message.getSourceId())).get()
                 .extracting(MessageState::getDeliveryStatus).isEqualTo(MessageState.DeliveryStatus.PENDING);
     }
 
@@ -318,9 +318,9 @@ class PostgresqlDlrStorageIT {
             assertThatThrownBy(() -> storage.applyProviderBatch(List.of(acceptedEvent(good, "good"),
                     receiptEvent("good"), acceptedEvent(bad, "rejected-correlation"))))
                     .isInstanceOf(DlrStorageException.class);
-            assertThat(storage.getState(good.getGatewayMsgId())).isEmpty();
-            assertThat(storage.getState(bad.getGatewayMsgId())).isEmpty();
-            assertThat(countCorrelations(good.getGatewayMsgId())).isZero();
+            assertThat(storage.getState(good.getSourceId())).isEmpty();
+            assertThat(storage.getState(bad.getSourceId())).isEmpty();
+            assertThat(countCorrelations(good.getSourceId())).isZero();
         } finally {
             executeSql("ALTER TABLE sendium.provider_correlation DROP CONSTRAINT reject_test_correlation");
         }
@@ -359,10 +359,10 @@ class PostgresqlDlrStorageIT {
         var results = retrying.applyProviderBatch(List.of(acceptedEvent(first, "a"), acceptedEvent(second, "b")));
 
         assertThat(results).hasSize(2).allSatisfy(result -> assertThat(result.failure()).isNull());
-        assertThat(countCorrelations(first.getGatewayMsgId())).isOne();
-        assertThat(countCorrelations(second.getGatewayMsgId())).isOne();
-        assertThat(storage.getState(first.getGatewayMsgId())).isPresent();
-        assertThat(storage.getState(second.getGatewayMsgId())).isPresent();
+        assertThat(countCorrelations(first.getSourceId())).isOne();
+        assertThat(countCorrelations(second.getSourceId())).isOne();
+        assertThat(storage.getState(first.getSourceId())).isPresent();
+        assertThat(storage.getState(second.getSourceId())).isPresent();
     }
 
     @Test
@@ -374,9 +374,9 @@ class PostgresqlDlrStorageIT {
 
         assertThat(results.get(2).failure()).isNotNull();
         assertThat(results.get(3).failure()).isNull();
-        assertThat(countCorrelations(terminal.getGatewayMsgId())).isZero();
-        assertThat(countCorrelations(other.getGatewayMsgId())).isOne();
-        assertThat(storage.getState(terminal.getGatewayMsgId())).get()
+        assertThat(countCorrelations(terminal.getSourceId())).isZero();
+        assertThat(countCorrelations(other.getSourceId())).isOne();
+        assertThat(storage.getState(terminal.getSourceId())).get()
                 .extracting(MessageState::getDeliveryStatus).isEqualTo(MessageState.DeliveryStatus.PENDING);
     }
 
@@ -387,12 +387,12 @@ class PostgresqlDlrStorageIT {
         var results = storage.applyProviderBatch(List.of(acceptedEvent(first, "reused"),
                 acceptedEvent(second, "reused"), receiptEvent("reused")));
 
-        assertThat(results.get(2).state()).get().extracting(MessageState::getGatewayMsgId)
-                .isEqualTo(second.getGatewayMsgId());
-        assertThat(storage.getState(first.getGatewayMsgId())).get()
+        assertThat(results.get(2).state()).get().extracting(MessageState::getSourceId)
+                .isEqualTo(second.getSourceId());
+        assertThat(storage.getState(first.getSourceId())).get()
                 .extracting(MessageState::getProviderMessageId).isNull();
-        assertThat(countCorrelations(first.getGatewayMsgId())).isZero();
-        assertThat(countCorrelations(second.getGatewayMsgId())).isZero();
+        assertThat(countCorrelations(first.getSourceId())).isZero();
+        assertThat(countCorrelations(second.getSourceId())).isZero();
     }
 
     @Test
@@ -408,7 +408,7 @@ class PostgresqlDlrStorageIT {
             assertThat(rejected.getErrorCode()).isEqualTo("22");
         });
         assertThat(results.get(2).state()).isEmpty();
-        assertThat(countCorrelations(message.getGatewayMsgId())).isZero();
+        assertThat(countCorrelations(message.getSourceId())).isZero();
     }
 
     @Test
@@ -423,11 +423,11 @@ class PostgresqlDlrStorageIT {
                 new ProviderDlrEvent.Accepted(second, "second-provider", "shared"), receiptEvent("shared")));
 
         assertThat(results.get(2).state()).get().satisfies(resolved -> {
-            assertThat(resolved.getGatewayMsgId()).isEqualTo(first.getGatewayMsgId());
+            assertThat(resolved.getSourceId()).isEqualTo(first.getSourceId());
             assertThat(resolved.getDeliveryChannel()).isEqualTo(MessageState.DeliveryChannel.SMPP);
             assertThat(resolved.getReassembledParts()).containsExactly("part-1", "part-2");
         });
-        assertThat(countCorrelations(second.getGatewayMsgId())).isOne();
+        assertThat(countCorrelations(second.getSourceId())).isOne();
     }
 
     @Test
@@ -449,8 +449,8 @@ class PostgresqlDlrStorageIT {
             start.countDown();
             a.get(10, TimeUnit.SECONDS);
             b.get(10, TimeUnit.SECONDS);
-            assertThat(countCorrelations(first.getGatewayMsgId())).isOne();
-            assertThat(countCorrelations(second.getGatewayMsgId())).isOne();
+            assertThat(countCorrelations(first.getSourceId())).isOne();
+            assertThat(countCorrelations(second.getSourceId())).isOne();
         }
     }
 
@@ -462,16 +462,16 @@ class PostgresqlDlrStorageIT {
         storage.recordProviderAccepted(first, PROVIDER, "reused-provider-message");
         storage.recordProviderAccepted(newest, PROVIDER, "reused-provider-message");
 
-        assertThat(storage.getState(first.getGatewayMsgId())).get().satisfies(previous -> {
+        assertThat(storage.getState(first.getSourceId())).get().satisfies(previous -> {
             assertThat(previous.getProviderName()).isNull();
             assertThat(previous.getProviderMessageId()).isNull();
         });
-        assertThat(countCorrelations(first.getGatewayMsgId())).isZero();
-        assertThat(countCorrelations(newest.getGatewayMsgId())).isOne();
+        assertThat(countCorrelations(first.getSourceId())).isZero();
+        assertThat(countCorrelations(newest.getSourceId())).isOne();
         assertThat(resolve("reused-provider-message"))
                 .get()
-                .extracting(MessageState::getGatewayMsgId)
-                .isEqualTo(newest.getGatewayMsgId());
+                .extracting(MessageState::getSourceId)
+                .isEqualTo(newest.getSourceId());
     }
 
     @Test
@@ -484,8 +484,8 @@ class PostgresqlDlrStorageIT {
         try {
             assertThatThrownBy(() -> storage.recordProviderAccepted(state, PROVIDER, "rejected-correlation"))
                     .isInstanceOf(DlrStorageException.class);
-            assertThat(storage.getState(state.getGatewayMsgId())).isEmpty();
-            assertThat(countCorrelations(state.getGatewayMsgId())).isZero();
+            assertThat(storage.getState(state.getSourceId())).isEmpty();
+            assertThat(countCorrelations(state.getSourceId())).isZero();
         } finally {
             executeSql("ALTER TABLE sendium.provider_correlation DROP CONSTRAINT reject_test_correlation");
         }
@@ -508,16 +508,16 @@ class PostgresqlDlrStorageIT {
                     FOR EACH ROW EXECUTE FUNCTION sendium.reject_test_delete()
                     """);
             assertThatThrownBy(() -> resolve("delete-failure")).isInstanceOf(DlrStorageException.class);
-            assertThat(storage.getState(state.getGatewayMsgId())).get().satisfies(actual -> {
+            assertThat(storage.getState(state.getSourceId())).get().satisfies(actual -> {
                 assertThat(actual.getDeliveryStatus()).isEqualTo(MessageState.DeliveryStatus.WAITING_PROVIDER);
                 assertThat(actual.getDlrState()).isNull();
             });
-            assertThat(countCorrelations(state.getGatewayMsgId())).isOne();
+            assertThat(countCorrelations(state.getSourceId())).isOne();
         } finally {
             executeSql("DROP FUNCTION sendium.reject_test_delete() CASCADE");
         }
         assertThat(resolve("delete-failure")).isPresent();
-        assertThat(countCorrelations(state.getGatewayMsgId())).isZero();
+        assertThat(countCorrelations(state.getSourceId())).isZero();
     }
 
     @Test
@@ -527,12 +527,12 @@ class PostgresqlDlrStorageIT {
         storage.recordProviderAccepted(first, PROVIDER, "shared-id");
         storage.recordProviderAccepted(second, "another-provider", "shared-id");
 
-        assertThat(resolve("shared-id")).get().extracting(MessageState::getGatewayMsgId)
-                .isEqualTo(first.getGatewayMsgId());
-        assertThat(countCorrelations(second.getGatewayMsgId())).isOne();
+        assertThat(resolve("shared-id")).get().extracting(MessageState::getSourceId)
+                .isEqualTo(first.getSourceId());
+        assertThat(countCorrelations(second.getSourceId())).isOne();
         assertThat(storage.resolveDlr("another-provider", "shared-id", MessageState.MessageStatus.DELIVERED,
                 StandardMessage.DLR_STAT_DELIVRD, "000"))
-                .get().extracting(MessageState::getGatewayMsgId).isEqualTo(second.getGatewayMsgId());
+                .get().extracting(MessageState::getSourceId).isEqualTo(second.getSourceId());
     }
 
     @Test
@@ -554,7 +554,7 @@ class PostgresqlDlrStorageIT {
             assertThat(actual.getResolvedAt()).isNotNull();
             assertThat(actual.getNextAttemptAt()).isNotNull();
         });
-        assertThat(countCorrelations(state.getGatewayMsgId())).isZero();
+        assertThat(countCorrelations(state.getSourceId())).isZero();
     }
 
     @Test
@@ -569,7 +569,7 @@ class PostgresqlDlrStorageIT {
             assertThat(actual.getProviderMessageId()).isNull();
             assertThat(actual.getNextAttemptAt()).isNull();
         });
-        assertThat(countCorrelations(state.getGatewayMsgId())).isZero();
+        assertThat(countCorrelations(state.getSourceId())).isZero();
     }
 
     @Test
@@ -584,7 +584,7 @@ class PostgresqlDlrStorageIT {
 
         assertThat(rejected).isPresent();
         assertThat(duplicate).isEmpty();
-        assertThat(countCorrelations(state.getGatewayMsgId())).isZero();
+        assertThat(countCorrelations(state.getSourceId())).isZero();
     }
 
     @Test
@@ -604,8 +604,8 @@ class PostgresqlDlrStorageIT {
             assertThat(actual.getResolvedAt()).isNotNull();
             assertThat(actual.getNextAttemptAt()).isNotNull();
         });
-        assertThat(storage.getState(state.getGatewayMsgId())).isPresent();
-        assertThat(countCorrelations(state.getGatewayMsgId())).isZero();
+        assertThat(storage.getState(state.getSourceId())).isPresent();
+        assertThat(countCorrelations(state.getSourceId())).isZero();
         assertThat(storage.resolveDlr(PROVIDER, "provider-message-2", MessageState.MessageStatus.DELIVERED,
                 StandardMessage.DLR_STAT_DELIVRD, "000")).isEmpty();
     }
@@ -618,15 +618,15 @@ class PostgresqlDlrStorageIT {
         saveResolve(newer, "newer");
         saveResolve(otherSystem, "other");
         saveResolve(older, "older");
-        setResolvedAt(older.getGatewayMsgId(), "CURRENT_TIMESTAMP - INTERVAL '2 hours'");
-        setResolvedAt(newer.getGatewayMsgId(), "CURRENT_TIMESTAMP - INTERVAL '1 hour'");
+        setResolvedAt(older.getSourceId(), "CURRENT_TIMESTAMP - INTERVAL '2 hours'");
+        setResolvedAt(newer.getSourceId(), "CURRENT_TIMESTAMP - INTERVAL '1 hour'");
 
         assertThat(storage.listPendingSmppDeliveries("system-a"))
-                .extracting(MessageState::getGatewayMsgId)
-                .containsExactly(older.getGatewayMsgId(), newer.getGatewayMsgId());
+                .extracting(MessageState::getSourceId)
+                .containsExactly(older.getSourceId(), newer.getSourceId());
         assertThat(storage.listPendingSmppDeliveries("system-b"))
-                .extracting(MessageState::getGatewayMsgId)
-                .containsExactly(otherSystem.getGatewayMsgId());
+                .extracting(MessageState::getSourceId)
+                .containsExactly(otherSystem.getSourceId());
         assertThat(storage.listPendingSmppDeliveries(" ")).isEmpty();
     }
 
@@ -640,19 +640,19 @@ class PostgresqlDlrStorageIT {
         saveResolve(first, "first");
         saveResolve(future, "future");
         saveResolve(smpp, "smpp");
-        setNextAttemptAt(first.getGatewayMsgId(), "CURRENT_TIMESTAMP - INTERVAL '2 hours'");
-        setNextAttemptAt(later.getGatewayMsgId(), "CURRENT_TIMESTAMP - INTERVAL '1 hour'");
-        setNextAttemptAt(future.getGatewayMsgId(), "CURRENT_TIMESTAMP + INTERVAL '1 hour'");
+        setNextAttemptAt(first.getSourceId(), "CURRENT_TIMESTAMP - INTERVAL '2 hours'");
+        setNextAttemptAt(later.getSourceId(), "CURRENT_TIMESTAMP - INTERVAL '1 hour'");
+        setNextAttemptAt(future.getSourceId(), "CURRENT_TIMESTAMP + INTERVAL '1 hour'");
 
         assertThat(storage.claimDueHttpDeliveries(1))
-                .extracting(MessageState::getGatewayMsgId)
-                .containsExactly(first.getGatewayMsgId());
+                .extracting(MessageState::getSourceId)
+                .containsExactly(first.getSourceId());
         PostgresqlDlrStorage otherAdapter = new PostgresqlDlrStorage(dataSource);
         assertThat(otherAdapter.claimDueHttpDeliveries(10))
-                .extracting(MessageState::getGatewayMsgId)
-                .containsExactly(later.getGatewayMsgId());
-        assertThat(storage.getState(first.getGatewayMsgId()).orElseThrow().getDeliveryAttemptCount()).isOne();
-        assertThat(storage.getState(later.getGatewayMsgId()).orElseThrow().getDeliveryAttemptCount()).isOne();
+                .extracting(MessageState::getSourceId)
+                .containsExactly(later.getSourceId());
+        assertThat(storage.getState(first.getSourceId()).orElseThrow().getDeliveryAttemptCount()).isOne();
+        assertThat(storage.getState(later.getSourceId()).orElseThrow().getDeliveryAttemptCount()).isOne();
         assertThatThrownBy(() -> storage.claimDueHttpDeliveries(0))
                 .isInstanceOf(IllegalArgumentException.class);
     }
@@ -662,20 +662,20 @@ class PostgresqlDlrStorageIT {
         MessageState state = pendingSmpp("attempt-once");
 
         assertThat(storage.startDeliveryAttempt(
-                state.getGatewayMsgId(), MessageState.DeliveryChannel.HTTP)).isEmpty();
+                state.getSourceId(), MessageState.DeliveryChannel.HTTP)).isEmpty();
         MessageState attempt = storage.startDeliveryAttempt(
-                state.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
+                state.getSourceId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
         PostgresqlDlrStorage otherAdapter = new PostgresqlDlrStorage(dataSource);
 
         assertThat(attempt.getDeliveryAttemptCount()).isOne();
         assertThat(attempt.getLastAttemptAt()).isNotNull();
         assertThat(otherAdapter.startDeliveryAttempt(
-                state.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP)).isEmpty();
-        assertThat(storage.getState(state.getGatewayMsgId()).orElseThrow().getDeliveryAttemptCount()).isOne();
+                state.getSourceId(), MessageState.DeliveryChannel.SMPP)).isEmpty();
+        assertThat(storage.getState(state.getSourceId()).orElseThrow().getDeliveryAttemptCount()).isOne();
 
-        setClaimedUntil(state.getGatewayMsgId(), "CURRENT_TIMESTAMP - INTERVAL '1 second'");
+        setClaimedUntil(state.getSourceId(), "CURRENT_TIMESTAMP - INTERVAL '1 second'");
         MessageState retried = otherAdapter.startDeliveryAttempt(
-                state.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
+                state.getSourceId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
 
         assertThat(retried.getDeliveryAttemptCount()).isEqualTo(2);
     }
@@ -684,23 +684,23 @@ class PostgresqlDlrStorageIT {
     void staleAttemptCannotCompleteOrFailNewerAttempt() {
         MessageState state = pendingSmpp("stale-fence");
         MessageState first = storage.startDeliveryAttempt(
-                state.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
-        assertThat(storage.retryDelivery(state.getGatewayMsgId(), first.getDeliveryAttemptCount(),
+                state.getSourceId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
+        assertThat(storage.retryDelivery(state.getSourceId(), first.getDeliveryAttemptCount(),
                 " first retry ", System.currentTimeMillis())).isTrue();
         PostgresqlDlrStorage otherAdapter = new PostgresqlDlrStorage(dataSource);
         MessageState second = otherAdapter.startDeliveryAttempt(
-                state.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
+                state.getSourceId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
 
-        assertThat(storage.retryDelivery(state.getGatewayMsgId(), first.getDeliveryAttemptCount(),
+        assertThat(storage.retryDelivery(state.getSourceId(), first.getDeliveryAttemptCount(),
                 "stale", System.currentTimeMillis())).isFalse();
-        assertThat(storage.completeDelivery(state.getGatewayMsgId(), first.getDeliveryAttemptCount())).isFalse();
-        assertThat(storage.failDelivery(state.getGatewayMsgId(), first.getDeliveryAttemptCount(), "stale"))
+        assertThat(storage.completeDelivery(state.getSourceId(), first.getDeliveryAttemptCount())).isFalse();
+        assertThat(storage.failDelivery(state.getSourceId(), first.getDeliveryAttemptCount(), "stale"))
                 .isFalse();
         assertThat(storage.startDeliveryAttempt(
-                state.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP)).isEmpty();
-        assertThat(storage.failDelivery(state.getGatewayMsgId(), second.getDeliveryAttemptCount(), " final "))
+                state.getSourceId(), MessageState.DeliveryChannel.SMPP)).isEmpty();
+        assertThat(storage.failDelivery(state.getSourceId(), second.getDeliveryAttemptCount(), " final "))
                 .isTrue();
-        assertThat(storage.getState(state.getGatewayMsgId())).get().satisfies(actual -> {
+        assertThat(storage.getState(state.getSourceId())).get().satisfies(actual -> {
             assertThat(actual.getDeliveryStatus()).isEqualTo(MessageState.DeliveryStatus.FAILED);
             assertThat(actual.getLastDeliveryResult()).isEqualTo("final");
             assertThat(actual.getDeliveryAttemptCount()).isEqualTo(2);
@@ -711,11 +711,11 @@ class PostgresqlDlrStorageIT {
     void matchingCompletionDeletesPendingDelivery() {
         MessageState state = pendingSmpp("complete");
         MessageState attempt = storage.startDeliveryAttempt(
-                state.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
+                state.getSourceId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
 
-        assertThat(storage.completeDelivery(state.getGatewayMsgId(), attempt.getDeliveryAttemptCount())).isTrue();
-        assertThat(storage.getState(state.getGatewayMsgId())).isEmpty();
-        assertThat(storage.completeDelivery(state.getGatewayMsgId(), attempt.getDeliveryAttemptCount())).isFalse();
+        assertThat(storage.completeDelivery(state.getSourceId(), attempt.getDeliveryAttemptCount())).isTrue();
+        assertThat(storage.getState(state.getSourceId())).isEmpty();
+        assertThat(storage.completeDelivery(state.getSourceId(), attempt.getDeliveryAttemptCount())).isFalse();
     }
 
     @Test
@@ -724,10 +724,10 @@ class PostgresqlDlrStorageIT {
         MessageState attempt = storage.claimDueHttpDeliveries(1).getFirst();
         long nextAttemptAt = System.currentTimeMillis() + Duration.ofHours(1).toMillis();
 
-        assertThat(storage.retryDelivery(state.getGatewayMsgId(), attempt.getDeliveryAttemptCount(),
+        assertThat(storage.retryDelivery(state.getSourceId(), attempt.getDeliveryAttemptCount(),
                 "  timeout  ", nextAttemptAt)).isTrue();
 
-        assertThat(storage.getState(state.getGatewayMsgId())).get().satisfies(actual -> {
+        assertThat(storage.getState(state.getSourceId())).get().satisfies(actual -> {
             assertThat(actual.getDeliveryStatus()).isEqualTo(MessageState.DeliveryStatus.PENDING);
             assertThat(actual.getLastDeliveryResult()).isEqualTo("timeout");
             assertThat(actual.getNextAttemptAt()).isEqualTo(nextAttemptAt);
@@ -740,10 +740,10 @@ class PostgresqlDlrStorageIT {
         MessageState state = pendingHttp("invalid");
         MessageState attempt = storage.claimDueHttpDeliveries(1).getFirst();
 
-        assertThat(storage.failInvalidDelivery(state.getGatewayMsgId(), attempt.getDeliveryAttemptCount(),
+        assertThat(storage.failInvalidDelivery(state.getSourceId(), attempt.getDeliveryAttemptCount(),
                 "  missing URL  ")).isTrue();
 
-        assertThat(storage.getState(state.getGatewayMsgId())).get().satisfies(actual -> {
+        assertThat(storage.getState(state.getSourceId())).get().satisfies(actual -> {
             assertThat(actual.getDeliveryStatus()).isEqualTo(MessageState.DeliveryStatus.FAILED);
             assertThat(actual.getDeliveryAttemptCount()).isOne();
             assertThat(actual.getLastDeliveryResult()).isEqualTo("missing URL");
@@ -758,7 +758,7 @@ class PostgresqlDlrStorageIT {
         PostgresqlDlrStorage recreated = new PostgresqlDlrStorage(dataSource);
         assertThat(recreated.claimDueHttpDeliveries(1)).isEmpty();
 
-        setClaimedUntil(state.getGatewayMsgId(), "CURRENT_TIMESTAMP - INTERVAL '1 second'");
+        setClaimedUntil(state.getSourceId(), "CURRENT_TIMESTAMP - INTERVAL '1 second'");
         MessageState retried = recreated.claimDueHttpDeliveries(1).getFirst();
 
         assertThat(retried.getDeliveryAttemptCount()).isEqualTo(2);
@@ -767,7 +767,7 @@ class PostgresqlDlrStorageIT {
     @Test
     void providerAcceptanceCannotOverwriteTerminalRow() throws SQLException {
         MessageState terminal = pendingHttp("terminal-guard");
-        MessageState replacement = new MessageState(terminal.getGatewayMsgId(), "replacement-account",
+        MessageState replacement = new MessageState(terminal.getSourceId(), "replacement-account",
                 "replacement-system", "replacement-source", "replacement-destination",
                 "https://example.test/replacement");
         replacement.setDeliveryChannel(MessageState.DeliveryChannel.HTTP);
@@ -775,48 +775,48 @@ class PostgresqlDlrStorageIT {
         assertThatThrownBy(() -> storage.recordProviderAccepted(
                 replacement, PROVIDER, "new-provider-message"))
                 .isInstanceOf(DlrStorageException.class);
-        assertThat(storage.getState(terminal.getGatewayMsgId())).get().satisfies(actual -> {
+        assertThat(storage.getState(terminal.getSourceId())).get().satisfies(actual -> {
             assertThat(actual.getAccountId()).isEqualTo(terminal.getAccountId());
             assertThat(actual.getDlrState()).isEqualTo(StandardMessage.DLR_STAT_DELIVRD);
             assertThat(actual.getDeliveryStatus()).isEqualTo(MessageState.DeliveryStatus.PENDING);
         });
-        assertThat(countCorrelations(terminal.getGatewayMsgId())).isZero();
+        assertThat(countCorrelations(terminal.getSourceId())).isZero();
     }
 
     @Test
     void retentionUsesCreatedAtWhileWaitingAndResolvedAtAfterResolution() throws SQLException {
         MessageState oldWaiting = state(MessageState.DeliveryChannel.HTTP, "system", "https://example.test/waiting");
         storage.recordProviderAccepted(oldWaiting, PROVIDER, "old-waiting");
-        setCreatedAt(oldWaiting.getGatewayMsgId(), "CURRENT_TIMESTAMP - INTERVAL '8 days'");
+        setCreatedAt(oldWaiting.getSourceId(), "CURRENT_TIMESTAMP - INTERVAL '8 days'");
 
         MessageState freshPendingWithOldCreation = pendingHttp("fresh-pending");
-        setCreatedAt(freshPendingWithOldCreation.getGatewayMsgId(), "CURRENT_TIMESTAMP - INTERVAL '8 days'");
+        setCreatedAt(freshPendingWithOldCreation.getSourceId(), "CURRENT_TIMESTAMP - INTERVAL '8 days'");
 
         MessageState oldPending = pendingHttp("old-pending");
-        setResolvedAt(oldPending.getGatewayMsgId(), "CURRENT_TIMESTAMP - INTERVAL '8 days'");
+        setResolvedAt(oldPending.getSourceId(), "CURRENT_TIMESTAMP - INTERVAL '8 days'");
 
         MessageState freshFailed = pendingHttp("fresh-failed");
         MessageState freshFailedAttempt = storage.claimDueHttpDeliveries(10).stream()
-                .filter(state -> state.getGatewayMsgId().equals(freshFailed.getGatewayMsgId()))
+                .filter(state -> state.getSourceId().equals(freshFailed.getSourceId()))
                 .findFirst().orElseThrow();
-        storage.failInvalidDelivery(freshFailed.getGatewayMsgId(),
+        storage.failInvalidDelivery(freshFailed.getSourceId(),
                 freshFailedAttempt.getDeliveryAttemptCount(), "invalid");
 
         MessageState oldFailed = pendingHttp("old-failed");
         MessageState oldFailedAttempt = storage.claimDueHttpDeliveries(1).getFirst();
-        assertThat(oldFailedAttempt.getGatewayMsgId()).isEqualTo(oldFailed.getGatewayMsgId());
-        storage.failInvalidDelivery(oldFailed.getGatewayMsgId(),
+        assertThat(oldFailedAttempt.getSourceId()).isEqualTo(oldFailed.getSourceId());
+        storage.failInvalidDelivery(oldFailed.getSourceId(),
                 oldFailedAttempt.getDeliveryAttemptCount(), "invalid");
-        setResolvedAt(oldFailed.getGatewayMsgId(), "CURRENT_TIMESTAMP - INTERVAL '8 days'");
+        setResolvedAt(oldFailed.getSourceId(), "CURRENT_TIMESTAMP - INTERVAL '8 days'");
 
         PostgresqlDlrStorage cleanup = new PostgresqlDlrStorage(dataSource, 0);
-        cleanup.getState(freshPendingWithOldCreation.getGatewayMsgId());
+        cleanup.getState(freshPendingWithOldCreation.getSourceId());
 
-        assertThat(cleanup.getState(oldWaiting.getGatewayMsgId())).isEmpty();
-        assertThat(cleanup.getState(oldPending.getGatewayMsgId())).isEmpty();
-        assertThat(cleanup.getState(oldFailed.getGatewayMsgId())).isEmpty();
-        assertThat(cleanup.getState(freshPendingWithOldCreation.getGatewayMsgId())).isPresent();
-        assertThat(cleanup.getState(freshFailed.getGatewayMsgId())).isPresent();
+        assertThat(cleanup.getState(oldWaiting.getSourceId())).isEmpty();
+        assertThat(cleanup.getState(oldPending.getSourceId())).isEmpty();
+        assertThat(cleanup.getState(oldFailed.getSourceId())).isEmpty();
+        assertThat(cleanup.getState(freshPendingWithOldCreation.getSourceId())).isPresent();
+        assertThat(cleanup.getState(freshFailed.getSourceId())).isPresent();
     }
 
     @Test
@@ -826,14 +826,14 @@ class PostgresqlDlrStorageIT {
         setCorrelationCreatedAt("old-correlation", "CURRENT_TIMESTAMP - INTERVAL '4 days'");
 
         PostgresqlDlrStorage cleanup = new PostgresqlDlrStorage(dataSource, 0);
-        assertThat(cleanup.getState(state.getGatewayMsgId())).isPresent();
-        assertThat(countCorrelations(state.getGatewayMsgId())).isOne();
+        assertThat(cleanup.getState(state.getSourceId())).isPresent();
+        assertThat(countCorrelations(state.getSourceId())).isOne();
 
         setCorrelationCreatedAt("old-correlation", "CURRENT_TIMESTAMP - INTERVAL '8 days'");
 
         cleanup = new PostgresqlDlrStorage(dataSource, 0);
-        assertThat(cleanup.getState(state.getGatewayMsgId())).isPresent();
-        assertThat(countCorrelations(state.getGatewayMsgId())).isZero();
+        assertThat(cleanup.getState(state.getSourceId())).isPresent();
+        assertThat(countCorrelations(state.getSourceId())).isZero();
     }
 
     @Test
@@ -862,7 +862,7 @@ class PostgresqlDlrStorageIT {
     @Test
     void concurrentProviderAcceptancesRetainBothPartCorrelations() throws Exception {
         MessageState first = state(MessageState.DeliveryChannel.HTTP, "system", "https://example.test/dlr");
-        MessageState second = new MessageState(first.getGatewayMsgId(), "account", "system",
+        MessageState second = new MessageState(first.getSourceId(), "account", "system",
                 "source", "destination", "https://example.test/dlr");
         second.setDeliveryChannel(MessageState.DeliveryChannel.HTTP);
         CountDownLatch ready = new CountDownLatch(2);
@@ -887,9 +887,9 @@ class PostgresqlDlrStorageIT {
             }
             firstAcceptance.get(10, TimeUnit.SECONDS);
             secondAcceptance.get(10, TimeUnit.SECONDS);
-            assertThat(countCorrelations(first.getGatewayMsgId())).isEqualTo(2);
+            assertThat(countCorrelations(first.getSourceId())).isEqualTo(2);
             assertThat(resolve("first-part")).isPresent();
-            assertThat(countCorrelations(first.getGatewayMsgId())).isZero();
+            assertThat(countCorrelations(first.getSourceId())).isZero();
         }
     }
 
@@ -917,16 +917,16 @@ class PostgresqlDlrStorageIT {
             }
             try (PreparedStatement update = accepting.prepareStatement("""
                     UPDATE sendium.dlr_message SET provider_message_id = 'second-part'
-                    WHERE gateway_message_id = ?
+                    WHERE source_id = ?
                     """);
                  PreparedStatement insert = accepting.prepareStatement("""
                          INSERT INTO sendium.provider_correlation
-                             (provider_name, provider_message_id, gateway_message_id) VALUES (?, 'second-part', ?)
+                             (provider_name, provider_message_id, source_id) VALUES (?, 'second-part', ?)
                          """)) {
-                update.setObject(1, UUID.fromString(state.getGatewayMsgId()));
+                update.setObject(1, UUID.fromString(state.getSourceId()));
                 update.executeUpdate();
                 insert.setString(1, PROVIDER);
-                insert.setObject(2, UUID.fromString(state.getGatewayMsgId()));
+                insert.setObject(2, UUID.fromString(state.getSourceId()));
                 insert.executeUpdate();
 
                 Future<Optional<MessageState>> resolution = executor.submit(() -> batched
@@ -938,7 +938,7 @@ class PostgresqlDlrStorageIT {
                     accepting.commit();
                 }
                 assertThat(resolution.get(10, TimeUnit.SECONDS)).isPresent();
-                assertThat(countCorrelations(state.getGatewayMsgId())).isZero();
+                assertThat(countCorrelations(state.getSourceId())).isZero();
                 assertThat(resolve("second-part")).isEmpty();
             }
         }
@@ -994,12 +994,12 @@ class PostgresqlDlrStorageIT {
         return state;
     }
 
-    private int countCorrelations(String gatewayMsgId) throws SQLException {
+    private int countCorrelations(String sourceId) throws SQLException {
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement("""
-                     SELECT COUNT(*) FROM sendium.provider_correlation WHERE gateway_message_id = ?
+                     SELECT COUNT(*) FROM sendium.provider_correlation WHERE source_id = ?
                      """)) {
-            statement.setObject(1, UUID.fromString(gatewayMsgId));
+            statement.setObject(1, UUID.fromString(sourceId));
             try (ResultSet resultSet = statement.executeQuery()) {
                 resultSet.next();
                 return resultSet.getInt(1);
@@ -1045,28 +1045,28 @@ class PostgresqlDlrStorageIT {
         }
     }
 
-    private void setCreatedAt(String gatewayMsgId, String expression) throws SQLException {
-        updateTimestamp(gatewayMsgId, "created_at", expression);
+    private void setCreatedAt(String sourceId, String expression) throws SQLException {
+        updateTimestamp(sourceId, "created_at", expression);
     }
 
-    private void setResolvedAt(String gatewayMsgId, String expression) throws SQLException {
-        updateTimestamp(gatewayMsgId, "resolved_at", expression);
+    private void setResolvedAt(String sourceId, String expression) throws SQLException {
+        updateTimestamp(sourceId, "resolved_at", expression);
     }
 
-    private void setNextAttemptAt(String gatewayMsgId, String expression) throws SQLException {
-        updateTimestamp(gatewayMsgId, "next_attempt_at", expression);
+    private void setNextAttemptAt(String sourceId, String expression) throws SQLException {
+        updateTimestamp(sourceId, "next_attempt_at", expression);
     }
 
-    private void setClaimedUntil(String gatewayMsgId, String expression) throws SQLException {
-        updateTimestamp(gatewayMsgId, "claimed_until", expression);
+    private void setClaimedUntil(String sourceId, String expression) throws SQLException {
+        updateTimestamp(sourceId, "claimed_until", expression);
     }
 
-    private void updateTimestamp(String gatewayMsgId, String column, String expression) throws SQLException {
+    private void updateTimestamp(String sourceId, String column, String expression) throws SQLException {
         String sql = "UPDATE sendium.dlr_message SET " + column + " = " + expression
-                + " WHERE gateway_message_id = ?";
+                + " WHERE source_id = ?";
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setObject(1, UUID.fromString(gatewayMsgId));
+            statement.setObject(1, UUID.fromString(sourceId));
             statement.executeUpdate();
         }
     }

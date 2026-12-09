@@ -23,10 +23,10 @@ class FileDlrBackupTest {
     private static final Duration LEASE = Duration.ofMinutes(5);
     private static final String SNAPSHOT = """
             SELECT group_concat(row, ';') FROM (
-                SELECT gateway_message_id || ',' || delivery_status || ',' || delivery_attempt_count || ',' ||
+                SELECT source_id || ',' || delivery_status || ',' || delivery_attempt_count || ',' ||
                     ifnull(claimed_until, '-') || ',' || ifnull(next_attempt_at, '-') || ',' ||
                     ifnull(failed_at, '-') || ',' || ifnull(last_delivery_result, '-') AS row
-                FROM dlr_message ORDER BY gateway_message_id)
+                FROM dlr_message ORDER BY source_id)
             """;
 
     @TempDir Path temp;
@@ -48,11 +48,11 @@ class FileDlrBackupTest {
             smpp = pending(storage, smppState("A"));
             failed = pending(storage, smppState("A"));
             storage.claimDueHttpDeliveries(1).getFirst();
-            storage.retryDelivery(http.getGatewayMsgId(), 1, "timeout", 5_000);
-            storage.startDeliveryAttempt(smpp.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
-            storage.startDeliveryAttempt(failed.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
+            storage.retryDelivery(http.getSourceId(), 1, "timeout", 5_000);
+            storage.startDeliveryAttempt(smpp.getSourceId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
+            storage.startDeliveryAttempt(failed.getSourceId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
             clock.set(2_000);
-            storage.failDelivery(failed.getGatewayMsgId(), 1, "gone");
+            storage.failDelivery(failed.getSourceId(), 1, "gone");
         }
         // The owner is stopped: copy the complete namespace, then let the original diverge.
         copyTree(live, backup);
@@ -64,15 +64,15 @@ class FileDlrBackupTest {
         copyTree(backup, restored);
         clock.set(2_500);
         try (var storage = FileDlrStorage.open(restored, LEASE, clock)) {
-            assertThat(storage.correlationOwner("P", "waiting")).contains(waiting.getGatewayMsgId());
-            assertThat(storage.getState(http.getGatewayMsgId()).orElseThrow())
+            assertThat(storage.correlationOwner("P", "waiting")).contains(waiting.getSourceId());
+            assertThat(storage.getState(http.getSourceId()).orElseThrow())
                     .returns(1, MessageState::getDeliveryAttemptCount)
                     .returns("timeout", MessageState::getLastDeliveryResult)
                     .returns(5_000L, MessageState::getNextAttemptAt);
             // The restored SMPP lease still fences a second start until it expires.
-            assertThat(storage.startDeliveryAttempt(smpp.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP))
+            assertThat(storage.startDeliveryAttempt(smpp.getSourceId(), MessageState.DeliveryChannel.SMPP))
                     .isEmpty();
-            assertThat(storage.getState(failed.getGatewayMsgId()).orElseThrow().getDeliveryStatus())
+            assertThat(storage.getState(failed.getSourceId()).orElseThrow().getDeliveryStatus())
                     .isEqualTo(MessageState.DeliveryStatus.FAILED);
         }
         assertThat(snapshot(restored)).isEqualTo(expected);

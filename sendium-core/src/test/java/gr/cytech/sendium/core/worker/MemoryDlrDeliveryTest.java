@@ -34,13 +34,13 @@ class MemoryDlrDeliveryTest {
                 assertThat(storage.listPendingSmppDeliveries("system")).hasSize(1);
                 assertThat(storage.listPendingSmppDeliveries("another")).isEmpty();
             }
-            storage.startDeliveryAttempt(state.getGatewayMsgId(), channel).orElseThrow();
-            assertThat(storage.retryDelivery(state.getGatewayMsgId(), 1, " timeout ", 10)).isTrue();
+            storage.startDeliveryAttempt(state.getSourceId(), channel).orElseThrow();
+            assertThat(storage.retryDelivery(state.getSourceId(), 1, " timeout ", 10)).isTrue();
             assertThat(owner.usedCapacity()).isEqualTo(1);
-            assertThat(storage.getState(state.getGatewayMsgId()).orElseThrow().getLastDeliveryResult()).isEqualTo("timeout");
+            assertThat(storage.getState(state.getSourceId()).orElseThrow().getLastDeliveryResult()).isEqualTo("timeout");
             clock.set(10);
-            storage.startDeliveryAttempt(state.getGatewayMsgId(), channel).orElseThrow();
-            storage.completeDelivery(state.getGatewayMsgId(), 2);
+            storage.startDeliveryAttempt(state.getSourceId(), channel).orElseThrow();
+            storage.completeDelivery(state.getSourceId(), 2);
             assertThat(owner.usedCapacity()).isZero();
         }
     }
@@ -52,7 +52,7 @@ class MemoryDlrDeliveryTest {
         associate(owner, state);
         try (var storage = storage(owner, clock)) {
             pending(storage, state);
-            var id = state.getGatewayMsgId();
+            var id = state.getSourceId();
             storage.startDeliveryAttempt(id, channel).orElseThrow();
             assertThat(storage.startDeliveryAttempt(id, channel)).isEmpty();
             clock.set(25);
@@ -76,18 +76,18 @@ class MemoryDlrDeliveryTest {
             var second = state(MessageState.DeliveryChannel.HTTP);
             associate(owner, second);
             pending(storage, second);
-            assertThat(storage.claimDueHttpDeliveries(1)).extracting(MessageState::getGatewayMsgId)
-                    .containsExactly(first.getGatewayMsgId());
-            assertThat(storage.claimDueHttpDeliveries(1000)).extracting(MessageState::getGatewayMsgId)
-                    .containsExactly(second.getGatewayMsgId());
+            assertThat(storage.claimDueHttpDeliveries(1)).extracting(MessageState::getSourceId)
+                    .containsExactly(first.getSourceId());
+            assertThat(storage.claimDueHttpDeliveries(1000)).extracting(MessageState::getSourceId)
+                    .containsExactly(second.getSourceId());
             assertThat(storage.claimDueHttpDeliveries(1)).isEmpty();
-            storage.retryDelivery(first.getGatewayMsgId(), 1, "retry", 100);
+            storage.retryDelivery(first.getSourceId(), 1, "retry", 100);
             clock.set(99);
             var claims = storage.claimDueHttpDeliveries(1000);
-            assertThat(claims).extracting(MessageState::getGatewayMsgId).doesNotContain(first.getGatewayMsgId());
+            assertThat(claims).extracting(MessageState::getSourceId).doesNotContain(first.getSourceId());
             clock.set(100);
-            assertThat(storage.claimDueHttpDeliveries(1)).extracting(MessageState::getGatewayMsgId)
-                    .containsExactly(first.getGatewayMsgId());
+            assertThat(storage.claimDueHttpDeliveries(1)).extracting(MessageState::getSourceId)
+                    .containsExactly(first.getSourceId());
         }
     }
 
@@ -99,8 +99,8 @@ class MemoryDlrDeliveryTest {
             pending(storage, state);
             owner.releaseOutbound(Set.of(source));
             storage.claimDueHttpDeliveries(1);
-            assertThat(storage.failInvalidDelivery(state.getGatewayMsgId(), 1, "invalid")).isTrue();
-            assertThat(storage.getState(state.getGatewayMsgId()).orElseThrow().getDeliveryStatus())
+            assertThat(storage.failInvalidDelivery(state.getSourceId(), 1, "invalid")).isTrue();
+            assertThat(storage.getState(state.getSourceId()).orElseThrow().getDeliveryStatus())
                     .isEqualTo(MessageState.DeliveryStatus.FAILED);
             assertThat(storage.claimDueHttpDeliveries(1)).isEmpty();
             assertThat(owner.usedCapacity()).isEqualTo(1);
@@ -127,7 +127,7 @@ class MemoryDlrDeliveryTest {
             });
             start.countDown();
             assertThat(first.get(5, TimeUnit.SECONDS).size() + second.get(5, TimeUnit.SECONDS).size()).isEqualTo(1);
-            assertThat(storage.getState(state.getGatewayMsgId()).orElseThrow().getDeliveryAttemptCount()).isEqualTo(1);
+            assertThat(storage.getState(state.getSourceId()).orElseThrow().getDeliveryAttemptCount()).isEqualTo(1);
         }
     }
 
@@ -145,8 +145,8 @@ class MemoryDlrDeliveryTest {
             storage.resolveDlr("P", "b", MessageState.MessageStatus.DELIVERED, 1, "0");
             clock.set(30);
             storage.resolveDlr("P", "a", MessageState.MessageStatus.DELIVERED, 1, "0");
-            assertThat(storage.listPendingSmppDeliveries("system")).extracting(MessageState::getGatewayMsgId)
-                    .containsExactly(b.getGatewayMsgId(), a.getGatewayMsgId());
+            assertThat(storage.listPendingSmppDeliveries("system")).extracting(MessageState::getSourceId)
+                    .containsExactly(b.getSourceId(), a.getSourceId());
             assertThat(storage.listPendingSmppDeliveries("system")).allSatisfy(receipt ->
                     assertThat(receipt.getDeliveryAttemptCount()).isZero());
         }
@@ -162,8 +162,8 @@ class MemoryDlrDeliveryTest {
             clock.set(199);
             storage.claimDueHttpDeliveries(1);
             clock.set(200);
-            assertThat(storage.completeDelivery(state.getGatewayMsgId(), 1)).isFalse();
-            assertThat(storage.retryDelivery(state.getGatewayMsgId(), 1, "late", 300)).isFalse();
+            assertThat(storage.completeDelivery(state.getSourceId(), 1)).isFalse();
+            assertThat(storage.retryDelivery(state.getSourceId(), 1, "late", 300)).isFalse();
             storage.cleanup(10);
             assertThat(owner.usedCapacity()).isZero();
         }

@@ -63,13 +63,13 @@ class FileDlrForcedRestartTest {
             assertThat(single(connection, "PRAGMA integrity_check")).isEqualTo("ok");
             // No mixed generation: correlations exist only for receipts still waiting for their provider.
             assertThat(single(connection, """
-                    SELECT count(*) FROM provider_correlation c JOIN dlr_message m USING (gateway_message_id)
+                    SELECT count(*) FROM provider_correlation c JOIN dlr_message m USING (source_id)
                     WHERE m.delivery_status <> 'WAITING_PROVIDER'
                     """)).isEqualTo("0");
             assertThat(single(connection, """
                     SELECT count(*) FROM dlr_message WHERE delivery_status = 'WAITING_PROVIDER'
                       AND NOT EXISTS (SELECT 1 FROM provider_correlation c
-                                      WHERE c.gateway_message_id = dlr_message.gateway_message_id)
+                                      WHERE c.source_id = dlr_message.source_id)
                     """)).isEqualTo("0");
         }
         assertThat(root.resolve(FileDlrStorage.DATABASE_FILE + "-journal")).doesNotExist();
@@ -104,7 +104,7 @@ class FileDlrForcedRestartTest {
             String operation = args[1];
             var storage = FileDlrStorage.open(root);
             MessageState state = httpState();
-            String id = state.getGatewayMsgId();
+            String id = state.getSourceId();
             Files.writeString(root.resolve("id"), id);
             int prepared = switch (operation) {
                 case "acceptance" -> 0;

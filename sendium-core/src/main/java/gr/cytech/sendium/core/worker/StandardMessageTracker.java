@@ -46,13 +46,13 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
     @Override
     public int updateSendStatusAndExtID(String hashedProviderMessageId, StandardMessage message,
                                         String providerMessageId) {
-        String gatewayMessageId = message.serial;
+        String sourceId = message.serial;
         String providerName = outWorker.getDlrProviderName();
-        if (gatewayMessageId == null || gatewayMessageId.isBlank() ||
+        if (sourceId == null || sourceId.isBlank() ||
                 providerName == null || providerName.isBlank() ||
                 providerMessageId == null || providerMessageId.isBlank()) {
-            logger.warn("linkProviderMessage|error|reason:invalid_correlation_identifiers|gatewayMsgId:{}|providerMessageId:{}",
-                    MessageTrace.value(gatewayMessageId), MessageTrace.value(providerMessageId));
+            logger.warn("linkProviderMessage|error|reason:invalid_correlation_identifiers|sourceId:{}|providerMessageId:{}",
+                    MessageTrace.value(sourceId), MessageTrace.value(providerMessageId));
             return 0;
         }
         if (!outWorker.getWorkerResources().isDlrPersistenceEnabled()) {
@@ -67,11 +67,11 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
                 .recordProviderAcceptedAsync(state.get(), providerName, providerMessageId)
                 .whenComplete((ignored, failure) -> {
                     if (failure != null) {
-                        logger.error("linkProviderMessage|error|gatewayMsgId:{}|providerMessageId:{}",
-                                MessageTrace.value(gatewayMessageId), MessageTrace.value(providerMessageId), failure);
+                        logger.error("linkProviderMessage|error|sourceId:{}|providerMessageId:{}",
+                                MessageTrace.value(sourceId), MessageTrace.value(providerMessageId), failure);
                     } else if (MessageTrace.shouldLog(outWorker.getConfigurationProvider(), MessageTrace.EVENT_PROVIDER_LINKED)) {
-                        logger.info("linkProviderMessage|success|providerMessageId:{}|gatewayMsgId:{}",
-                                MessageTrace.value(providerMessageId), MessageTrace.value(gatewayMessageId));
+                        logger.info("linkProviderMessage|success|providerMessageId:{}|sourceId:{}",
+                                MessageTrace.value(providerMessageId), MessageTrace.value(sourceId));
                     }
                 });
         return 1;
@@ -87,14 +87,14 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
         if (state.isEmpty()) {
             return CompletableFuture.completedStage(null);
         }
-        String gatewayMessageId = message.serial;
+        String sourceId = message.serial;
         String providerName = outWorker.getDlrProviderName();
         return outWorker.getWorkerResources().getDlrService()
                 .recordProviderAcceptedAsync(state.get(), providerName, providerMessageId)
                 .thenAccept(ignored -> {
                     if (MessageTrace.shouldLog(outWorker.getConfigurationProvider(), MessageTrace.EVENT_PROVIDER_LINKED)) {
-                        logger.info("linkProviderMessage|success|providerMessageId:{}|gatewayMsgId:{}",
-                                MessageTrace.value(providerMessageId), MessageTrace.value(gatewayMessageId));
+                        logger.info("linkProviderMessage|success|providerMessageId:{}|sourceId:{}",
+                                MessageTrace.value(providerMessageId), MessageTrace.value(sourceId));
                     }
                 });
     }
@@ -165,11 +165,11 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
                                                    String hashedProviderMessageId, String body,
                                                    int state, String errorCode,
                                                     HashMap<String, String> tlvs) {
-        String gatewayMessageId = message.serial;
+        String sourceId = message.serial;
         recordSubmissionFailure(message, providerMessageId, body, state, errorCode, false)
                 .whenComplete((ignored, failure) -> {
                     if (failure != null) {
-                        logger.error("recordProviderRejection|error|gatewayMsgId:{}", MessageTrace.value(gatewayMessageId), failure);
+                        logger.error("recordProviderRejection|error|sourceId:{}", MessageTrace.value(sourceId), failure);
                     }
                 });
     }
@@ -218,7 +218,7 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
     private void enqueueDlr(MessageState state, String providerMessageId, String body,
                              int dlrState, String errorCode, boolean strict) {
         StandardMessage dlrMsg = new StandardMessage();
-        dlrMsg.serial = state.getGatewayMsgId();
+        dlrMsg.serial = state.getSourceId();
         dlrMsg.from = state.getDestAddr();
         dlrMsg.to = state.getSourceAddr();
         dlrMsg.body = body;

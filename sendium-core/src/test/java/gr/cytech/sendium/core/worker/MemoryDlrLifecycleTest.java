@@ -34,7 +34,7 @@ class MemoryDlrLifecycleTest {
         var duplicate = reserve(owner);
         // Receipt return IDs intentionally omit the separately accepted duplicate.
         state.setReassembledParts(List.of(a.value().toString(), b.value().toString()));
-        owner.associateExecution(state.getGatewayMsgId(), Set.of(a, b, duplicate));
+        owner.associateExecution(state.getSourceId(), Set.of(a, b, duplicate));
         try (var storage = storage(owner, clock)) {
             for (int i = 0; i < 4; i++) {
                 storage.recordProviderAccepted(state, "P", "part-" + i);
@@ -43,8 +43,8 @@ class MemoryDlrLifecycleTest {
             owner.releaseOutbound(Set.of(a, b, duplicate));
             assertThat(owner.usedCapacity()).isEqualTo(3);
             storage.resolveDlr("P", "part-0", MessageState.MessageStatus.DELIVERED, 1, "0").orElseThrow();
-            storage.startDeliveryAttempt(state.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
-            assertThat(storage.completeDelivery(state.getGatewayMsgId(), 1)).isTrue();
+            storage.startDeliveryAttempt(state.getSourceId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
+            assertThat(storage.completeDelivery(state.getSourceId(), 1)).isTrue();
             assertThat(owner.usedCapacity()).isZero();
         }
     }
@@ -60,10 +60,10 @@ class MemoryDlrLifecycleTest {
                     StandardMessage.DLR_STAT_ACCEPTD, "0")).isEmpty();
             assertThat(storage.resolveDlr("P", "first", MessageState.MessageStatus.DELIVERED, 1, "0")).isPresent();
             assertThat(storage.resolveDlr("P", "second", MessageState.MessageStatus.FAILED, 2, "1")).isEmpty();
-            assertThat(storage.getState(state.getGatewayMsgId()).orElseThrow().getStatus())
+            assertThat(storage.getState(state.getSourceId()).orElseThrow().getStatus())
                     .isEqualTo(MessageState.MessageStatus.DELIVERED);
             storage.recordProviderAccepted(state, "P", "late");
-            assertThat(storage.getState(state.getGatewayMsgId()).orElseThrow().getStatus())
+            assertThat(storage.getState(state.getSourceId()).orElseThrow().getStatus())
                     .isEqualTo(MessageState.MessageStatus.DELIVERED);
             assertThat(storage.resolveDlr("P", "late", MessageState.MessageStatus.FAILED, 2, "1")).isEmpty();
         }
@@ -76,10 +76,10 @@ class MemoryDlrLifecycleTest {
         try (var storage = storage(owner, clock)) {
             pending(storage, state);
             storage.claimDueHttpDeliveries(1);
-            storage.completeDelivery(state.getGatewayMsgId(), 1);
+            storage.completeDelivery(state.getSourceId(), 1);
             assertThat(owner.usedCapacity()).isEqualTo(1);
             storage.recordProviderAccepted(state, "P", "late");
-            assertThat(storage.getState(state.getGatewayMsgId())).isEmpty();
+            assertThat(storage.getState(state.getSourceId())).isEmpty();
             assertThat(owner.usedCapacity()).isEqualTo(1);
             owner.releaseOutbound(Set.of(source));
             owner.releaseOutbound(Set.of(source));
@@ -98,7 +98,7 @@ class MemoryDlrLifecycleTest {
         assertThat(owner.usedCapacity()).isZero();
         assertThatThrownBy(storage::verifyAvailable).isInstanceOf(DlrStorageException.class);
         try (var recreated = storage(new MemoryDlrReservations(3), clock)) {
-            assertThat(recreated.getState(state.getGatewayMsgId())).isEmpty();
+            assertThat(recreated.getState(state.getSourceId())).isEmpty();
             assertThat(recreated.listPendingSmppDeliveries("system")).isEmpty();
             assertThat(recreated.resolveDlr("P", "old", MessageState.MessageStatus.DELIVERED, 1, "0")).isEmpty();
         }
@@ -112,9 +112,9 @@ class MemoryDlrLifecycleTest {
                     .isInstanceOf(DlrStorageException.class);
             var source = associate(owner, state);
             var other = reserve(owner);
-            assertThatThrownBy(() -> owner.associateExecution(state.getGatewayMsgId(), Set.of(other)))
+            assertThatThrownBy(() -> owner.associateExecution(state.getSourceId(), Set.of(other)))
                     .isInstanceOf(DlrStorageException.class);
-            owner.associateExecution(state.getGatewayMsgId(), Set.of(source));
+            owner.associateExecution(state.getSourceId(), Set.of(source));
             assertThat(owner.usedCapacity()).isEqualTo(2);
         }
     }
@@ -127,10 +127,10 @@ class MemoryDlrLifecycleTest {
         try (var storage = storage(owner, clock)) {
             storage.recordProviderAccepted(state, "P", "id");
             state.setReassembledParts(List.of("mutated"));
-            var copy = storage.getState(state.getGatewayMsgId()).orElseThrow();
+            var copy = storage.getState(state.getSourceId()).orElseThrow();
             copy.setDeliveryAttemptCount(99);
             copy.setStatus(MessageState.MessageStatus.FAILED);
-            assertThat(storage.getState(state.getGatewayMsgId())).get().satisfies(actual -> {
+            assertThat(storage.getState(state.getSourceId())).get().satisfies(actual -> {
                 assertThat(actual.getDeliveryAttemptCount()).isZero();
                 assertThat(actual.getReassembledParts()).containsExactly("first");
                 assertThat(actual.getStatus()).isEqualTo(MessageState.MessageStatus.SENT);
@@ -159,7 +159,7 @@ class MemoryDlrLifecycleTest {
             var b = second.get(5, TimeUnit.SECONDS);
             assertThat((a.isPresent() ? 1 : 0) + (b.isPresent() ? 1 : 0)).isEqualTo(1);
             var winner = a.orElseGet(b::orElseThrow);
-            assertThat(storage.getState(state.getGatewayMsgId()).orElseThrow().getStatus()).isEqualTo(winner.getStatus());
+            assertThat(storage.getState(state.getSourceId()).orElseThrow().getStatus()).isEqualTo(winner.getStatus());
         }
     }
 
@@ -175,7 +175,7 @@ class MemoryDlrLifecycleTest {
             assertThat(storage.readMetricSnapshot(1, Duration.ofSeconds(1)))
                     .contains(new DlrStorageBackend.ReceiptCounts(0, 1, 0));
             storage.claimDueHttpDeliveries(1);
-            storage.failDelivery(state.getGatewayMsgId(), 1, "failure");
+            storage.failDelivery(state.getSourceId(), 1, "failure");
             assertThat(storage.readMetricSnapshot(1, Duration.ofSeconds(1)))
                     .contains(new DlrStorageBackend.ReceiptCounts(0, 0, 1));
             owner.releaseOutbound(Set.of(source));
@@ -197,16 +197,16 @@ class MemoryDlrLifecycleTest {
             clock.set(10);
             storage.recordProviderAccepted(b, "P", "reused");
             owner.releaseOutbound(Set.of(sourceA));
-            assertThat(storage.getState(a.getGatewayMsgId())).get().satisfies(previous -> {
+            assertThat(storage.getState(a.getSourceId())).get().satisfies(previous -> {
                 assertThat(previous.getProviderName()).isNull();
                 assertThat(previous.getProviderMessageId()).isNull();
             });
             clock.set(100);
             storage.cleanup(10);
-            assertThat(storage.getState(a.getGatewayMsgId())).isEmpty();
+            assertThat(storage.getState(a.getSourceId())).isEmpty();
             assertThat(owner.usedCapacity()).isEqualTo(1);
             assertThat(storage.resolveDlr("P", "reused", MessageState.MessageStatus.DELIVERED, 1, "0"))
-                    .get().extracting(MessageState::getGatewayMsgId).isEqualTo(b.getGatewayMsgId());
+                    .get().extracting(MessageState::getSourceId).isEqualTo(b.getSourceId());
         }
     }
 

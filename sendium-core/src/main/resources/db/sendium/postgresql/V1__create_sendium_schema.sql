@@ -10,7 +10,7 @@ $$;
 CREATE SCHEMA IF NOT EXISTS sendium;
 
 CREATE TABLE sendium.dlr_message (
-    gateway_message_id UUID PRIMARY KEY,
+    source_id UUID PRIMARY KEY,
     account_id TEXT,
     system_id TEXT,
     source_address TEXT,
@@ -79,7 +79,7 @@ CREATE INDEX dlr_message_smpp_replay_idx
 CREATE TABLE sendium.provider_correlation (
     provider_name TEXT NOT NULL,
     provider_message_id TEXT NOT NULL,
-    gateway_message_id UUID NOT NULL,
+    source_id UUID NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (provider_name, provider_message_id),
     CONSTRAINT provider_correlation_provider_name_not_blank
@@ -87,16 +87,16 @@ CREATE TABLE sendium.provider_correlation (
     CONSTRAINT provider_correlation_provider_message_id_not_blank
         CHECK (provider_message_id !~ '^[[:space:]]*$'),
     CONSTRAINT provider_correlation_message_fk
-        FOREIGN KEY (gateway_message_id)
-        REFERENCES sendium.dlr_message (gateway_message_id)
+        FOREIGN KEY (source_id)
+        REFERENCES sendium.dlr_message (source_id)
         ON DELETE CASCADE
 );
 
 CREATE INDEX provider_correlation_created_at_idx
     ON sendium.provider_correlation (created_at);
 
-CREATE INDEX provider_correlation_gateway_message_idx
-    ON sendium.provider_correlation (gateway_message_id);
+CREATE INDEX provider_correlation_source_idx
+    ON sendium.provider_correlation (source_id);
 
 CREATE TABLE sendium.message_source (
     source_id UUID PRIMARY KEY,

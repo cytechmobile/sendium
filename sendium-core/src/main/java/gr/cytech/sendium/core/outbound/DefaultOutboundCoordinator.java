@@ -698,10 +698,10 @@ public final class DefaultOutboundCoordinator<M extends StandardMessage> impleme
             String destination = context.routedExecution.destination;
             if (context.blockedReason != blocked.blockReason() && blockedDestinations.get(destination) != blocked.blockReason()) {
                 if (blocked.blockReason() == OutboundDlrPolicy.BlockReason.DISABLED) {
-                    logger.warn("dlrProvider|blocked|executionId:{}|gatewayMsgId:{}|reason:disabled|action:enableDlrHandling",
+                    logger.warn("dlrProvider|blocked|executionId:{}|sourceId:{}|reason:disabled|action:enableDlrHandling",
                             context.id.value(), MessageTrace.value(message.serial));
                 } else {
-                    logger.warn("dlrProvider|blocked|executionId:{}|gatewayMsgId:{}|reason:{}|requiredSources:{}|maxTrackedSubmissions:{}|action:{}",
+                    logger.warn("dlrProvider|blocked|executionId:{}|sourceId:{}|reason:{}|requiredSources:{}|maxTrackedSubmissions:{}|action:{}",
                             context.id.value(), MessageTrace.value(message.serial), blocked.blockReason(),
                             blocked.required(), blocked.maximum(),
                             blocked.blockReason() == OutboundDlrPolicy.BlockReason.MAXIMUM_TOO_SMALL ?

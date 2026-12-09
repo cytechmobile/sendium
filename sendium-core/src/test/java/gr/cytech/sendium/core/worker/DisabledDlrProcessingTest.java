@@ -45,7 +45,7 @@ public class DisabledDlrProcessingTest {
             assertThat(processor.submit(new ProviderDlrEvent.Receipt("P", "id", MessageState.MessageStatus.DELIVERED, 1, "0"))
                     .toCompletableFuture().join()).isEmpty();
             assertThatThrownBy(() -> storage.recordProviderAccepted(state, "P", "id")).isInstanceOf(DlrStorageException.class);
-            assertThatThrownBy(() -> storage.completeDelivery(state.getGatewayMsgId(), 1)).isInstanceOf(DlrStorageException.class);
+            assertThatThrownBy(() -> storage.completeDelivery(state.getSourceId(), 1)).isInstanceOf(DlrStorageException.class);
             assertThat(storage.meterRegistry.find("sendium.dlr.batch.pending").gauge()).isNull();
             verify(storage, never()).applyProviderBatch(org.mockito.ArgumentMatchers.any());
             var client = mock(HttpClient.class);

@@ -103,9 +103,9 @@ public final class FileDlrRestartSupport {
                         """));
                 case "inspect" -> {
                     try (ResultSet rows = statement.executeQuery("""
-                            SELECT gateway_message_id, delivery_channel, delivery_status, delivery_attempt_count,
+                            SELECT source_id, delivery_channel, delivery_status, delivery_attempt_count,
                                 ifnull(last_delivery_result, '-')
-                            FROM dlr_message ORDER BY gateway_message_id
+                            FROM dlr_message ORDER BY source_id
                             """)) {
                         while (rows.next()) {
                             System.out.println("row:" + rows.getString(1) + "|" + rows.getString(2) + "|" +

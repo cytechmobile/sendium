@@ -127,12 +127,12 @@ public final class MemoryDlrReservations implements OutboundDlrPolicy {
     }
 
     @Override
-    public void prepareProvider(String gatewayMsgId, Set<SourceId> requiredSources) {
-        prepareProvider(gatewayMsgId, requiredSources, Set.of());
+    public void prepareProvider(String sourceId, Set<SourceId> requiredSources) {
+        prepareProvider(sourceId, requiredSources, Set.of());
     }
 
     @Override
-    public void prepareProvider(String gatewayMsgId, Set<SourceId> requiredSources, Set<SourceId> acceptedDlrSources) {
+    public void prepareProvider(String sourceId, Set<SourceId> requiredSources, Set<SourceId> acceptedDlrSources) {
         Set<SourceId> required = Set.copyOf(requiredSources);
         Set<SourceId> accepted = Set.copyOf(acceptedDlrSources);
         if (!required.containsAll(accepted)) {
@@ -141,7 +141,7 @@ public final class MemoryDlrReservations implements OutboundDlrPolicy {
         if (required.isEmpty()) {
             return;
         }
-        String id = gatewayId(gatewayMsgId);
+        String id = canonicalSourceId(sourceId);
         lock.lock();
         try {
             verifyAvailable();
@@ -150,7 +150,7 @@ public final class MemoryDlrReservations implements OutboundDlrPolicy {
             }
             var existing = executions.get(id);
             if (existing != null && !existing.sources.equals(required)) {
-                throw new DlrStorageException("memoryDlrOwnership|error|reason:conflictingSourceSet|gatewayMsgId:" + id);
+                throw new DlrStorageException("memoryDlrOwnership|error|reason:conflictingSourceSet|sourceId:" + id);
             }
             long missing = required.stream().filter(source -> !sources.containsKey(source)).count();
             long recovered = unprotectedAccepted == 0 ? 0 :
@@ -178,8 +178,8 @@ public final class MemoryDlrReservations implements OutboundDlrPolicy {
      * Binds a receipt/execution ID to the coordinator's complete source set, not receipt return IDs.
      * All entries must already be protected; association never silently allocates capacity.
      */
-    public void associateExecution(String gatewayId, Set<SourceId> sourceIds) {
-        String id = gatewayId(gatewayId);
+    public void associateExecution(String sourceId, Set<SourceId> sourceIds) {
+        String id = canonicalSourceId(sourceId);
         Set<SourceId> required = Set.copyOf(sourceIds);
         if (required.isEmpty()) {
             throw new DlrStorageException("memoryDlrOwnership|error|reason:emptySourceSet");
@@ -190,12 +190,12 @@ public final class MemoryDlrReservations implements OutboundDlrPolicy {
             var existing = executions.get(id);
             if (existing != null) {
                 if (!existing.sources.equals(required)) {
-                    throw new DlrStorageException("memoryDlrOwnership|error|reason:conflictingSourceSet|gatewayMsgId:" + id);
+                    throw new DlrStorageException("memoryDlrOwnership|error|reason:conflictingSourceSet|sourceId:" + id);
                 }
                 return;
             }
             if (required.stream().anyMatch(source -> !sources.containsKey(source))) {
-                throw new DlrStorageException("memoryDlrOwnership|error|reason:missingReservation|gatewayMsgId:" + id);
+                throw new DlrStorageException("memoryDlrOwnership|error|reason:missingReservation|sourceId:" + id);
             }
             var execution = new Execution(id, required);
             executions.put(id, execution);
@@ -260,7 +260,7 @@ public final class MemoryDlrReservations implements OutboundDlrPolicy {
     Execution execution(String id) {
         var execution = executions.get(id);
         if (execution == null) {
-            throw new DlrStorageException("memoryDlrOwnership|error|reason:missingExecution|gatewayMsgId:" + id);
+            throw new DlrStorageException("memoryDlrOwnership|error|reason:missingExecution|sourceId:" + id);
         }
         return execution;
     }
@@ -308,11 +308,11 @@ public final class MemoryDlrReservations implements OutboundDlrPolicy {
         failure = null;
     }
 
-    static String gatewayId(String value) {
+    static String canonicalSourceId(String value) {
         try {
             return UUID.fromString(Objects.requireNonNull(value)).toString();
         } catch (IllegalArgumentException | NullPointerException failure) {
-            throw new DlrStorageException("memoryDlr|error|reason:invalidGatewayId", failure);
+            throw new DlrStorageException("memoryDlr|error|reason:invalidSourceId", failure);
         }
     }
 

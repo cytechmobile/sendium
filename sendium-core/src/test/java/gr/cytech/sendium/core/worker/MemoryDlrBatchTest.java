@@ -31,9 +31,9 @@ class MemoryDlrBatchTest {
             assertThat(results.get(1).failure()).isInstanceOf(DlrStorageException.class);
             assertThat(results.get(2).failure()).isNull();
             assertThat(results.get(3).failure()).isNull();
-            assertThat(storage.getState(a.getGatewayMsgId())).isPresent();
-            assertThat(storage.getState(invalid.getGatewayMsgId())).isEmpty();
-            assertThat(storage.getState(c.getGatewayMsgId())).isPresent();
+            assertThat(storage.getState(a.getSourceId())).isPresent();
+            assertThat(storage.getState(invalid.getSourceId())).isEmpty();
+            assertThat(storage.getState(c.getSourceId())).isPresent();
             assertThat(owner.usedCapacity()).isEqualTo(3);
             assertThat(storage.applyProviderBatch(List.of(
                     new ProviderDlrEvent.Receipt("P", "b", MessageState.MessageStatus.DELIVERED, 1, "0")))
@@ -53,7 +53,7 @@ class MemoryDlrBatchTest {
             assertThat(result.getProviderMessageId()).isNull();
             assertThat(result.getLastDeliveryResult()).isEqualTo("provider_rejected");
             assertThat(storage.recordProviderRejected(state, "P", null, 2, "99")).isEmpty();
-            assertThat(storage.getState(state.getGatewayMsgId()).orElseThrow().getErrorCode()).isEqualTo("22");
+            assertThat(storage.getState(state.getSourceId()).orElseThrow().getErrorCode()).isEqualTo("22");
         }
     }
 }

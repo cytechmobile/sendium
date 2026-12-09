@@ -38,7 +38,7 @@ final class MemoryDlrTestSupport {
 
     static SourceId associate(MemoryDlrReservations owner, MessageState state) {
         var source = reserve(owner);
-        owner.associateExecution(state.getGatewayMsgId(), Set.of(source));
+        owner.associateExecution(state.getSourceId(), Set.of(source));
         return source;
     }
 
