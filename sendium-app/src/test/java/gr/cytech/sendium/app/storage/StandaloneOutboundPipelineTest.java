@@ -34,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -111,14 +112,25 @@ class StandaloneOutboundPipelineTest {
             when(worker.isKeepOnRunning()).thenReturn(true);
             when(worker.acceptsMessages()).thenReturn(true);
             when(worker.getThreadCount()).thenReturn(1);
-            when(worker.submitPrepared(any(), any(), anyBoolean())).thenAnswer(invocation -> {
-                message = invocation.getArgument(0);
-                calls.incrementAndGet();
-                var submission = mock(CoordinatedSmppSubmission.class);
-                when(submission.completion()).thenReturn(handoff);
-                submitted.countDown();
-                return submission;
+            // Configure both overloads before the outbound thread starts using the mock.
+            when(worker.submitPrepared(any(), any(), anyBoolean())).thenAnswer(invocation ->
+                    recordSubmission(invocation.getArgument(0)));
+            when(worker.submitPrepared(any(), any(), anyBoolean(), any())).thenAnswer(invocation -> {
+                StandardMessage prepared = invocation.getArgument(0);
+                Consumer<StandardMessage> beforeSend = invocation.getArgument(3);
+                beforeSend.accept(prepared);
+                return recordSubmission(prepared);
             });
+        }
+
+        @SuppressWarnings("unchecked")
+        private CoordinatedSmppSubmission<StandardMessage> recordSubmission(StandardMessage prepared) {
+            message = prepared;
+            calls.incrementAndGet();
+            var submission = mock(CoordinatedSmppSubmission.class);
+            when(submission.completion()).thenReturn(handoff);
+            submitted.countDown();
+            return submission;
         }
 
         @Override

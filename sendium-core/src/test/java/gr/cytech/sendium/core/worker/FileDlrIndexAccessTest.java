@@ -38,11 +38,11 @@ class FileDlrIndexAccessTest {
             MessageState smpp = pending(storage, smppState("target-system"));
             MessageState http = pending(storage, httpState());
 
-            assertThat(storage.correlationOwner("target", "X")).contains(waiting.getGatewayMsgId());
-            assertThat(storage.listPendingSmppDeliveries("target-system")).extracting(MessageState::getGatewayMsgId)
-                    .containsExactly(smpp.getGatewayMsgId());
-            assertThat(storage.claimDueHttpDeliveries(10)).extracting(MessageState::getGatewayMsgId)
-                    .containsExactly(http.getGatewayMsgId());
+            assertThat(storage.correlationOwner("target", "X")).contains(waiting.getSourceId());
+            assertThat(storage.listPendingSmppDeliveries("target-system")).extracting(MessageState::getSourceId)
+                    .containsExactly(smpp.getSourceId());
+            assertThat(storage.claimDueHttpDeliveries(10)).extracting(MessageState::getSourceId)
+                    .containsExactly(http.getSourceId());
         }
 
         try (Connection connection = raw(root)) {
@@ -59,7 +59,7 @@ class FileDlrIndexAccessTest {
         try (Connection connection = raw(root)) {
             connection.setAutoCommit(false);
             try (PreparedStatement message = connection.prepareStatement("""
-                    INSERT INTO dlr_message (gateway_message_id, system_id, provider_name, provider_message_id,
+                    INSERT INTO dlr_message (source_id, system_id, provider_name, provider_message_id,
                         forward_dlr_url, http_callback_format, dlr_mask, provider_status, delivery_channel,
                         delivery_status, next_attempt_at, resolved_at, created_at, updated_at)
                     VALUES (?, ?, ?, ?, 'https://unrelated.test', 'KANNEL_GET', 3, ?, ?, ?, ?, ?, 1, 1)

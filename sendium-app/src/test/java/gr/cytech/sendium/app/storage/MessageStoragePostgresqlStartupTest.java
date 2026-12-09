@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 class MessageStoragePostgresqlStartupTest {
     @RegisterExtension
-    static final QuarkusExtensionTest APP = MessageStorageStartupSupport.rejected("postgresql", "postgresql", "postgresql");
+    static final QuarkusExtensionTest APP = MessageStorageStartupSupport.rejected("postgresql", "file", "postgresql");
 
     @Test
     void startupMustFailBeforeAdmission() {

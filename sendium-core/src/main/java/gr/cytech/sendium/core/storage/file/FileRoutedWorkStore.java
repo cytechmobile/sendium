@@ -3,10 +3,9 @@ package gr.cytech.sendium.core.storage.file;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Completed;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.RoutedWorkStore;
 import gr.cytech.sendium.core.storage.file.RoutedRecordCodec.StoredWork;
@@ -21,7 +20,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -37,9 +35,9 @@ public final class FileRoutedWorkStore implements RoutedWorkStore<StandardMessag
     private final int prefetch;
     private final MeterRegistry metrics;
     private final Map<String, Timer> timers = new ConcurrentHashMap<>();
-    private final Map<WorkId, Entry> active = new HashMap<>();
+    private final Map<ExecutionId, Entry> active = new HashMap<>();
     private final Map<String, ArrayDeque<Entry>> ready = new HashMap<>();
-    private final Map<String, WorkId> cursors = new HashMap<>();
+    private final Map<String, ExecutionId> cursors = new HashMap<>();
     private PendingSpool spool;
     private State state = State.NEW;
 
@@ -114,7 +112,7 @@ public final class FileRoutedWorkStore implements RoutedWorkStore<StandardMessag
         pending.selectionLock().lock();
         try {
             requireReady();
-            Optional<StoredWork> found = spool.routedForSelection(assignment.selection());
+            Optional<StoredWork> found = spool.findRouted(assignment.id());
             if (found.isPresent()) {
                 StoredWork existing = found.orElseThrow();
                 if (!existing.sources().equals(assignment.sources()) || !existing.work().destination().equals(assignment.destination().name())) {
@@ -130,7 +128,7 @@ public final class FileRoutedWorkStore implements RoutedWorkStore<StandardMessag
             if (spool.routedCount() >= capacity) {
                 throw new OutboundStorageException(Role.ROUTED_WORK, CAPACITY_EXCEEDED, "routedAdmission|error|reason:capacityReached");
             }
-            var work = new Routed<>(new WorkId(UUID.randomUUID()), assignment.selection(), assignment.destination().name(),
+            var work = new Routed<>(assignment.id(), assignment.destination().name(),
                     pending.snapshot(assignment.destination().message(), Role.ROUTED_WORK));
             spool.publishRouted(new StoredWork(work, assignment.sources()));
             pending.selectionChanged().signalAll();
@@ -240,11 +238,11 @@ public final class FileRoutedWorkStore implements RoutedWorkStore<StandardMessag
     }
 
     @Override
-    public Completed complete(WorkId id) {
+    public Completed complete(ExecutionId id) {
         return measured("routed_complete", () -> completeWork(id));
     }
 
-    private Completed completeWork(WorkId id) {
+    private Completed completeWork(ExecutionId id) {
         Objects.requireNonNull(id, "id");
         pending.selectionLock().lock();
         try {
@@ -267,7 +265,7 @@ public final class FileRoutedWorkStore implements RoutedWorkStore<StandardMessag
     }
 
     /** Bounded recovery enumeration; call complete(id) to obtain the retained source-cleanup ownership. */
-    public List<WorkId> terminalWorkAfter(WorkId afterExclusive, int limit) {
+    public List<ExecutionId> terminalWorkAfter(ExecutionId afterExclusive, int limit) {
         if (limit <= 0) {
             throw new IllegalArgumentException("routedRecovery|error|reason:nonPositivePageLimit");
         }
@@ -281,7 +279,7 @@ public final class FileRoutedWorkStore implements RoutedWorkStore<StandardMessag
     }
 
     /** Resolve cleanup ownership only for a requested execution, without hydrating the backlog. */
-    public Set<SourceId> sourcesFor(WorkId id) {
+    public Set<SourceId> sourcesFor(ExecutionId id) {
         Objects.requireNonNull(id, "id");
         pending.selectionLock().lock();
         try {
@@ -293,19 +291,19 @@ public final class FileRoutedWorkStore implements RoutedWorkStore<StandardMessag
     }
 
     @Override
-    public void forget(SelectionId selection) {
+    public void forget(ExecutionId selection) {
         measured("routed_forget", () -> {
             forgetSelection(selection);
             return null;
         });
     }
 
-    private void forgetSelection(SelectionId selection) {
+    private void forgetSelection(ExecutionId selection) {
         Objects.requireNonNull(selection, "selection");
         pending.selectionLock().lock();
         try {
             requireReady();
-            Optional<StoredWork> found = spool.routedForSelection(selection);
+            Optional<StoredWork> found = spool.findRouted(selection);
             if (found.isEmpty()) {
                 return;
             }
@@ -335,7 +333,7 @@ public final class FileRoutedWorkStore implements RoutedWorkStore<StandardMessag
             cursors.remove(destination);
             candidates = spool.routedCandidatesAfter(destination, null, space);
         }
-        for (WorkId id : candidates) {
+        for (ExecutionId id : candidates) {
             StoredWork record = spool.routedWork(id);
             if (!record.work().destination().equals(destination)) {
                 state = State.FAILED;
@@ -350,7 +348,7 @@ public final class FileRoutedWorkStore implements RoutedWorkStore<StandardMessag
     }
 
     private Routed<StandardMessage> projection(Routed<StandardMessage> work, StandardMessage message) {
-        return new Routed<>(work.id(), work.selection(), work.destination(), pending.snapshot(message, Role.ROUTED_WORK));
+        return new Routed<>(work.id(), work.destination(), pending.snapshot(message, Role.ROUTED_WORK));
     }
 
     private void requireReady() {

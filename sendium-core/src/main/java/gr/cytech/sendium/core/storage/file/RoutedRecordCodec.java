@@ -2,10 +2,9 @@ package gr.cytech.sendium.core.storage.file;
 
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Completed;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.pending.PendingMessageData;
 import tools.jackson.core.JacksonException;
@@ -28,12 +27,13 @@ import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.UNS
 
 /** Immutable routing-time payload and a separate final processing fact, never provider-part checkpoints. */
 final class RoutedRecordCodec {
+    private static final int SCHEMA_VERSION = 2;
     private final ObjectMapper mapper = CBORMapper.builder(CBORFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(256).build()).build()).build();
 
     byte[] encode(StoredWork record) {
-        ObjectNode node = identity(record.work().id(), record.work().selection(), record.sources());
+        ObjectNode node = identity(record.work().id(), record.sources());
         node.put("destination", record.work().destination());
         node.set("message", PendingMessageData.capture(record.work().message()).toNode());
         return bytes(node);
@@ -41,16 +41,15 @@ final class RoutedRecordCodec {
 
     StoredWork decode(byte[] bytes) {
         try {
-            JsonNode node = envelope(bytes, 6);
-            final WorkId id = new WorkId(uuid(node.required("workId")));
-            final SelectionId selection = new SelectionId(uuid(node.required("selectionId")));
+            JsonNode node = envelope(bytes, 5);
+            final ExecutionId id = new ExecutionId(uuid(node.required("executionId")));
             Set<SourceId> sources = sources(node.required("sources"));
             JsonNode destination = node.required("destination");
             if (!destination.isTextual() || destination.textValue().isBlank()) {
                 throw invalid(null);
             }
             StandardMessage message = PendingMessageData.fromNode(node.required("message")).restore();
-            return new StoredWork(new Routed<>(id, selection, destination.textValue(), message), sources);
+            return new StoredWork(new Routed<>(id, destination.textValue(), message), sources);
         } catch (IllegalArgumentException failure) {
             throw invalid(failure);
         } catch (OutboundStorageException failure) {
@@ -59,24 +58,22 @@ final class RoutedRecordCodec {
     }
 
     byte[] encodeTerminal(Terminal terminal) {
-        return bytes(identity(terminal.id(), terminal.selection(), terminal.sources()));
+        return bytes(identity(terminal.id(), terminal.sources()));
     }
 
     Terminal decodeTerminal(byte[] bytes) {
-        JsonNode node = envelope(bytes, 4);
+        JsonNode node = envelope(bytes, 3);
         try {
-            return new Terminal(new WorkId(uuid(node.required("workId"))),
-                    new SelectionId(uuid(node.required("selectionId"))), sources(node.required("sources")));
+            return new Terminal(new ExecutionId(uuid(node.required("executionId"))), sources(node.required("sources")));
         } catch (IllegalArgumentException failure) {
             throw invalid(failure);
         }
     }
 
-    private ObjectNode identity(WorkId id, SelectionId selection, Set<SourceId> sources) {
+    private ObjectNode identity(ExecutionId id, Set<SourceId> sources) {
         ObjectNode node = mapper.createObjectNode();
-        node.put("schemaVersion", 1);
-        node.put("workId", id.value().toString());
-        node.put("selectionId", selection.value().toString());
+        node.put("schemaVersion", SCHEMA_VERSION);
+        node.put("executionId", id.value().toString());
         var array = node.putArray("sources");
         sources.stream().map(SourceId::value).sorted().forEach(source -> array.add(source.toString()));
         return node;
@@ -96,15 +93,18 @@ final class RoutedRecordCodec {
         }
         try (var parser = mapper.createParser(bytes)) {
             JsonNode node = mapper.readTree(parser);
-            if (node == null || !node.isObject() || node.size() != fields || parser.nextToken() != null) {
+            if (node == null || !node.isObject() || parser.nextToken() != null) {
                 throw invalid(null);
             }
             JsonNode version = node.required("schemaVersion");
             if (!version.isIntegralNumber() || !version.canConvertToInt() || version.intValue() <= 0) {
                 throw invalid(null);
             }
-            if (version.intValue() != 1) {
+            if (version.intValue() != SCHEMA_VERSION) {
                 throw new OutboundStorageException(ROUTED_WORK, UNSUPPORTED, "routedRecovery|error|reason:unsupportedVersion");
+            }
+            if (node.size() != fields) {
+                throw invalid(null);
             }
             return node;
         } catch (JacksonException | IllegalArgumentException failure) {
@@ -150,14 +150,13 @@ final class RoutedRecordCodec {
         }
 
         Terminal terminal() {
-            return new Terminal(work.id(), work.selection(), sources);
+            return new Terminal(work.id(), sources);
         }
     }
 
-    record Terminal(WorkId id, SelectionId selection, Set<SourceId> sources) {
+    record Terminal(ExecutionId id, Set<SourceId> sources) {
         Terminal {
             Objects.requireNonNull(id, "id");
-            Objects.requireNonNull(selection, "selection");
             sources = Set.copyOf(sources);
             if (sources.isEmpty()) {
                 throw invalid(null);
@@ -165,7 +164,7 @@ final class RoutedRecordCodec {
         }
 
         Completed completed() {
-            return new Completed(selection, sources);
+            return new Completed(id, sources);
         }
     }
 }

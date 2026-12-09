@@ -5,7 +5,7 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.DefaultOutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.PendingMessageStore;
@@ -17,6 +17,9 @@ import gr.cytech.sendium.core.storage.file.FileSelectedRouterStore;
 import gr.cytech.sendium.core.storage.memory.MemoryPendingMessageStore;
 import gr.cytech.sendium.core.storage.memory.MemoryRoutedWorkStore;
 import gr.cytech.sendium.core.storage.memory.MemorySelectedRouterStore;
+import gr.cytech.sendium.core.storage.postgresql.PostgresqlPendingMessageStore;
+import gr.cytech.sendium.core.storage.postgresql.PostgresqlRoutedWorkStore;
+import gr.cytech.sendium.core.storage.postgresql.PostgresqlSelectedRouterStore;
 import gr.cytech.sendium.core.worker.ManagedDlrStorage;
 import gr.cytech.sendium.core.worker.OutboundProvider;
 import gr.cytech.sendium.external.filter.FilterException;
@@ -25,8 +28,12 @@ import gr.cytech.sendium.routing.OutgoingWorkerManager;
 import gr.cytech.sendium.routing.RoutingLookupResult;
 import gr.cytech.sendium.routing.StandardOutboundDispatch;
 import gr.cytech.sendium.routing.StandardRoutingManager;
+import gr.cytech.sendium.util.MessageTrace;
+import io.agroal.api.AgroalDataSource;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.quarkus.agroal.DataSource;
 import io.quarkus.arc.DefaultBean;
+import io.quarkus.arc.InjectableInstance;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
@@ -55,6 +62,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 /** Standalone-only assembly; importing sendium-core never starts these processors. */
 @ApplicationScoped
@@ -74,15 +82,26 @@ public class StandaloneOutboundPipeline implements HealthCheck {
     private final Object schedulingLock = new Object();
     private boolean stopping;
     private String processorFailure;
-    private final Map<WorkId, StandardOutboundDispatch.ProviderExecution> executions = new ConcurrentHashMap<>();
+    private final Map<ExecutionId, StandardOutboundDispatch.ProviderExecution> executions = new ConcurrentHashMap<>();
 
     // Resolving profile validates the configured backends before constructing or starting any stage.
     @Produces
     @Singleton
     @DefaultBean
     static OutboundCoordinator<StandardMessage> coordinator(MessageStorageProfile profile, Config config, MeterRegistry metrics,
-                                                            Instance<ManagedDlrStorage> dlrStorages) {
-        return coordinator(profile, config, metrics, selectedDlrPolicy(config, dlrStorages));
+                                                            Instance<ManagedDlrStorage> dlrStorages,
+                                                            @DataSource("sendium") InjectableInstance<AgroalDataSource> sources) {
+        javax.sql.DataSource source = null;
+        if ("postgresql".equals(profile.pending())) {
+            if (!sources.getHandle().getBean().isActive() ||
+                    !config.getOptionalValue("quarkus.flyway.sendium.active", Boolean.class).orElse(false) ||
+                    !config.getOptionalValue("quarkus.flyway.sendium.migrate-at-start", Boolean.class).orElse(false)) {
+                throw new IllegalStateException("pendingConfiguration|error|backend:postgresql" +
+                        "|reason:sharedDatasourceOrMigrationInactive|datasource:sendium|fallback:none");
+            }
+            source = sources.get();
+        }
+        return coordinator(profile, config, metrics, selectedDlrPolicy(config, dlrStorages), source);
     }
 
     static OutboundCoordinator<StandardMessage> coordinator(MessageStorageProfile profile, Config config, MeterRegistry metrics) {
@@ -91,6 +110,11 @@ public class StandaloneOutboundPipeline implements HealthCheck {
 
     static OutboundCoordinator<StandardMessage> coordinator(MessageStorageProfile profile, Config config, MeterRegistry metrics,
                                                             OutboundDlrPolicy policy) {
+        return coordinator(profile, config, metrics, policy, null);
+    }
+
+    static OutboundCoordinator<StandardMessage> coordinator(MessageStorageProfile profile, Config config, MeterRegistry metrics,
+                                                            OutboundDlrPolicy policy, javax.sql.DataSource source) {
         int sourceCapacity = positive(config, "pending.capacity", 10000);
         int recoveryBatchSize = positive(config, "selection-batch-size", 100);
         int routerCapacity = positive(config, "router-queue.capacity", 1000);
@@ -102,6 +126,15 @@ public class StandaloneOutboundPipeline implements HealthCheck {
             selected = "file".equals(profile.routerQueue()) ?
                     new FileSelectedRouterStore(filePending, routerCapacity, metrics) :
                     new MemorySelectedRouterStore<>(filePending, routerCapacity);
+        } else if ("postgresql".equals(profile.pending())) {
+            if (source == null) {
+                throw new IllegalStateException("pendingConfiguration|error|reason:missingSharedDatasource|datasource:sendium|fallback:none");
+            }
+            var postgresql = new PostgresqlPendingMessageStore(source, sourceCapacity, Clock.systemUTC(), metrics);
+            pending = postgresql;
+            selected = "postgresql".equals(profile.routerQueue()) ?
+                    new PostgresqlSelectedRouterStore(postgresql, routerCapacity) :
+                    new MemorySelectedRouterStore<>(postgresql, routerCapacity);
         } else {
             var memoryPending = new MemoryPendingMessageStore<StandardMessage>(sourceCapacity, StandaloneMessageSnapshot::copy);
             pending = memoryPending;
@@ -113,6 +146,8 @@ public class StandaloneOutboundPipeline implements HealthCheck {
         RoutedWorkStore<StandardMessage> routed;
         if ("file".equals(profile.routedWork())) {
             routed = new FileRoutedWorkStore((FilePendingMessageStore) pending, sourceCapacity, recoveryBatchSize, metrics);
+        } else if ("postgresql".equals(profile.routedWork())) {
+            routed = new PostgresqlRoutedWorkStore((PostgresqlPendingMessageStore) pending, sourceCapacity, recoveryBatchSize);
         } else {
             var memoryRouted = new MemoryRoutedWorkStore<StandardMessage>(sourceCapacity, StandaloneMessageSnapshot::copy);
             if (metrics != null) {
@@ -213,7 +248,13 @@ public class StandaloneOutboundPipeline implements HealthCheck {
                     break;
                 }
                 try {
-                    if (dispatch.routeSelected(selected.orElseThrow()).isPresent()) {
+                    var item = selected.orElseThrow();
+                    if (MessageTrace.shouldLog(configuration, MessageTrace.EVENT_ROUTED)) {
+                        logger.info("outboundSelection|taken|executionId:{}|sourceIds:{}", item.id().value(),
+                                item.sources().stream().map(source -> source.value().toString()).sorted()
+                                        .collect(Collectors.joining(",")));
+                    }
+                    if (dispatch.routeSelected(item).isPresent()) {
                         progressed = true;
                     }
                 } catch (Exception failure) {
@@ -265,6 +306,9 @@ public class StandaloneOutboundPipeline implements HealthCheck {
         executions.entrySet().removeIf(entry -> {
             var execution = entry.getValue();
             if (execution.isCompletedSuccessfully()) {
+                if (MessageTrace.shouldLog(configuration, MessageTrace.EVENT_OUTBOUND_COMPLETED)) {
+                    logger.info("outboundExecution|complete|executionId:{}", entry.getKey().value());
+                }
                 return true;
             }
             execution.retryPendingHandoffs();

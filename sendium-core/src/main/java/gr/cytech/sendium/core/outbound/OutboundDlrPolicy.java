@@ -25,7 +25,7 @@ public interface OutboundDlrPolicy {
         }
 
         @Override
-        public void prepareProvider(String gatewayMsgId, Set<SourceId> requiredSources) {
+        public void prepareProvider(String sourceId, Set<SourceId> requiredSources) {
             if (!requiredSources.isEmpty()) {
                 throw new Blocked(BlockReason.DISABLED, requiredSources.size(), 0);
             }
@@ -54,7 +54,7 @@ public interface OutboundDlrPolicy {
     }
 
     /** Protects a recovered/filtered execution's required source set atomically before provider I/O. */
-    default void prepareProvider(String gatewayMsgId, Set<SourceId> requiredSources) {
+    default void prepareProvider(String sourceId, Set<SourceId> requiredSources) {
         if (this != UNRESTRICTED && !requiredSources.isEmpty()) {
             throw new OutboundStorageException(OutboundStage.Role.ROUTED_WORK, OutboundStorageException.Reason.UNSUPPORTED,
                     "dlrProvider|error|reason:policyDoesNotProtectProviderWork");
@@ -62,8 +62,8 @@ public interface OutboundDlrPolicy {
     }
 
     /** Original accepted requirements distinguish recovery from newly introduced filter requirements. */
-    default void prepareProvider(String gatewayMsgId, Set<SourceId> requiredSources, Set<SourceId> acceptedDlrSources) {
-        prepareProvider(gatewayMsgId, requiredSources);
+    default void prepareProvider(String sourceId, Set<SourceId> requiredSources, Set<SourceId> acceptedDlrSources) {
+        prepareProvider(sourceId, requiredSources);
     }
 
     /** Removes outbound ownership only after confirmed terminal handoff and SMS cleanup. */

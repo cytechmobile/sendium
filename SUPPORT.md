@@ -29,7 +29,7 @@ Default `httpapi.log` entries omit request query strings. If your deployment use
 
 SMPP PDU, byte, message, response, and MO diagnostic logs are opt-in because they can contain credentials, phone numbers, and message bodies. Sanitize `log.pdus`, `log.bytes`, `print.msgs`, `print.resps`, and `print.mos` output before sharing it.
 
-For message-path investigations, prefer lifecycle trace lines in `operation|status|field:value` format. `message.trace.mode = necessary` is the default and keeps `submitMessage|accepted`, `submitToProvider|submitted`, `receiveDlr|processed`, and `deliverToClient|sent`; use `message.trace.mode = all` when route/enqueue/response detail is needed. These logs include IDs, message type, account/system context, and delivery state without including phone numbers or message bodies. Correlate using `serial`, `msgId`, and `extrid`, or `gatewayMsgId` and `providerMessageId` where supplied; these fields retain their existing meanings.
+For message-path investigations, prefer lifecycle trace lines in `operation|status|field:value` format. `message.trace.mode = necessary` is the default and keeps `submitMessage|accepted`, `submitToProvider|submitted`, `receiveDlr|processed`, and `deliverToClient|sent`; use `message.trace.mode = all` when route/enqueue/response detail is needed. These logs include IDs, message type, account/system context, and delivery state without including phone numbers or message bodies. In receipt logs, `sourceId` is the original submission ID returned to the client (previously logged as `gatewayMsgId`); `providerMessageId` is the provider's separate ID. Other message traces may also provide `serial`, `msgId`, and `extrid`.
 
 ## Feature Requests
 

@@ -2,9 +2,10 @@ package gr.cytech.sendium.core.outbound;
 
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
+import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.PendingMessageStore;
 import gr.cytech.sendium.core.storage.RoutedWorkStore;
 import gr.cytech.sendium.core.storage.SelectedRouterStore;
@@ -53,6 +54,8 @@ class StageTransitionContractTest {
     void recordFailureRetainsAcceptedSource(String profile) throws Exception {
         try (var fixture = new Fixture(profile, root)) {
             var selected = fixture.select();
+            assertThatThrownBy(() -> fixture.coordinator.complete(selected.id(), CompletableFuture.completedFuture(null)))
+                    .isInstanceOf(OutboundStorageException.class);
             doThrow(new IllegalStateException("injected record failure")).doCallRealMethod()
                     .when(fixture.routed).record(any());
             assertThatThrownBy(() -> fixture.coordinator.recordToRouted(selected, destination(selected)))
@@ -61,6 +64,7 @@ class StageTransitionContractTest {
             assertThat(fixture.coordinator.selectToRouter(1)).isZero();
             verify(fixture.pending, never()).complete(any());
             var recorded = fixture.coordinator.recordToRouted(selected, destination(selected));
+            assertThat(recorded.id()).isEqualTo(selected.id());
             var taken = fixture.coordinator.takeFromRouted("A", Duration.ZERO).orElseThrow();
             assertThat(taken.id()).isEqualTo(recorded.id());
             fixture.coordinator.complete(taken.id(), CompletableFuture.completedFuture(null)).toCompletableFuture().join();
@@ -73,7 +77,7 @@ class StageTransitionContractTest {
     void publishedAssignmentSurvivesMarkFailure(String profile) throws Exception {
         try (var fixture = new Fixture(profile, root)) {
             var selected = fixture.select();
-            var published = new AtomicReference<WorkId>();
+            var published = new AtomicReference<ExecutionId>();
             doAnswer(invocation -> {
                 var recorded = (OutboundWork.Routed<?>) invocation.callRealMethod();
                 published.compareAndSet(null, recorded.id());

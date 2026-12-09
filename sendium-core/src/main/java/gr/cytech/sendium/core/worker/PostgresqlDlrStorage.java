@@ -32,7 +32,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
     private static final Logger logger = LoggerFactory.getLogger(PostgresqlDlrStorage.class);
     private static final String SCHEMA_PROBE_SQL = """
             SELECT 1
-            FROM sendium_dlr.dlr_message
+            FROM sendium.dlr_message
             WHERE FALSE
             """;
 
@@ -41,11 +41,11 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
     private static final int MAX_DELIVERY_BATCH_SIZE = 1_000;
     private static final int MAX_BATCH_ATTEMPTS = 3;
     private static final String METRIC_SNAPSHOT_SQL = """
-            SELECT delivery_status FROM sendium_dlr.dlr_message LIMIT ?
+            SELECT delivery_status FROM sendium.dlr_message LIMIT ?
             """;
 
     private static final String STATE_COLUMNS = """
-            gateway_message_id, account_id, system_id, source_address, destination_address,
+            source_id, account_id, system_id, source_address, destination_address,
             provider_name, provider_message_id, forward_dlr_url, reassembled_parts, provider_status,
             dlr_state, error_code, delivery_channel, delivery_status, delivery_attempt_count,
             last_attempt_at, next_attempt_at, last_delivery_result, resolved_at, updated_at, dlr_mask, http_callback_format
@@ -53,13 +53,13 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     private static final String RECORD_PROVIDER_ACCEPTED_SQL = """
             WITH accepted AS (
-                INSERT INTO sendium_dlr.dlr_message
-                    (gateway_message_id, account_id, system_id, source_address, destination_address,
+                INSERT INTO sendium.dlr_message
+                    (source_id, account_id, system_id, source_address, destination_address,
                      provider_name, provider_message_id, forward_dlr_url, reassembled_parts, provider_status,
                      dlr_state, error_code, delivery_channel, delivery_status, delivery_attempt_count,
                      last_attempt_at, next_attempt_at, last_delivery_result, resolved_at, updated_at, dlr_mask, http_callback_format)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (gateway_message_id) DO UPDATE SET
+                ON CONFLICT (source_id) DO UPDATE SET
                     account_id = EXCLUDED.account_id,
                     system_id = EXCLUDED.system_id,
                     source_address = EXCLUDED.source_address,
@@ -73,20 +73,20 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
                     provider_status = EXCLUDED.provider_status,
                     updated_at = EXCLUDED.updated_at
                 WHERE dlr_message.delivery_status = 'WAITING_PROVIDER'
-                RETURNING gateway_message_id
+                RETURNING source_id
             ), saved_correlation AS (
-                INSERT INTO sendium_dlr.provider_correlation
-                    (provider_name, provider_message_id, gateway_message_id)
-                SELECT ?, ?, gateway_message_id FROM accepted
+                INSERT INTO sendium.provider_correlation
+                    (provider_name, provider_message_id, source_id)
+                SELECT ?, ?, source_id FROM accepted
                 ON CONFLICT (provider_name, provider_message_id) DO UPDATE SET
-                    gateway_message_id = EXCLUDED.gateway_message_id,
+                    source_id = EXCLUDED.source_id,
                     created_at = CURRENT_TIMESTAMP
-                RETURNING gateway_message_id
+                RETURNING source_id
             ), cleared_previous_owner AS (
-                UPDATE sendium_dlr.dlr_message
+                UPDATE sendium.dlr_message
                 SET provider_name = NULL, provider_message_id = NULL, updated_at = CURRENT_TIMESTAMP
                 WHERE provider_name = ? AND provider_message_id = ?
-                  AND gateway_message_id <> (SELECT gateway_message_id FROM accepted)
+                  AND source_id <> (SELECT source_id FROM accepted)
                   AND delivery_status = 'WAITING_PROVIDER'
                   AND EXISTS (SELECT 1 FROM saved_correlation)
             )
@@ -94,13 +94,13 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
             """;
 
     private static final String RECORD_PROVIDER_REJECTED_SQL = """
-            INSERT INTO sendium_dlr.dlr_message
-                (gateway_message_id, account_id, system_id, source_address, destination_address,
+            INSERT INTO sendium.dlr_message
+                (source_id, account_id, system_id, source_address, destination_address,
                  provider_name, provider_message_id, forward_dlr_url, reassembled_parts, provider_status,
                  dlr_state, error_code, delivery_channel, delivery_status, delivery_attempt_count,
                  last_attempt_at, next_attempt_at, last_delivery_result, resolved_at, updated_at, dlr_mask, http_callback_format)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (gateway_message_id) DO UPDATE SET
+            ON CONFLICT (source_id) DO UPDATE SET
                 account_id = EXCLUDED.account_id,
                 system_id = EXCLUDED.system_id,
                 source_address = EXCLUDED.source_address,
@@ -128,8 +128,8 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     private static final String LOCK_MESSAGE_SQL = """
             SELECT 1
-            FROM sendium_dlr.dlr_message
-            WHERE gateway_message_id = ?
+            FROM sendium.dlr_message
+            WHERE source_id = ?
             FOR UPDATE
             """;
 
@@ -139,21 +139,21 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     private static final String LOCK_CORRELATED_MESSAGES_SQL = """
             SELECT COUNT(*) FROM (
-                SELECT gateway_message_id
-                FROM sendium_dlr.dlr_message
-                WHERE gateway_message_id = ? OR gateway_message_id = (
-                    SELECT gateway_message_id FROM sendium_dlr.provider_correlation
+                SELECT source_id
+                FROM sendium.dlr_message
+                WHERE source_id = ? OR source_id = (
+                    SELECT source_id FROM sendium.provider_correlation
                     WHERE provider_name = ? AND provider_message_id = ?
                 )
-                ORDER BY gateway_message_id
+                ORDER BY source_id
                 FOR UPDATE
             ) AS locked_messages
             """;
 
     private static final String LOCK_CORRELATION_OWNER_SQL = """
-            SELECT gateway_message_id FROM sendium_dlr.dlr_message
-            WHERE gateway_message_id = (
-                SELECT gateway_message_id FROM sendium_dlr.provider_correlation
+            SELECT source_id FROM sendium.dlr_message
+            WHERE source_id = (
+                SELECT source_id FROM sendium.provider_correlation
                 WHERE provider_name = ? AND provider_message_id = ?
             )
             FOR UPDATE
@@ -169,37 +169,37 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     private static final String LOCK_BATCH_MESSAGES_SQL = """
             SELECT COUNT(*) FROM (
-                SELECT gateway_message_id FROM sendium_dlr.dlr_message
-                WHERE gateway_message_id = ANY(?::uuid[]) OR gateway_message_id IN (
-                    SELECT correlation.gateway_message_id FROM sendium_dlr.provider_correlation correlation
+                SELECT source_id FROM sendium.dlr_message
+                WHERE source_id = ANY(?::uuid[]) OR source_id IN (
+                    SELECT correlation.source_id FROM sendium.provider_correlation correlation
                     JOIN unnest(?::text[], ?::text[]) AS requested(provider_name, provider_message_id)
                       USING (provider_name, provider_message_id)
                 )
-                ORDER BY gateway_message_id FOR UPDATE
+                ORDER BY source_id FOR UPDATE
             ) AS locked_messages
             """;
 
     private static final String BATCH_CORRELATION_OWNERS_SQL = """
-            SELECT correlation.provider_name, correlation.provider_message_id, correlation.gateway_message_id
-            FROM sendium_dlr.provider_correlation correlation
+            SELECT correlation.provider_name, correlation.provider_message_id, correlation.source_id
+            FROM sendium.provider_correlation correlation
             JOIN unnest(?::text[], ?::text[]) AS requested(provider_name, provider_message_id)
               USING (provider_name, provider_message_id)
             """;
 
     private static final String DELETE_CORRELATIONS_SQL = """
-            DELETE FROM sendium_dlr.provider_correlation
-            WHERE gateway_message_id = ?
+            DELETE FROM sendium.provider_correlation
+            WHERE source_id = ?
             """;
 
     private static final String GET_STATE_SQL = """
             SELECT %s
-            FROM sendium_dlr.dlr_message
-            WHERE gateway_message_id = ?
+            FROM sendium.dlr_message
+            WHERE source_id = ?
             """.formatted(STATE_COLUMNS);
 
     private static final String RESOLVE_STATE_SQL = """
             WITH resolved AS (
-                UPDATE sendium_dlr.dlr_message
+                UPDATE sendium.dlr_message
                 SET provider_name = ?,
                     provider_message_id = ?,
                     provider_status = ?,
@@ -209,99 +209,99 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
                     next_attempt_at = CASE WHEN delivery_channel = 'HTTP' THEN CURRENT_TIMESTAMP ELSE NULL END,
                     resolved_at = CURRENT_TIMESTAMP,
                     updated_at = CURRENT_TIMESTAMP
-                WHERE gateway_message_id = ? AND delivery_status = 'WAITING_PROVIDER'
+                WHERE source_id = ? AND delivery_status = 'WAITING_PROVIDER'
                 RETURNING %s
             ), consumed_correlations AS (
-                DELETE FROM sendium_dlr.provider_correlation
-                WHERE gateway_message_id IN (SELECT gateway_message_id FROM resolved)
+                DELETE FROM sendium.provider_correlation
+                WHERE source_id IN (SELECT source_id FROM resolved)
             )
             SELECT %s FROM resolved
             """.formatted(STATE_COLUMNS, STATE_COLUMNS);
 
     private static final String LIST_PENDING_SMPP_SQL = """
             SELECT %s
-            FROM sendium_dlr.dlr_message
+            FROM sendium.dlr_message
             WHERE system_id = ? AND delivery_channel = 'SMPP' AND delivery_status = 'PENDING'
-            ORDER BY resolved_at, created_at, gateway_message_id
+            ORDER BY resolved_at, created_at, source_id
             """.formatted(STATE_COLUMNS);
 
     private static final String CLAIM_DUE_HTTP_SQL = """
             WITH due AS (
-                SELECT gateway_message_id AS due_gateway_message_id
-                FROM sendium_dlr.dlr_message
+                SELECT source_id AS due_gateway_message_id
+                FROM sendium.dlr_message
                 WHERE delivery_channel = 'HTTP' AND delivery_status = 'PENDING'
                   AND next_attempt_at <= CURRENT_TIMESTAMP
                   AND (claimed_until IS NULL OR claimed_until <= CURRENT_TIMESTAMP)
-                ORDER BY next_attempt_at, gateway_message_id
+                ORDER BY next_attempt_at, source_id
                 LIMIT ?
                 FOR UPDATE SKIP LOCKED
             )
-            UPDATE sendium_dlr.dlr_message message
+            UPDATE sendium.dlr_message message
             SET delivery_attempt_count = message.delivery_attempt_count + 1,
                 last_attempt_at = CURRENT_TIMESTAMP,
                 claimed_until = CURRENT_TIMESTAMP + (? * INTERVAL '1 millisecond'),
                 updated_at = CURRENT_TIMESTAMP
             FROM due
-            WHERE message.gateway_message_id = due.due_gateway_message_id
+            WHERE message.source_id = due.due_gateway_message_id
             RETURNING %s
             """.formatted(STATE_COLUMNS);
 
     private static final String START_DELIVERY_SQL = """
-            UPDATE sendium_dlr.dlr_message
+            UPDATE sendium.dlr_message
             SET delivery_attempt_count = delivery_attempt_count + 1,
                 last_attempt_at = CURRENT_TIMESTAMP,
                 claimed_until = CURRENT_TIMESTAMP + (? * INTERVAL '1 millisecond'),
                 updated_at = CURRENT_TIMESTAMP
-            WHERE gateway_message_id = ? AND delivery_channel = ? AND delivery_status = 'PENDING'
+            WHERE source_id = ? AND delivery_channel = ? AND delivery_status = 'PENDING'
               AND (claimed_until IS NULL OR claimed_until <= CURRENT_TIMESTAMP)
             RETURNING %s
             """.formatted(STATE_COLUMNS);
 
     private static final String COMPLETE_DELIVERY_SQL = """
-            DELETE FROM sendium_dlr.dlr_message
-            WHERE gateway_message_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
+            DELETE FROM sendium.dlr_message
+            WHERE source_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
             """;
 
     private static final String RETRY_DELIVERY_SQL = """
-            UPDATE sendium_dlr.dlr_message
+            UPDATE sendium.dlr_message
             SET last_delivery_result = ?, next_attempt_at = ?, claimed_until = NULL,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE gateway_message_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
+            WHERE source_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
             """;
 
     private static final String FAIL_DELIVERY_SQL = """
-            UPDATE sendium_dlr.dlr_message
+            UPDATE sendium.dlr_message
             SET delivery_status = 'FAILED', last_delivery_result = ?, next_attempt_at = NULL, claimed_until = NULL,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE gateway_message_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
+            WHERE source_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
             """;
 
     private static final String FAIL_INVALID_DELIVERY_SQL = """
-            UPDATE sendium_dlr.dlr_message
+            UPDATE sendium.dlr_message
             SET delivery_status = 'FAILED', last_delivery_result = ?, next_attempt_at = NULL, claimed_until = NULL,
                 resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP
-            WHERE gateway_message_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
+            WHERE source_id = ? AND delivery_status = 'PENDING' AND delivery_attempt_count = ?
             """;
 
     private static final String DELETE_EXPIRED_CORRELATIONS_SQL = """
-            DELETE FROM sendium_dlr.provider_correlation
+            DELETE FROM sendium.provider_correlation
             WHERE created_at < CURRENT_TIMESTAMP - INTERVAL '7 days'
             """;
 
     private static final String DELETE_EXPIRED_MESSAGES_SQL = """
             WITH expired_messages AS (
-                SELECT gateway_message_id
-                FROM sendium_dlr.dlr_message
+                SELECT source_id
+                FROM sendium.dlr_message
                 WHERE (delivery_status = 'WAITING_PROVIDER'
                            AND created_at < CURRENT_TIMESTAMP - INTERVAL '7 days')
                    OR (delivery_status IN ('PENDING', 'FAILED')
                            AND resolved_at < CURRENT_TIMESTAMP - INTERVAL '7 days')
-                ORDER BY gateway_message_id
+                ORDER BY source_id
                 FOR UPDATE
             )
-            DELETE FROM sendium_dlr.dlr_message message
+            DELETE FROM sendium.dlr_message message
             USING expired_messages expired
-            WHERE message.gateway_message_id = expired.gateway_message_id
+            WHERE message.source_id = expired.source_id
             """;
 
     private final DataSource dataSource;
@@ -375,21 +375,21 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
         state.setResolvedAt(null);
         state.setTimestamp(System.currentTimeMillis());
         validateState(state);
-        return parseGatewayId(state.getGatewayMsgId());
+        return parseSourceId(state.getSourceId());
     }
 
     @Override
     public void recordProviderAccepted(MessageState state, String providerName, String providerMessageId) {
-        UUID gatewayMessageId = prepareAccepted(state, providerName, providerMessageId);
+        UUID sourceId = prepareAccepted(state, providerName, providerMessageId);
         checkExpiry();
 
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try {
                 lockCorrelation(connection, providerName, providerMessageId);
-                lockCorrelatedMessages(connection, providerName, providerMessageId, gatewayMessageId);
+                lockCorrelatedMessages(connection, providerName, providerMessageId, sourceId);
 
-                if (!persistAccepted(connection, gatewayMessageId, state, providerName, providerMessageId)) {
+                if (!persistAccepted(connection, sourceId, state, providerName, providerMessageId)) {
                     connection.rollback();
                     throw new DlrStorageException("Provider acceptance cannot replace terminal DLR state");
                 }
@@ -427,26 +427,26 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
         state.setResolvedAt(now);
         state.setTimestamp(now);
         validateState(state);
-        return parseGatewayId(state.getGatewayMsgId());
+        return parseSourceId(state.getSourceId());
     }
 
     @Override
     public Optional<MessageState> recordProviderRejected(MessageState state, String providerName,
                                                          String providerMessageId, int dlrState,
                                                          String errorCode) {
-        UUID gatewayMessageId = prepareRejected(state, providerName, providerMessageId, dlrState, errorCode);
+        UUID sourceId = prepareRejected(state, providerName, providerMessageId, dlrState, errorCode);
         checkExpiry();
 
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try {
-                lockMessage(connection, gatewayMessageId);
-                Optional<MessageState> rejected = persistRejected(connection, gatewayMessageId, state);
+                lockMessage(connection, sourceId);
+                Optional<MessageState> rejected = persistRejected(connection, sourceId, state);
                 if (rejected.isEmpty()) {
                     connection.rollback();
                     return Optional.empty();
                 }
-                deleteCorrelations(connection, gatewayMessageId);
+                deleteCorrelations(connection, sourceId);
                 connection.commit();
                 return rejected;
             } catch (SQLException e) {
@@ -529,7 +529,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
         Optional<MessageState> result;
         switch (event) {
             case ProviderDlrEvent.Accepted accepted -> {
-                UUID messageId = parseGatewayId(accepted.message().getGatewayMsgId());
+                UUID messageId = parseSourceId(accepted.message().getSourceId());
                 if (!persistAccepted(connection, messageId, accepted.message(), key.provider(), key.messageId())) {
                     return ProviderDlrEvent.Result.rejectedAcceptance();
                 }
@@ -537,7 +537,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
                 return ProviderDlrEvent.Result.success(Optional.empty());
             }
             case ProviderDlrEvent.Rejected rejected -> {
-                UUID messageId = parseGatewayId(rejected.message().getGatewayMsgId());
+                UUID messageId = parseSourceId(rejected.message().getSourceId());
                 result = persistRejected(connection, messageId, rejected.message());
                 if (result.isPresent()) {
                     deleteCorrelations(connection, messageId);
@@ -626,12 +626,12 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
             connection.setAutoCommit(false);
             try {
                 lockCorrelation(connection, providerName, providerMessageId);
-                Optional<UUID> gatewayMessageId = lockCorrelationOwner(connection, providerName, providerMessageId);
-                if (gatewayMessageId.isEmpty()) {
+                Optional<UUID> sourceId = lockCorrelationOwner(connection, providerName, providerMessageId);
+                if (sourceId.isEmpty()) {
                     connection.rollback();
                     return Optional.empty();
                 }
-                Optional<MessageState> state = resolveState(connection, gatewayMessageId.get(), providerName,
+                Optional<MessageState> state = resolveState(connection, sourceId.get(), providerName,
                         providerMessageId, status, dlrState, errorCode);
                 if (state.isEmpty()) {
                     connection.rollback();
@@ -683,11 +683,11 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
     }
 
     @Override
-    public Optional<MessageState> getState(String gatewayMsgId) {
+    public Optional<MessageState> getState(String sourceId) {
         checkExpiry();
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(GET_STATE_SQL)) {
-            statement.setObject(1, parseGatewayId(gatewayMsgId));
+            statement.setObject(1, parseSourceId(sourceId));
             try (ResultSet resultSet = statement.executeQuery()) {
                 return resultSet.next() ? Optional.of(readState(resultSet)) : Optional.empty();
             }
@@ -720,7 +720,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
     }
 
     @Override
-    public Optional<MessageState> startDeliveryAttempt(String gatewayMsgId,
+    public Optional<MessageState> startDeliveryAttempt(String sourceId,
                                                        MessageState.DeliveryChannel expectedChannel) {
         Objects.requireNonNull(expectedChannel, "expectedChannel");
         if (expectedChannel == MessageState.DeliveryChannel.NONE) {
@@ -730,7 +730,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(START_DELIVERY_SQL)) {
             statement.setLong(1, deliveryClaimDurationMillis);
-            statement.setObject(2, parseGatewayId(gatewayMsgId));
+            statement.setObject(2, parseSourceId(sourceId));
             statement.setString(3, expectedChannel.name());
             try (ResultSet resultSet = statement.executeQuery()) {
                 return resultSet.next() ? Optional.of(readState(resultSet)) : Optional.empty();
@@ -741,37 +741,37 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
     }
 
     @Override
-    public boolean completeDelivery(String gatewayMsgId, int expectedAttempt) {
+    public boolean completeDelivery(String sourceId, int expectedAttempt) {
         return finishAttempt(expectedAttempt, COMPLETE_DELIVERY_SQL,
                 statement -> {
-                    statement.setObject(1, parseGatewayId(gatewayMsgId));
+                    statement.setObject(1, parseSourceId(sourceId));
                     statement.setInt(2, expectedAttempt);
                 }, "complete DLR delivery");
     }
 
     @Override
-    public boolean retryDelivery(String gatewayMsgId, int expectedAttempt, String result, long nextAttemptAt) {
+    public boolean retryDelivery(String sourceId, int expectedAttempt, String result, long nextAttemptAt) {
         return finishAttempt(expectedAttempt, RETRY_DELIVERY_SQL,
                 statement -> {
                     statement.setString(1, normalizeResult(result));
                     statement.setObject(2, toOffsetDateTime(nextAttemptAt));
-                    statement.setObject(3, parseGatewayId(gatewayMsgId));
+                    statement.setObject(3, parseSourceId(sourceId));
                     statement.setInt(4, expectedAttempt);
                 }, "retry DLR delivery");
     }
 
     @Override
-    public boolean failDelivery(String gatewayMsgId, int expectedAttempt, String result) {
+    public boolean failDelivery(String sourceId, int expectedAttempt, String result) {
         return finishAttempt(expectedAttempt, FAIL_DELIVERY_SQL,
                 statement -> {
                     statement.setString(1, normalizeResult(result));
-                    statement.setObject(2, parseGatewayId(gatewayMsgId));
+                    statement.setObject(2, parseSourceId(sourceId));
                     statement.setInt(3, expectedAttempt);
                 }, "fail DLR delivery");
     }
 
     @Override
-    public boolean failInvalidDelivery(String gatewayMsgId, int expectedAttempt, String result) {
+    public boolean failInvalidDelivery(String sourceId, int expectedAttempt, String result) {
         if (expectedAttempt < 1) {
             throw new IllegalArgumentException("Expected attempt must be positive");
         }
@@ -779,7 +779,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(FAIL_INVALID_DELIVERY_SQL)) {
             statement.setString(1, normalizeResult(result));
-            statement.setObject(2, parseGatewayId(gatewayMsgId));
+            statement.setObject(2, parseSourceId(sourceId));
             statement.setInt(3, expectedAttempt);
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
@@ -829,9 +829,9 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
     }
 
     private void lockCorrelatedMessages(Connection connection, String providerName,
-                                        String providerMessageId, UUID gatewayMessageId) throws SQLException {
+                                        String providerMessageId, UUID sourceId) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(LOCK_CORRELATED_MESSAGES_SQL)) {
-            statement.setObject(1, gatewayMessageId);
+            statement.setObject(1, sourceId);
             statement.setString(2, providerName);
             statement.setString(3, providerMessageId);
             statement.execute();
@@ -850,16 +850,16 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
         }
     }
 
-    private boolean lockMessage(Connection connection, UUID gatewayMsgId) throws SQLException {
+    private boolean lockMessage(Connection connection, UUID sourceId) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(LOCK_MESSAGE_SQL)) {
-            statement.setObject(1, gatewayMsgId);
+            statement.setObject(1, sourceId);
             try (ResultSet resultSet = statement.executeQuery()) {
                 return resultSet.next();
             }
         }
     }
 
-    private Optional<MessageState> resolveState(Connection connection, UUID gatewayMessageId,
+    private Optional<MessageState> resolveState(Connection connection, UUID sourceId,
                                                String providerName, String providerMessageId,
                                                MessageState.MessageStatus status, int dlrState,
                                                String errorCode) throws SQLException {
@@ -869,23 +869,23 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
             statement.setString(3, status.name());
             statement.setInt(4, dlrState);
             statement.setString(5, errorCode);
-            statement.setObject(6, gatewayMessageId);
+            statement.setObject(6, sourceId);
             try (ResultSet resultSet = statement.executeQuery()) {
                 return resultSet.next() ? Optional.of(readState(resultSet)) : Optional.empty();
             }
         }
     }
 
-    private void deleteCorrelations(Connection connection, UUID gatewayMessageId) throws SQLException {
+    private void deleteCorrelations(Connection connection, UUID sourceId) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(DELETE_CORRELATIONS_SQL)) {
-            statement.setObject(1, gatewayMessageId);
+            statement.setObject(1, sourceId);
             statement.executeUpdate();
         }
     }
 
-    private void setStateParameters(Connection connection, PreparedStatement statement, UUID gatewayMsgId,
+    private void setStateParameters(Connection connection, PreparedStatement statement, UUID sourceId,
                                     MessageState state) throws SQLException {
-        statement.setObject(1, gatewayMsgId);
+        statement.setObject(1, sourceId);
         statement.setString(2, state.getAccountId());
         statement.setString(3, state.getSystemId());
         statement.setString(4, state.getSourceAddr());
@@ -915,7 +915,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     private MessageState readState(ResultSet resultSet) throws SQLException {
         MessageState state = new MessageState(
-                resultSet.getObject("gateway_message_id", UUID.class).toString(),
+                resultSet.getObject("source_id", UUID.class).toString(),
                 resultSet.getString("account_id"),
                 resultSet.getString("system_id"),
                 resultSet.getString("source_address"),
@@ -1056,11 +1056,11 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
         }
     }
 
-    private UUID parseGatewayId(String gatewayMsgId) {
+    private UUID parseSourceId(String sourceId) {
         try {
-            return UUID.fromString(gatewayMsgId);
+            return UUID.fromString(sourceId);
         } catch (IllegalArgumentException | NullPointerException e) {
-            throw new DlrStorageException("Invalid gateway message ID", e);
+            throw new DlrStorageException("dlrSource|error|reason:invalidSourceId", e);
         }
     }
 

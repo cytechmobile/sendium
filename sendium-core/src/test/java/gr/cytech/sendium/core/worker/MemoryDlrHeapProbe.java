@@ -159,7 +159,7 @@ public final class MemoryDlrHeapProbe {
                     if (size > 1) {
                         state.setReassembledParts(sources.stream().map(source -> source.value().toString()).sorted().toList());
                     }
-                    owner.prepareProvider(state.getGatewayMsgId(), sources);
+                    owner.prepareProvider(state.getSourceId(), sources);
                     // Four IDs model provider splits and a replacement, not four ingress slots.
                     for (int alias = 0; alias < 4; alias++) {
                         storage.recordProviderAccepted(state, "P", providerId(first, alias));
@@ -168,8 +168,8 @@ public final class MemoryDlrHeapProbe {
                         storage.resolveDlr("P", providerId(first, 0), MessageState.MessageStatus.DELIVERED, 1, "0").orElseThrow();
                     }
                     if (bucket == 2) {
-                        var attempt = storage.startDeliveryAttempt(state.getGatewayMsgId(), DeliveryChannel.HTTP).orElseThrow();
-                        check(storage.retryDelivery(state.getGatewayMsgId(), attempt.getDeliveryAttemptCount(),
+                        var attempt = storage.startDeliveryAttempt(state.getSourceId(), DeliveryChannel.HTTP).orElseThrow();
+                        check(storage.retryDelivery(state.getSourceId(), attempt.getDeliveryAttemptCount(),
                                 "syntheticRetry", 30_000), "httpRetry");
                     }
                     owner.releaseOutbound(sources);
@@ -209,7 +209,7 @@ public final class MemoryDlrHeapProbe {
             int first = quarter;
             var sources = sources(first, 1);
             var state = state(first, 1);
-            owner.prepareProvider(state.getGatewayMsgId(), sources);
+            owner.prepareProvider(state.getSourceId(), sources);
             storage.recordProviderAccepted(state, "P", providerId(first, 3));
             check(owner.usedCapacity() == capacity, "replacementAllocatedCapacity");
             owner.releaseOutbound(sources);
@@ -223,7 +223,7 @@ public final class MemoryDlrHeapProbe {
             do {
                 due = storage.claimDueHttpDeliveries(1_000);
                 for (var state : due) {
-                    check(storage.completeDelivery(state.getGatewayMsgId(), state.getDeliveryAttemptCount()), "httpCompletion");
+                    check(storage.completeDelivery(state.getSourceId(), state.getDeliveryAttemptCount()), "httpCompletion");
                     delivered++;
                 }
             } while (!due.isEmpty());

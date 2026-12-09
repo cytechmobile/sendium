@@ -59,7 +59,7 @@ class PendingStorageTests(unittest.TestCase):
                 node = Node(document, root=directory, install=directory, aws=object())
                 for location in ("sendium", "harness", "public"):
                     (node.root / "generated" / location).mkdir(parents=True)
-                write(node.root / "generated/sendium/environment.json", {"SENDIUM_DLR_POSTGRESQL_PASSWORD": "private"})
+                write(node.root / "generated/sendium/environment.json", {"SENDIUM_POSTGRESQL_PASSWORD": "private"})
                 write(node.root / "generated/harness/effective-configuration.json", {"applicationProperties": {}})
                 node.configure_storage()
                 environment = read(node.root / "generated/sendium/environment.json")

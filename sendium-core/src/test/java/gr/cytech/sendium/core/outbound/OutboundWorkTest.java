@@ -4,11 +4,10 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Assignment;
 import gr.cytech.sendium.core.outbound.OutboundWork.Completed;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
@@ -25,7 +24,7 @@ class OutboundWorkTest {
         SourceId first = new SourceId(UUID.randomUUID());
         SourceId second = new SourceId(UUID.randomUUID());
         Set<SourceId> sources = new HashSet<>(Set.of(first, second));
-        SelectionId selection = new SelectionId(UUID.randomUUID());
+        ExecutionId selection = new ExecutionId(UUID.randomUUID());
         var message = new StandardMessage();
         var selected = new Selected<>(selection, sources, message);
         var destination = new Destination<>("provider", message);
@@ -44,7 +43,7 @@ class OutboundWorkTest {
 
     @Test
     void assignmentRequiresSourceOwnershipAndOneNamedDestination() {
-        var selection = new SelectionId(UUID.randomUUID());
+        var selection = new ExecutionId(UUID.randomUUID());
         var sources = Set.of(new SourceId(UUID.randomUUID()));
         var destination = new Destination<>("provider", new StandardMessage());
 
@@ -64,14 +63,14 @@ class OutboundWorkTest {
                 throw new AssertionError("Message contents must not be rendered by storage values");
             }
         };
-        var selection = new SelectionId(UUID.randomUUID());
+        var selection = new ExecutionId(UUID.randomUUID());
         var sources = Set.of(new SourceId(UUID.randomUUID()));
         var destination = new Destination<>("private-endpoint", message);
         var values = List.of(
                 new Selected<>(selection, sources, message),
                 destination,
                 new Assignment<>(selection, sources, destination),
-                new Routed<>(new WorkId(UUID.randomUUID()), selection, destination.name(), message));
+                new Routed<>(selection, destination.name(), message));
 
         for (Object value : values) {
             assertThat(value.toString()).doesNotContain("private-endpoint");

@@ -2,7 +2,7 @@ package gr.cytech.sendium.core.outbound;
 
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.file.FilePendingMessageStore;
 import gr.cytech.sendium.core.storage.file.FileSelectedRouterStore;
@@ -37,7 +37,7 @@ class DurableSelectionRecoveryTest {
     @Test
     void restoresSelectionAndReroutesMemoryDestination() throws Exception {
         var message = message("accepted", null);
-        SelectionId id;
+        ExecutionId id;
         try (var before = coordinator(pending(), CLOCK)) {
             before.start();
             before.accept(source(message), message);
@@ -57,7 +57,7 @@ class DurableSelectionRecoveryTest {
             assertThat(restored.message().body).isEqualTo("accepted");
             after.recordToRouted(restored, new Destination<>("new-provider", restored.message()));
             var work = after.takeFromRouted("new-provider", Duration.ZERO).orElseThrow();
-            assertThat(work.selection()).isEqualTo(id);
+            assertThat(work.id()).isEqualTo(id);
             assertThat(after.selectToRouter(1)).isZero();
             after.complete(work.id(), CompletableFuture.completedFuture(null)).toCompletableFuture().join();
             assertThat(pending.sourcesAfter(null, 1)).isEmpty();
@@ -69,7 +69,7 @@ class DurableSelectionRecoveryTest {
         var first = message("A", "0500037F0201");
         var duplicate = message("duplicate", "0500037F0201");
         var second = message("B", "0500037F0202");
-        SelectionId id;
+        ExecutionId id;
         try (var pending = pending(); var selected = new FileSelectedRouterStore(pending, 2)) {
             pending.open();
             selected.open();
@@ -101,7 +101,7 @@ class DurableSelectionRecoveryTest {
     @Test
     void failedHandoffRetainsDurableSelection() throws Exception {
         var message = message("accepted", null);
-        SelectionId id;
+        ExecutionId id;
         try (var before = coordinator(pending(), CLOCK)) {
             before.start();
             before.accept(source(message), message);
@@ -165,7 +165,7 @@ class DurableSelectionRecoveryTest {
         return new FilePendingMessageStore(root, 32, CLOCK);
     }
 
-    private Path selectedPath(SelectionId id) {
+    private Path selectedPath(ExecutionId id) {
         return root.resolve("selected").resolve(id.value().toString().substring(0, 2)).resolve(id.value() + ".cbor");
     }
 

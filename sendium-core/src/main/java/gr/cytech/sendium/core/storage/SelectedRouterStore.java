@@ -1,8 +1,8 @@
 package gr.cytech.sendium.core.storage;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 
 import java.time.Duration;
 import java.util.Optional;
@@ -42,11 +42,11 @@ public interface SelectedRouterStore<M extends StandardMessage> extends Outbound
      * retains selected state through terminal processing, including for a future durable router
      * combined with memory-backed destinations. It does not complete the pending source.
      */
-    void markRouted(SelectionId selection);
+    void markRouted(ExecutionId selection);
 
     /**
      * Removes selected ownership after terminal processing and pending completion. Idempotent;
      * never use this to signal router dequeue or initial destination dispatch.
      */
-    void complete(SelectionId selection);
+    void complete(ExecutionId selection);
 }

@@ -10,7 +10,7 @@ class MessageStateTest {
     void constructor_SetsAllFields() {
         MessageState state = new MessageState("gw-123", "systemId", "from", "to", null);
 
-        assertEquals("gw-123", state.getGatewayMsgId());
+        assertEquals("gw-123", state.getSourceId());
         assertEquals("systemId", state.getAccountId());
         assertEquals("systemId", state.getSystemId());
         assertEquals("from", state.getSourceAddr());

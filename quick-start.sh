@@ -18,11 +18,11 @@ monitoring_ref=${SENDIUM_MONITORING_REF:-bea3c4a2fdae346d101e4c41a22008e0e202634
 provider=''
 allow_windows_mount=false
 upstream_password_from_environment=${SENDIUM_UPSTREAM_PASSWORD-}
-database_jdbc_url=${SENDIUM_DLR_POSTGRESQL_JDBC_URL-}
-database_username=${SENDIUM_DLR_POSTGRESQL_USERNAME-}
-database_password=${SENDIUM_DLR_POSTGRESQL_PASSWORD-}
+database_jdbc_url=${SENDIUM_POSTGRESQL_JDBC_URL-}
+database_username=${SENDIUM_POSTGRESQL_USERNAME-}
+database_password=${SENDIUM_POSTGRESQL_PASSWORD-}
 unset SENDIUM_UPSTREAM_PASSWORD
-unset SENDIUM_DLR_POSTGRESQL_PASSWORD
+unset SENDIUM_POSTGRESQL_PASSWORD
 unset SENDIUM_LOCAL_POSTGRESQL_PASSWORD
 
 usage() {
@@ -48,8 +48,8 @@ Non-interactive provider configuration:
   and SENDIUM_UPSTREAM_TLS.
 
 External PostgreSQL configuration:
-  Set SENDIUM_DLR_POSTGRESQL_JDBC_URL, SENDIUM_DLR_POSTGRESQL_USERNAME,
-  and SENDIUM_DLR_POSTGRESQL_PASSWORD together. Otherwise Quick Start creates
+  Set SENDIUM_POSTGRESQL_JDBC_URL, SENDIUM_POSTGRESQL_USERNAME,
+  and SENDIUM_POSTGRESQL_PASSWORD together. Otherwise Quick Start creates
   a private PostgreSQL 17 service with a persistent Docker volume.
 
 Monitoring assets:
@@ -434,7 +434,7 @@ if [ "$force" = true ]; then
     if [ -f "$target_dir/.sendium.env" ]; then
         local_database_password=$(sed -n "s/^SENDIUM_LOCAL_POSTGRESQL_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$target_dir/.sendium.env")
         if [ "${#local_database_password}" -ne 64 ] && [ "$existing_bundled_database" = true ]; then
-            local_database_password=$(sed -n "s/^SENDIUM_DLR_POSTGRESQL_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$target_dir/.sendium.env")
+            local_database_password=$(sed -n "s/^SENDIUM_POSTGRESQL_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$target_dir/.sendium.env")
         fi
         if [ "${#local_database_password}" -ne 64 ] && [ "$existing_bundled_database" = true ]; then
             local_database_password=$(sed -n "s/^POSTGRES_PASSWORD='\([0-9a-f][0-9a-f]*\)'$/\1/p" "$target_dir/.sendium.env")
@@ -570,9 +570,9 @@ SENDIUM_HTTP_PASSWORD='$http_password'
 SENDIUM_HTTP_API_KEY='$http_api_key'
 SENDIUM_SMPP_USER='$smpp_user'
 SENDIUM_SMPP_PASSWORD='$smpp_password'
-SENDIUM_DLR_POSTGRESQL_JDBC_URL='$database_jdbc_url'
-SENDIUM_DLR_POSTGRESQL_USERNAME='$database_username'
-SENDIUM_DLR_POSTGRESQL_PASSWORD='$database_password'
+SENDIUM_POSTGRESQL_JDBC_URL='$database_jdbc_url'
+SENDIUM_POSTGRESQL_USERNAME='$database_username'
+SENDIUM_POSTGRESQL_PASSWORD='$database_password'
 EOF
 
 if [ -n "$local_database_password" ]; then

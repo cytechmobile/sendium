@@ -80,14 +80,29 @@ class NativeE2eSmokeTest {
     void retainedVolumeModeCannotClaimMemoryDurability() {
         assertThatThrownBy(() -> NativeE2eSmoke.storageProfile("memory/memory/memory", true))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("SENDIUM_E2E_PENDING_RESTART requires file pending storage");
+                .hasMessage("SENDIUM_E2E_PENDING_RESTART requires durable pending storage");
     }
 
     @Test
     void fileProfileCannotSilentlyRunTheMemorySmoke() {
         assertThatThrownBy(() -> NativeE2eSmoke.storageProfile("file/file/file", false))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("File smoke profiles require SENDIUM_E2E_PENDING_RESTART=true");
+                .hasMessage("Durable smoke profiles require SENDIUM_E2E_PENDING_RESTART=true");
+    }
+
+    @Test
+    void postgresqlPendingUsesTheExplicitRestartProof() {
+        assertThat(NativeE2eSmoke.storageProfile("postgresql/memory/memory", true)).isEqualTo("postgresql/memory/memory");
+        assertThatThrownBy(() -> NativeE2eSmoke.storageProfile("postgresql/memory/memory", false))
+                .hasMessage("Durable smoke profiles require SENDIUM_E2E_PENDING_RESTART=true");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"postgresql/postgresql/memory", "postgresql/memory/postgresql", "postgresql/postgresql/postgresql"})
+    void postgresqlExecutionProfilesRequireTheRestartProof(String profile) {
+        assertThat(NativeE2eSmoke.storageProfile(profile, true)).isEqualTo(profile);
+        assertThatThrownBy(() -> NativeE2eSmoke.storageProfile(profile, false))
+                .hasMessage("Durable smoke profiles require SENDIUM_E2E_PENDING_RESTART=true");
     }
 
     @Test

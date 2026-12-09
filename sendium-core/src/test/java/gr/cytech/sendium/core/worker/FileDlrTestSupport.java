@@ -56,7 +56,7 @@ final class FileDlrTestSupport {
         try (Connection connection = raw(directory)) {
             connection.setAutoCommit(false);
             try (PreparedStatement insert = connection.prepareStatement("""
-                    INSERT INTO dlr_message (gateway_message_id, system_id, forward_dlr_url, http_callback_format,
+                    INSERT INTO dlr_message (source_id, system_id, forward_dlr_url, http_callback_format,
                         dlr_mask, provider_status, delivery_channel, delivery_status, next_attempt_at, resolved_at,
                         failed_at, created_at, updated_at)
                     VALUES (?, ?, 'https://seed.test', 'KANNEL_GET', 3, 'DELIVERED', ?, ?, ?, ?, ?, 0, 0)

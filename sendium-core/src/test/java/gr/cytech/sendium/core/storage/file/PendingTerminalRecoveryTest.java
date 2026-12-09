@@ -34,7 +34,7 @@ class PendingTerminalRecoveryTest {
     @Test
     void replaysSelectedCleanupWithoutRescheduling() throws Exception {
         var source = FileSelectedRouterStoreTest.source(1);
-        var id = new gr.cytech.sendium.core.outbound.OutboundWork.SelectionId(UUID.randomUUID());
+        var id = new gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId(UUID.randomUUID());
         try (var store = store()) {
             store.open();
             store.admit(source, FileSelectedRouterStoreTest.message(1, 2));

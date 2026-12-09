@@ -38,6 +38,11 @@ public class StandaloneMessageStorage {
                     "|powerLoss:notGuaranteed|exactlyOnce:notGuaranteed",
                     "file".equals(profile.routerQueue()) ? "restoredAfterRestart" : "repeatedAfterRestart",
                     "file".equals(profile.routedWork()) ? "restoredAfterRestart" : "repeatedAfterRestart");
+        } else if ("postgresql".equals(profile.pending())) {
+            logger.warn("messageStorage|durable|pending:committedDatabaseSources|selection:{}" +
+                    "|routing:{}|exactlyOnce:notGuaranteed",
+                    "postgresql".equals(profile.routerQueue()) ? "restoredAfterRestart" : "repeatedAfterRestart",
+                    "postgresql".equals(profile.routedWork()) ? "restoredRecordedAssignment" : "repeatedAfterRestart");
         } else {
             logger.warn("messageStorage|nonDurable|restart:acceptedAndInFlightMessagesMayBeLost");
         }

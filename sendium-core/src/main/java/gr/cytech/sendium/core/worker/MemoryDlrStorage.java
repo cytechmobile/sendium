@@ -76,7 +76,7 @@ final class MemoryDlrStorage implements DlrStorageBackend {
         MessageState prepared = prepare(state);
         ProviderKey key = providerKey(providerName, providerMessageId);
         locked(() -> {
-            String id = MemoryDlrReservations.gatewayId(prepared.getGatewayMsgId());
+            String id = MemoryDlrReservations.canonicalSourceId(prepared.getSourceId());
             Execution execution = owner.execution(id);
             if (execution.terminal) {
                 // A terminal receipt may beat another provider part's acceptance handoff.
@@ -139,7 +139,7 @@ final class MemoryDlrStorage implements DlrStorageBackend {
             prepared.setProviderMessageId(providerMessageId);
         }
         return locked(() -> {
-            String id = MemoryDlrReservations.gatewayId(prepared.getGatewayMsgId());
+            String id = MemoryDlrReservations.canonicalSourceId(prepared.getSourceId());
             Execution execution = owner.execution(id);
             if (execution.terminal) {
                 return Optional.empty();
@@ -241,8 +241,8 @@ final class MemoryDlrStorage implements DlrStorageBackend {
     }
 
     @Override
-    public Optional<MessageState> getState(String gatewayMsgId) {
-        String id = MemoryDlrReservations.gatewayId(gatewayMsgId);
+    public Optional<MessageState> getState(String sourceId) {
+        String id = MemoryDlrReservations.canonicalSourceId(sourceId);
         return locked(() -> live(receipts.get(id), clock.millis()).map(receipt -> snapshot(receipt.state)));
     }
 
@@ -287,11 +287,11 @@ final class MemoryDlrStorage implements DlrStorageBackend {
     }
 
     @Override
-    public Optional<MessageState> startDeliveryAttempt(String gatewayMsgId, DeliveryChannel expectedChannel) {
+    public Optional<MessageState> startDeliveryAttempt(String sourceId, DeliveryChannel expectedChannel) {
         if (expectedChannel == null || expectedChannel == DeliveryChannel.NONE) {
             throw new IllegalArgumentException("memoryDlrDelivery|error|reason:invalidChannel");
         }
-        String id = MemoryDlrReservations.gatewayId(gatewayMsgId);
+        String id = MemoryDlrReservations.canonicalSourceId(sourceId);
         return locked(() -> {
             long now = clock.millis();
             var receipt = live(receipts.get(id), now).orElse(null);
@@ -318,16 +318,16 @@ final class MemoryDlrStorage implements DlrStorageBackend {
     }
 
     @Override
-    public boolean completeDelivery(String gatewayMsgId, int expectedAttempt) {
-        return finishAttempt(gatewayMsgId, expectedAttempt, receipt -> {
+    public boolean completeDelivery(String sourceId, int expectedAttempt) {
+        return finishAttempt(sourceId, expectedAttempt, receipt -> {
             removeReceipt(receipt);
             return true;
         });
     }
 
     @Override
-    public boolean retryDelivery(String gatewayMsgId, int expectedAttempt, String result, long nextAttemptAt) {
-        return finishAttempt(gatewayMsgId, expectedAttempt, receipt -> {
+    public boolean retryDelivery(String sourceId, int expectedAttempt, String result, long nextAttemptAt) {
+        return finishAttempt(sourceId, expectedAttempt, receipt -> {
             receipt.state.setLastDeliveryResult(normalize(result));
             receipt.state.setNextAttemptAt(nextAttemptAt);
             receipt.claimedUntil = null;
@@ -337,8 +337,8 @@ final class MemoryDlrStorage implements DlrStorageBackend {
     }
 
     @Override
-    public boolean failDelivery(String gatewayMsgId, int expectedAttempt, String result) {
-        return finishAttempt(gatewayMsgId, expectedAttempt, receipt -> {
+    public boolean failDelivery(String sourceId, int expectedAttempt, String result) {
+        return finishAttempt(sourceId, expectedAttempt, receipt -> {
             removeDeliveryIndex(receipt);
             receipt.state.setDeliveryStatus(DeliveryStatus.FAILED);
             receipt.state.setLastDeliveryResult(normalize(result));
@@ -351,15 +351,15 @@ final class MemoryDlrStorage implements DlrStorageBackend {
     }
 
     @Override
-    public boolean failInvalidDelivery(String gatewayMsgId, int expectedAttempt, String result) {
-        return failDelivery(gatewayMsgId, expectedAttempt, result);
+    public boolean failInvalidDelivery(String sourceId, int expectedAttempt, String result) {
+        return failDelivery(sourceId, expectedAttempt, result);
     }
 
-    private boolean finishAttempt(String gatewayMsgId, int expectedAttempt, Predicate<Receipt> operation) {
+    private boolean finishAttempt(String sourceId, int expectedAttempt, Predicate<Receipt> operation) {
         if (expectedAttempt < 1) {
             throw new IllegalArgumentException("memoryDlrDelivery|error|reason:nonPositiveAttempt");
         }
-        String id = MemoryDlrReservations.gatewayId(gatewayMsgId);
+        String id = MemoryDlrReservations.canonicalSourceId(sourceId);
         return locked(() -> {
             long now = clock.millis();
             var receipt = live(receipts.get(id), now).orElse(null);
@@ -543,7 +543,7 @@ final class MemoryDlrStorage implements DlrStorageBackend {
         if (state == null) {
             throw new DlrStorageException("memoryDlr|error|reason:missingState");
         }
-        String id = MemoryDlrReservations.gatewayId(state.getGatewayMsgId());
+        String id = MemoryDlrReservations.canonicalSourceId(state.getSourceId());
         if (state.getDeliveryChannel() == null || state.getDeliveryChannel() == DeliveryChannel.NONE ||
                 state.getDlrMask() < 0 || state.getDlrMask() > 3 ||
                 state.getDeliveryChannel() == DeliveryChannel.HTTP &&

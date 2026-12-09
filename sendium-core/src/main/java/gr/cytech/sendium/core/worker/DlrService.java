@@ -73,8 +73,8 @@ public class DlrService {
                 dlrState != StandardMessage.DLR_STAT_BUFFRED;
     }
 
-    public Optional<MessageState> getState(String gatewayMsgId) {
-        return storage.getState(gatewayMsgId);
+    public Optional<MessageState> getState(String sourceId) {
+        return storage.getState(sourceId);
     }
 
     public List<MessageState> listPendingSmppDeliveries(String systemId) {
@@ -85,25 +85,25 @@ public class DlrService {
         return storage.claimDueHttpDeliveries(limit);
     }
 
-    public Optional<MessageState> startDeliveryAttempt(String gatewayMsgId,
+    public Optional<MessageState> startDeliveryAttempt(String sourceId,
                                                        MessageState.DeliveryChannel expectedChannel) {
-        return storage.startDeliveryAttempt(gatewayMsgId, expectedChannel);
+        return storage.startDeliveryAttempt(sourceId, expectedChannel);
     }
 
-    public boolean completeDelivery(String gatewayMsgId, int expectedAttempt) {
-        return storage.completeDelivery(gatewayMsgId, expectedAttempt);
+    public boolean completeDelivery(String sourceId, int expectedAttempt) {
+        return storage.completeDelivery(sourceId, expectedAttempt);
     }
 
-    public boolean retryDelivery(String gatewayMsgId, int expectedAttempt, String result, long nextAttemptAt) {
-        return storage.retryDelivery(gatewayMsgId, expectedAttempt, result, nextAttemptAt);
+    public boolean retryDelivery(String sourceId, int expectedAttempt, String result, long nextAttemptAt) {
+        return storage.retryDelivery(sourceId, expectedAttempt, result, nextAttemptAt);
     }
 
-    public boolean failDelivery(String gatewayMsgId, int expectedAttempt, String result) {
-        return storage.failDelivery(gatewayMsgId, expectedAttempt, result);
+    public boolean failDelivery(String sourceId, int expectedAttempt, String result) {
+        return storage.failDelivery(sourceId, expectedAttempt, result);
     }
 
-    public boolean failInvalidDelivery(String gatewayMsgId, int expectedAttempt, String result) {
-        return storage.failInvalidDelivery(gatewayMsgId, expectedAttempt, result);
+    public boolean failInvalidDelivery(String sourceId, int expectedAttempt, String result) {
+        return storage.failInvalidDelivery(sourceId, expectedAttempt, result);
     }
 
     private MessageState.MessageStatus mapDlrState(int dlrState) {

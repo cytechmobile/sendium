@@ -9,6 +9,7 @@ import com.cloudhopper.smpp.SmppServerConfiguration;
 import com.cloudhopper.smpp.impl.DefaultSmppServer;
 import com.cloudhopper.smpp.pdu.DeliverSm;
 import com.cloudhopper.smpp.pdu.Pdu;
+import com.cloudhopper.smpp.pdu.SubmitSm;
 import com.cloudhopper.smpp.pdu.SubmitSmResp;
 import com.cloudhopper.smpp.ssl.SslConfiguration;
 import com.cloudhopper.smpp.tlv.Tlv;
@@ -68,9 +69,11 @@ import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -150,6 +153,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
     protected ScheduledExecutorService inExecutor;
     protected List<AbstractOutWorker> beforeInsertMessageFilters;
     protected ThreadPoolExecutor outExecutor;
+    protected ThreadPoolExecutor submissionExecutor;
     protected AtomicInteger msgRefNumGenerator;
     protected AtomicInteger msgPartId;
     protected SmppServerSessionCounters totalCounters;
@@ -256,7 +260,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
             if (ingressStarted || inExecutor != null || ingressCoordinator == null) {
                 throw new IllegalStateException("Pending reconstruction requires a selected coordinator before startup/admission");
             }
-            messagePartsHandler.reconstruct(pending, pageSize, ingressCoordinator::makeHeldReady);
+            messagePartsHandler.reconstruct(pending, pageSize, ingressCoordinator::makeSourcesReadyForRouting);
         } finally {
             ingressLifecycleLock.writeLock().unlock();
         }
@@ -275,6 +279,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 ingressCoordinator.pendingMultipartRecovery().ifPresent(messagePartsHandler::useSharedRecovery);
             }
             requirePendingRecoveryReady();
+            startSubmissionProcessing();
             ingressStarted = true;
         } finally {
             ingressLifecycleLock.writeLock().unlock();
@@ -320,6 +325,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
     public boolean stop() {
         logger.info("Stopping SMPP server...");
         stopAcceptingSubmitSm();
+        awaitSubmissionProcessing();
         if (inactivityTimeFuture != null) {
             try {
                 inactivityTimeFuture.cancel(true);
@@ -368,16 +374,79 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         return false;
     }
 
+    protected void startSubmissionProcessing() {
+        if (ingressCoordinator != null) {
+            submissionExecutor = new ThreadPoolExecutor(100, 100, 0, TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(1_000),
+                    Thread.ofVirtual().name(getFullName() + "-SmppAdmission-", 0).factory());
+        }
+    }
+
+    protected void awaitSubmissionProcessing() {
+        if (submissionExecutor != null) {
+            // Do not interrupt an uncertain durable admission or join while holding ingress locks.
+            submissionExecutor.shutdown();
+            boolean interrupted = false;
+            while (!submissionExecutor.isTerminated()) {
+                try {
+                    submissionExecutor.awaitTermination(1, TimeUnit.DAYS);
+                } catch (InterruptedException failure) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     void endSubmitSm() {
         ingressLifecycleLock.readLock().unlock();
     }
 
-    void stopAcceptingSubmitSm() {
+    protected void stopAcceptingSubmitSm() {
         ingressLifecycleLock.writeLock().lock();
         try {
             keepOnRunning = false;
+            if (submissionExecutor != null) {
+                submissionExecutor.shutdown();
+            }
         } finally {
             ingressLifecycleLock.writeLock().unlock();
+        }
+    }
+
+    /** Socket callbacks must not wait for durable admission on their network reader. */
+    void dispatchSubmitSm(SubmitSm request, Runnable submission) {
+        var ingress = ingressLifecycleLock.readLock();
+        boolean available;
+        try {
+            // Unlike plain tryLock(), the zero-timeout form honors the fair shutdown writer.
+            available = ingress.tryLock(0, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            available = false;
+        }
+        if (!available) {
+            enqueueOut(SmppServerUtil.createSubmitRsp(request, SmppConstants.STATUS_SYSERR, null));
+            return;
+        }
+        try {
+            if (!keepOnRunning) {
+                enqueueOut(SmppServerUtil.createSubmitRsp(request, SmppConstants.STATUS_SYSERR, null));
+            } else if (ingressCoordinator == null) {
+                submission.run();
+            } else if (submissionExecutor == null || submissionExecutor.isShutdown()) {
+                enqueueOut(SmppServerUtil.createSubmitRsp(request, SmppConstants.STATUS_SYSERR, null));
+            } else {
+                try {
+                    submissionExecutor.execute(submission);
+                } catch (RejectedExecutionException full) {
+                    enqueueOut(SmppServerUtil.createSubmitRsp(request, SmppConstants.STATUS_THROTTLED, null));
+                }
+            }
+        } finally {
+            ingress.unlock();
         }
     }
 
@@ -814,11 +883,11 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         try {
             started = messageStore.startDlrDeliveryAttempt(message);
         } catch (RuntimeException e) {
-            logger.error("Failed to start SMPP DLR attempt gatewayMsgId={}", message.serial, e);
+            logger.error("smppDlrDelivery|error|sourceId:{}|reason:startFailed", MessageTrace.value(message.serial), e);
             return;
         }
         if (started.isEmpty()) {
-            logger.debug("SMPP DLR attempt already active gatewayMsgId={}", message.serial);
+            logger.debug("smppDlrDelivery|deferred|sourceId:{}|reason:alreadyActive", MessageTrace.value(message.serial));
             return;
         }
 
@@ -844,8 +913,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                     logger.info("deliverToClient|enqueued|worker:{}|{}", MessageTrace.value(getFullName()), MessageTrace.identifiers(message));
                 }
             } catch (RuntimeException e) {
-                logger.warn("Failed to enqueue SMPP DLR gatewayMsgId={} attempt={}",
-                        message.serial, started.getAsInt(), e);
+                logger.warn("smppDlrDelivery|error|sourceId:{}|attempt:{}|reason:enqueueFailed",
+                        MessageTrace.value(message.serial), started.getAsInt(), e);
                 batch.fail("enqueue_failed");
                 return;
             }
@@ -1160,7 +1229,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                         throw new IllegalStateException("Accepted ingress event has no lifecycle source ownership");
                     }
                     if (event.submitSm == null) {
-                        ingressCoordinator.makeHeldReady(event.sourceIds, event.pMsg);
+                        ingressCoordinator.makeSourcesReadyForRouting(event.sourceIds, event.pMsg);
                     } else if (messagePartsHandler.isRecordDriven()) {
                         event.sourceIds.forEach(messagePartsHandler::addAcceptedSource);
                     } else {

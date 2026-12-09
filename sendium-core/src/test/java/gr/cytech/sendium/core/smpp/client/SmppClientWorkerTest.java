@@ -195,14 +195,14 @@ class SmppClientWorkerTest {
                 var secondPart = messageWithNetwork();
                 secondPart.serial = secondSource.value().toString();
                 secondPart.body = "a".repeat(100);
-                fixture.coordinator.acceptHeld(firstSource, firstPart);
-                fixture.coordinator.acceptHeld(secondSource, secondPart);
+                fixture.pending.admitHeld(firstSource, firstPart);
+                fixture.pending.admitHeld(secondSource, secondPart);
                 assertThat(fixture.coordinator.selectToRouter(2)).isZero();
                 var prepared = messageWithNetwork();
                 prepared.serial = firstPart.serial;
                 prepared.body = firstPart.body + secondPart.body;
                 prepared.reassembledParts = new java.util.ArrayList<>(java.util.List.of(firstPart.serial, secondPart.serial));
-                fixture.coordinator.makeHeldReady(Set.of(firstSource, secondSource), prepared);
+                fixture.coordinator.makeSourcesReadyForRouting(Set.of(firstSource, secondSource), prepared);
                 assertThat(fixture.coordinator.selectToRouter(2)).isEqualTo(1);
                 var selected = fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
                 assertThatThrownBy(() -> dispatch.routeSelected(selected))
@@ -612,6 +612,10 @@ class SmppClientWorkerTest {
                 first.awaitRequests(2);
                 respond(handler(first), first.coordinatedRequests.getFirst(), SmppConstants.STATUS_INVDSTADR);
                 second.awaitRequests(2);
+                assertThat(parent.id()).isEqualTo(selected.id());
+                assertThat(parent.message().executionId).isEqualTo(selected.id().value());
+                verify(routing).lookupForLifecycle(org.mockito.ArgumentMatchers.argThat(
+                        replacement -> selected.id().value().equals(replacement.executionId)));
                 assertThat(parent.destination()).isEqualTo(first.getFullName());
                 assertThat(execution.attempts()).extracting(StandardOutboundDispatch.AttemptSnapshot::destination)
                         .containsExactly(first.getFullName(), second.getFullName());

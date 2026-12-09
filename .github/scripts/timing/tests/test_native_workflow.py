@@ -63,9 +63,26 @@ class NativeWorkflowTests(unittest.TestCase):
                       step("Build native application"))
         smoke = step("Run native E2E smoke tests")
         self.assertIn("for backend in memory disabled; do", smoke)
-        self.assertIn("SENDIUM_E2E_DLR_BACKEND=file", smoke)
+        self.assertIn("SENDIUM_E2E_DLR_BACKEND='file'", smoke)
         self.assertEqual(smoke.count("-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"), 3)
         self.assertNotIn("max-parallel", workflow)
+
+    def test_build_reports_stay_with_the_shared_image_producer(self):
+        workflow = WORKFLOW.read_text()
+        producer = workflow.split("  build-native:\n", 1)[1].split("\n  native-e2e:\n", 1)[0]
+        consumer = workflow.split("  native-e2e:\n", 1)[1].split("\n  durable-storage-native:\n", 1)[0]
+        self.assertIn("Publish native build timings", producer)
+        self.assertIn("Upload native build timing artifacts", producer)
+        self.assertIn("name: timing-native-build-", producer)
+        self.assertIn("retention-days: 30", step("Upload native build timing artifacts"))
+        self.assertNotIn("steps.native_build.", consumer)
+        self.assertNotIn("steps.native_image.", consumer)
+        self.assertIn("Publish native scenario timings", consumer)
+        durable = workflow.split("  durable-storage-native:\n", 1)[1]
+        self.assertIn("needs: build-native", durable)
+        self.assertIn("org.codehaus.mojo:exec-maven-plugin:3.5.1:exec", durable)
+        self.assertIn('"-Dexec.executable=$JAVA_HOME/bin/java"', durable)
+        self.assertNotIn(":3.5.1:java", durable)
 
     @unittest.skipUnless(os.name == "posix", "Execute Actions bash on POSIX")
     def test_native_exit_status_survives_timing_write_failure(self):

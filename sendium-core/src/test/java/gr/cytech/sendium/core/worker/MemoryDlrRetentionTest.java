@@ -34,7 +34,7 @@ class MemoryDlrRetentionTest {
             }
             clock.set(delivery ? 200 : 100);
             storage.cleanup(10);
-            assertThat(storage.getState(state.getGatewayMsgId())).isEmpty();
+            assertThat(storage.getState(state.getSourceId())).isEmpty();
             assertThat(owner.usedCapacity()).isEqualTo(1);
             owner.releaseOutbound(Set.of(source));
             assertThat(owner.usedCapacity()).isZero();
@@ -75,19 +75,19 @@ class MemoryDlrRetentionTest {
                 pending(storage, state);
                 clock.set(199);
                 storage.claimDueHttpDeliveries(1);
-                storage.retryDelivery(state.getGatewayMsgId(), 1, "retry", 300);
+                storage.retryDelivery(state.getSourceId(), 1, "retry", 300);
             } else {
                 storage.recordProviderAccepted(state, "P", "id");
                 clock.set(99);
                 storage.recordProviderAccepted(state, "P", "id");
             }
-            assertThat(storage.getState(state.getGatewayMsgId())).isPresent();
+            assertThat(storage.getState(state.getSourceId())).isPresent();
             clock.set(delivery ? 200 : 100);
             storage.cleanup(10);
-            assertThat(storage.getState(state.getGatewayMsgId())).isEmpty();
+            assertThat(storage.getState(state.getSourceId())).isEmpty();
             if (!delivery) {
                 storage.recordProviderAccepted(state, "P", "id");
-                assertThat(storage.getState(state.getGatewayMsgId())).isEmpty();
+                assertThat(storage.getState(state.getSourceId())).isEmpty();
             }
         }
     }
@@ -116,7 +116,7 @@ class MemoryDlrRetentionTest {
             pending(storage, state);
             clock.set(200);
             assertThat(storage.listPendingSmppDeliveries("system")).isEmpty();
-            assertThat(storage.startDeliveryAttempt(state.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP)).isEmpty();
+            assertThat(storage.startDeliveryAttempt(state.getSourceId(), MessageState.DeliveryChannel.SMPP)).isEmpty();
             assertThat(storage.readMetricSnapshot(5, Duration.ofSeconds(1))).isPresent();
         }
     }

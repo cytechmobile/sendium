@@ -134,7 +134,7 @@ class SharedPendingRecoveryTest {
             var selected = coordinator.takeForRouting(Duration.ZERO).orElseThrow();
             assertThat(selected.message().body).isEqualTo("AB");
             assertThat(selected.sources()).containsExactlyInAnyOrder(sourceA, sourceB);
-            assertThatThrownBy(() -> second.messagePartsHandler.reconstruct(pending, 2, coordinator::makeHeldReady))
+            assertThatThrownBy(() -> second.messagePartsHandler.reconstruct(pending, 2, coordinator::makeSourcesReadyForRouting))
                     .hasMessageContaining("sharedRecoveryIsCoordinatorOwned");
             assertThatThrownBy(() -> second.setMessagePartsHandler(first.messagePartsHandler))
                     .hasMessageContaining("cannotReplaceSharedRecoveryHandler");

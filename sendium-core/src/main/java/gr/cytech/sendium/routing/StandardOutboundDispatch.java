@@ -4,10 +4,9 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.worker.OutboundProvider;
@@ -41,11 +40,11 @@ public final class StandardOutboundDispatch implements AutoCloseable {
     private final ScheduledExecutorService scheduler;
     private final boolean ownsScheduler;
     private final ConcurrentMap<OutboundProvider<StandardMessage>, WorkerExecution> workerExecutors = new ConcurrentHashMap<>();
-    private final ConcurrentMap<WorkId, CompletableFuture<Void>> activeExecutions = new ConcurrentHashMap<>();
+    private final ConcurrentMap<ExecutionId, CompletableFuture<Void>> activeExecutions = new ConcurrentHashMap<>();
     private final Object completionLock = new Object();
     private boolean shuttingDown;
     private boolean closed;
-    private final ConcurrentMap<SelectionId, PendingRouting> routingTransitions = new ConcurrentHashMap<>();
+    private final ConcurrentMap<ExecutionId, PendingRouting> routingTransitions = new ConcurrentHashMap<>();
 
     public StandardOutboundDispatch(OutboundCoordinator<StandardMessage> coordinator, StandardRoutingManager routing) {
         this(coordinator, routing, Executors.newScheduledThreadPool(2, task -> {
@@ -88,6 +87,7 @@ public final class StandardOutboundDispatch implements AutoCloseable {
         }
         RoutingLookupResult result;
         try {
+            selected.message().executionId = selected.id().value();
             result = routing.lookupForLifecycle(selected.message());
         } catch (FilterException failure) {
             if (failure.getStatusCode() == FilterStatusCodes.DROP) {
@@ -161,7 +161,7 @@ public final class StandardOutboundDispatch implements AutoCloseable {
         if (!work.destination().equals(worker.getFullName())) {
             throw new IllegalArgumentException("Provider does not match the recorded destination");
         }
-        var execution = new ProviderExecution();
+        var execution = new ProviderExecution(work.id());
         execution.beforeSend = coordinator.providerPreparation(work.id()).orElse(null);
         execution.retryCompletion = () -> track(work.id(), coordinator.complete(work.id(), execution.attempts));
         CompletionStage<Void> attempts = scheduleAttempt(work.message(), () -> worker, execution, false);
@@ -173,6 +173,7 @@ public final class StandardOutboundDispatch implements AutoCloseable {
     private CompletionStage<Void> scheduleAttempt(StandardMessage message,
                                                     Supplier<OutboundProvider<StandardMessage>> destination,
                                                     ProviderExecution execution, boolean replacement) {
+        message.executionId = execution.id.value();
         var attempt = new ProviderAttempt(message, destination, execution, replacement);
         execution.providerAttempts.add(attempt);
         attempt.schedule(0);
@@ -237,7 +238,7 @@ public final class StandardOutboundDispatch implements AutoCloseable {
         }
     }
 
-    private CompletableFuture<Void> track(WorkId id, CompletionStage<Void> completion) {
+    private CompletableFuture<Void> track(ExecutionId id, CompletionStage<Void> completion) {
         var monitor = completion.toCompletableFuture();
         synchronized (completionLock) {
             activeExecutions.put(id, monitor);
@@ -529,6 +530,7 @@ public final class StandardOutboundDispatch implements AutoCloseable {
 
     /** Runtime attempt handles remain associated with the parent's recorded work, never new admissions. */
     public static final class ProviderExecution {
+        private final ExecutionId id;
         private final List<OutboundProvider.Submission> submissions = new CopyOnWriteArrayList<>();
         private final List<ProviderAttempt> providerAttempts = new CopyOnWriteArrayList<>();
         private CompletionStage<Void> completion;
@@ -536,6 +538,10 @@ public final class StandardOutboundDispatch implements AutoCloseable {
         private CompletionStage<Void> attempts;
         private Supplier<CompletableFuture<Void>> retryCompletion;
         private Consumer<StandardMessage> beforeSend;
+
+        private ProviderExecution(ExecutionId id) {
+            this.id = id;
+        }
 
         private void setCompletion(CompletableFuture<Void> monitor) {
             completionMonitor = monitor;

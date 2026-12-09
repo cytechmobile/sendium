@@ -52,11 +52,11 @@ class PostgresqlDlrRuntimeIT {
     DlrService dlrService;
 
     @Inject
-    @DataSource("dlr")
+    @DataSource("sendium")
     InjectableInstance<AgroalDataSource> dataSource;
 
     @Inject
-    @FlywayDataSource("dlr")
+    @FlywayDataSource("sendium")
     InjectableInstance<Flyway> flyway;
 
     @Inject
@@ -82,7 +82,7 @@ class PostgresqlDlrRuntimeIT {
                 "source", "destination", "https://example.test/dlr");
         state.setDeliveryChannel(MessageState.DeliveryChannel.HTTP);
         storage.recordProviderAccepted(state, "provider", "provider-message");
-        assertThat(storage.getState(state.getGatewayMsgId())).isPresent();
+        assertThat(storage.getState(state.getSourceId())).isPresent();
 
         given()
                 .when().get("/q/health/ready")
@@ -129,10 +129,10 @@ class PostgresqlDlrRuntimeIT {
 
         accepted.get(10, TimeUnit.SECONDS);
         assertThat(resolved.get(10, TimeUnit.SECONDS)).get().satisfies(state -> {
-            assertThat(state.getGatewayMsgId()).isEqualTo(message.getGatewayMsgId());
+            assertThat(state.getSourceId()).isEqualTo(message.getSourceId());
             assertThat(state.getDeliveryStatus()).isEqualTo(MessageState.DeliveryStatus.PENDING);
         });
-        assertThat(storage.getState(message.getGatewayMsgId())).isPresent();
+        assertThat(storage.getState(message.getSourceId())).isPresent();
         assertThat(metricCount("provider_batch", "success")).isGreaterThan(before);
         assertThat(storage.resolveDlr("provider", providerId, MessageState.MessageStatus.DELIVERED, 1, "000")).isEmpty();
     }
@@ -216,7 +216,7 @@ class PostgresqlDlrRuntimeIT {
              Statement statement = connection.createStatement();
              ResultSet resultSet = statement.executeQuery("""
                      SELECT COUNT(*)
-                     FROM sendium_dlr.flyway_schema_history
+                     FROM sendium.flyway_schema_history
                      WHERE success AND version = '1'
                      """)) {
             resultSet.next();

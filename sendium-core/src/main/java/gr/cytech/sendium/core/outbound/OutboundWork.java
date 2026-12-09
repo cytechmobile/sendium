@@ -8,7 +8,7 @@ import java.util.UUID;
 
 /**
  * Storage identity types are independent of protocol message IDs. An ingress may reuse its gateway
- * message UUID as a source ID; later stage IDs still identify their own lifecycle steps.
+ * message UUID as a source ID; one execution ID identifies the remaining outbound lifecycle.
  * Message-bearing values contain mutable execution projections. Mutations are intentional but must
  * not silently change an earlier-stage record; implementations keep recorded payload and stage consistent.
  */
@@ -38,19 +38,13 @@ public final class OutboundWork {
         }
     }
 
-    public record SelectionId(UUID value) {
-        public SelectionId {
+    public record ExecutionId(UUID value) {
+        public ExecutionId {
             Objects.requireNonNull(value, "value");
         }
     }
 
-    public record WorkId(UUID value) {
-        public WorkId {
-            Objects.requireNonNull(value, "value");
-        }
-    }
-
-    public record Selected<M extends StandardMessage>(SelectionId id, Set<SourceId> sources, M message) {
+    public record Selected<M extends StandardMessage>(ExecutionId id, Set<SourceId> sources, M message) {
         public Selected {
             Objects.requireNonNull(id, "id");
             sources = copySources(sources);
@@ -79,10 +73,10 @@ public final class OutboundWork {
      * A single-destination routing decision. Stores must record its payload and destination consistently
      * before acknowledging the assignment. Copied routes are not representable by this contract.
      */
-    public record Assignment<M extends StandardMessage>(SelectionId selection, Set<SourceId> sources,
+    public record Assignment<M extends StandardMessage>(ExecutionId id, Set<SourceId> sources,
                                                         Destination<M> destination) {
         public Assignment {
-            Objects.requireNonNull(selection, "selection");
+            Objects.requireNonNull(id, "id");
             sources = copySources(sources);
             Objects.requireNonNull(destination, "destination");
         }
@@ -93,10 +87,9 @@ public final class OutboundWork {
         }
     }
 
-    public record Routed<M extends StandardMessage>(WorkId id, SelectionId selection, String destination, M message) {
+    public record Routed<M extends StandardMessage>(ExecutionId id, String destination, M message) {
         public Routed {
             Objects.requireNonNull(id, "id");
-            Objects.requireNonNull(selection, "selection");
             destination = requireDestination(destination);
             Objects.requireNonNull(message, "message");
         }
@@ -107,9 +100,9 @@ public final class OutboundWork {
         }
     }
 
-    public record Completed(SelectionId selection, Set<SourceId> sources) {
+    public record Completed(ExecutionId id, Set<SourceId> sources) {
         public Completed {
-            Objects.requireNonNull(selection, "selection");
+            Objects.requireNonNull(id, "id");
             sources = copySources(sources);
         }
     }

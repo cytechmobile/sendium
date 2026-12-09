@@ -131,24 +131,24 @@ public class ForwardDlrService {
         try {
             dispatch(state, hostLimits);
         } catch (RuntimeException e) {
-            logger.error("dlrCallback|error|gatewayMsgId:{}|reason:unexpected_dispatch_failure", MessageTrace.value(state.getGatewayMsgId()));
+            logger.error("dlrCallback|error|sourceId:{}|reason:unexpected_dispatch_failure", MessageTrace.value(state.getSourceId()));
         }
     }
 
     private void dispatch(MessageState dueState, Map<String, Semaphore> hostLimits) {
-        String gatewayMsgId = dueState.getGatewayMsgId();
+        String sourceId = dueState.getSourceId();
         // Submission rejection is Kannel bit 16, not a failed handset receipt (bit 2).
         int eventType = "provider_rejected".equals(dueState.getLastDeliveryResult()) ?
                 16 : mapToKannelType(dueState.getStatus());
         if (dueState.getHttpCallbackFormat() == HttpCallbackFormat.KANNEL_GET && (dueState.getDlrMask() & eventType) == 0) {
-            completeDelivery(gatewayMsgId, dueState.getDeliveryAttemptCount());
+            completeDelivery(sourceId, dueState.getDeliveryAttemptCount());
             return;
         }
         HttpRequest request;
         try {
             request = buildRequest(dueState);
         } catch (RuntimeException e) {
-            failInvalidDelivery(gatewayMsgId, dueState.getDeliveryAttemptCount());
+            failInvalidDelivery(sourceId, dueState.getDeliveryAttemptCount());
             return;
         }
 
@@ -164,25 +164,25 @@ public class ForwardDlrService {
             HttpResponse<Void> response = httpClient.send(request, HttpResponse.BodyHandlers.discarding());
             if (response.statusCode() >= 200 && response.statusCode() < 300) {
                 recordReturn(true);
-                completeDelivery(gatewayMsgId, attempt);
+                completeDelivery(sourceId, attempt);
             } else {
                 recordReturn(false);
-                handleAttemptFailure(gatewayMsgId, attempt, "http_failure");
+                handleAttemptFailure(sourceId, attempt, "http_failure");
             }
         } catch (HttpTimeoutException e) {
             recordReturn(false);
-            handleAttemptFailure(gatewayMsgId, attempt, "timeout");
+            handleAttemptFailure(sourceId, attempt, "timeout");
         } catch (InterruptedException e) {
             if (attempted) {
                 recordReturn(false);
             }
-            handleAttemptFailure(gatewayMsgId, attempt, "interrupted");
+            handleAttemptFailure(sourceId, attempt, "interrupted");
             Thread.currentThread().interrupt();
         } catch (IOException | RuntimeException e) {
             if (attempted) {
                 recordReturn(false);
             }
-            handleAttemptFailure(gatewayMsgId, attempt, "transport_failure");
+            handleAttemptFailure(sourceId, attempt, "transport_failure");
         } finally {
             if (acquired) {
                 hostLimit.release();
@@ -197,7 +197,7 @@ public class ForwardDlrService {
         }
         boolean jsonPost = state.getHttpCallbackFormat() == HttpCallbackFormat.JSON_POST;
         String forwardUrl = jsonPost ? callbackTemplate : buildForwardUrl(
-                callbackTemplate, state.getGatewayMsgId(), state.getProviderMessageId(), mapToKannelType(state.getStatus()));
+                callbackTemplate, state.getSourceId(), state.getProviderMessageId(), mapToKannelType(state.getStatus()));
         URI uri = URI.create(forwardUrl);
         String scheme = uri.getScheme();
         String normalizedScheme = scheme == null ? "" : scheme.toLowerCase(Locale.ROOT);
@@ -214,7 +214,7 @@ public class ForwardDlrService {
                 default -> throw new IllegalArgumentException("Native callback requires a terminal outcome");
             };
             var payload = CALLBACK_JSON.createObjectNode()
-                    .put("messageId", state.getGatewayMsgId())
+                    .put("messageId", state.getSourceId())
                     .put("status", status)
                     .put("errorCode", state.getErrorCode());
             return request.header("Content-Type", "application/json")
@@ -224,49 +224,49 @@ public class ForwardDlrService {
         return request.GET().build();
     }
 
-    private void completeDelivery(String gatewayMsgId, int attempt) {
+    private void completeDelivery(String sourceId, int attempt) {
         try {
-            if (!dlrService.completeDelivery(gatewayMsgId, attempt)) {
-                recordStorageError(gatewayMsgId, attempt, "complete");
+            if (!dlrService.completeDelivery(sourceId, attempt)) {
+                recordStorageError(sourceId, attempt, "complete");
             }
         } catch (RuntimeException e) {
-            recordStorageError(gatewayMsgId, attempt, "complete");
+            recordStorageError(sourceId, attempt, "complete");
         }
     }
 
-    private void handleAttemptFailure(String gatewayMsgId, int attempt, String result) {
-        logger.warn("dlrCallback|{}|gatewayMsgId:{}|attempt:{}|reason:{}",
-                attempt < MAX_ATTEMPTS ? "retry" : "error", MessageTrace.value(gatewayMsgId), attempt, MessageTrace.value(result));
+    private void handleAttemptFailure(String sourceId, int attempt, String result) {
+        logger.warn("dlrCallback|{}|sourceId:{}|attempt:{}|reason:{}",
+                attempt < MAX_ATTEMPTS ? "retry" : "error", MessageTrace.value(sourceId), attempt, MessageTrace.value(result));
         try {
             boolean updated;
             if (attempt < MAX_ATTEMPTS) {
                 updated = dlrService.retryDelivery(
-                        gatewayMsgId, attempt, result, Math.addExact(System.currentTimeMillis(), retryInterval.toMillis()));
+                        sourceId, attempt, result, Math.addExact(System.currentTimeMillis(), retryInterval.toMillis()));
             } else {
-                updated = dlrService.failDelivery(gatewayMsgId, attempt, result);
+                updated = dlrService.failDelivery(sourceId, attempt, result);
             }
             if (!updated) {
-                recordStorageError(gatewayMsgId, attempt, "finish");
+                recordStorageError(sourceId, attempt, "finish");
             }
         } catch (RuntimeException e) {
-            recordStorageError(gatewayMsgId, attempt, "finish");
+            recordStorageError(sourceId, attempt, "finish");
         }
     }
 
-    private void failInvalidDelivery(String gatewayMsgId, int attempt) {
-        logger.warn("dlrCallback|error|gatewayMsgId:{}|reason:invalid_uri", MessageTrace.value(gatewayMsgId));
+    private void failInvalidDelivery(String sourceId, int attempt) {
+        logger.warn("dlrCallback|error|sourceId:{}|reason:invalid_uri", MessageTrace.value(sourceId));
         try {
-            if (!dlrService.failInvalidDelivery(gatewayMsgId, attempt, "invalid_uri")) {
-                recordStorageError(gatewayMsgId, attempt, "invalid");
+            if (!dlrService.failInvalidDelivery(sourceId, attempt, "invalid_uri")) {
+                recordStorageError(sourceId, attempt, "invalid");
             }
         } catch (RuntimeException e) {
-            recordStorageError(gatewayMsgId, attempt, "invalid");
+            recordStorageError(sourceId, attempt, "invalid");
         }
     }
 
-    private void recordStorageError(String gatewayMsgId, int attempt, String operation) {
-        logger.error("updateDlrCallback|error|gatewayMsgId:{}|attempt:{}|action:{}",
-                MessageTrace.value(gatewayMsgId), attempt, MessageTrace.value(operation));
+    private void recordStorageError(String sourceId, int attempt, String operation) {
+        logger.error("updateDlrCallback|error|sourceId:{}|attempt:{}|action:{}",
+                MessageTrace.value(sourceId), attempt, MessageTrace.value(operation));
     }
 
     int mapToKannelType(MessageState.MessageStatus status) {
@@ -281,7 +281,7 @@ public class ForwardDlrService {
         };
     }
 
-    String buildForwardUrl(String template, String gatewayId, String providerId, int kannelType) {
+    String buildForwardUrl(String template, String sourceId, String providerId, int kannelType) {
         StringBuilder result = new StringBuilder(template.length());
         for (int index = 0; index < template.length(); index++) {
             char current = template.charAt(index);
@@ -291,7 +291,7 @@ public class ForwardDlrService {
             }
             char token = template.charAt(++index);
             switch (token) {
-                case 'I' -> result.append(urlEncode(gatewayId));
+                case 'I' -> result.append(urlEncode(sourceId));
                 case 'F' -> result.append(urlEncode(providerId));
                 case 'd' -> result.append(kannelType);
                 case '%' -> result.append('%');

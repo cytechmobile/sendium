@@ -17,7 +17,7 @@ def configured(directory, **document):
                 root=directory, install=directory, aws=object())
     for location in ("sendium", "harness", "public"):
         (node.root / "generated" / location).mkdir(parents=True)
-    write(node.root / "generated/sendium/environment.json", {"SENDIUM_DLR_POSTGRESQL_PASSWORD": "private"})
+    write(node.root / "generated/sendium/environment.json", {"SENDIUM_POSTGRESQL_PASSWORD": "private"})
     write(node.root / "generated/harness/effective-configuration.json", {"applicationProperties": {}, "dlrStorage": "postgresql"})
     node.configure_storage()
     return node
@@ -127,7 +127,7 @@ class DlrStorageTests(unittest.TestCase):
                     node.configure()
                 environment = read(node.root / "generated/sendium/environment.json")
                 self.assertEqual(environment["SENDIUM_DLR_STORAGE_BACKEND"], storage)
-                self.assertFalse(any(key.startswith("SENDIUM_DLR_POSTGRESQL_") for key in environment))
+                self.assertFalse(any(key.startswith("SENDIUM_POSTGRESQL_") for key in environment))
                 self.assertTrue(any(key.endswith("effective-configuration.json") for key in aws.uploads))
 
     def test_file_dlr_configures_sendium_environment(self):
@@ -162,7 +162,7 @@ class DlrStorageTests(unittest.TestCase):
             node = configured(directory)
             environment = read(node.root / "generated/sendium/environment.json")
             self.assertFalse([key for key in environment if key.startswith("SENDIUM_DLR_STORAGE_")])
-            self.assertEqual(environment["SENDIUM_DLR_POSTGRESQL_PASSWORD"], "private")
+            self.assertEqual(environment["SENDIUM_POSTGRESQL_PASSWORD"], "private")
             self.assertFalse((node.root / "dlr").exists())
             self.assertEqual(read(node.root / "generated/harness/effective-configuration.json")["dlrStorage"], "postgresql")
         self.assertEqual(documents("jvm", "postgresql")["harness"]["execution"]["context"]["application"]["dlrStorage"], "postgresql")

@@ -35,12 +35,12 @@ class FileDlrPublicationTest {
                     .hasMessageContaining("reason:constraint");
             storage.beforeCommit = c -> { };
 
-            assertThat(storage.correlationOwner("P", "X")).contains(committed.getGatewayMsgId());
-            assertThat(storage.getState(failed.getGatewayMsgId())).isEmpty();
-            assertThat(storage.getState(committed.getGatewayMsgId()).orElseThrow().getProviderMessageId()).isEqualTo("X");
+            assertThat(storage.correlationOwner("P", "X")).contains(committed.getSourceId());
+            assertThat(storage.getState(failed.getSourceId())).isEmpty();
+            assertThat(storage.getState(committed.getSourceId()).orElseThrow().getProviderMessageId()).isEqualTo("X");
             MessageState next = httpState();
             storage.recordProviderAccepted(next, "P", "Z");
-            assertThat(storage.correlationOwner("P", "Z")).contains(next.getGatewayMsgId());
+            assertThat(storage.correlationOwner("P", "Z")).contains(next.getSourceId());
         }
     }
 
@@ -55,7 +55,7 @@ class FileDlrPublicationTest {
             assertUnavailable(storage);
         }
         try (var reopened = FileDlrStorage.open(root)) {
-            assertThat(reopened.getState(lost.getGatewayMsgId())).isEmpty();
+            assertThat(reopened.getState(lost.getSourceId())).isEmpty();
             // A real SQLITE_FULL inside the transaction also disables the adapter.
             MessageState full = httpState();
             reopened.beforeCommit = c -> {
@@ -88,7 +88,7 @@ class FileDlrPublicationTest {
             };
             var writer = executor.submit(() -> storage.recordProviderAccepted(accepted, "P", "X"));
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-            var reader = executor.submit(() -> storage.getState(accepted.getGatewayMsgId()));
+            var reader = executor.submit(() -> storage.getState(accepted.getSourceId()));
             Thread.sleep(200);
             assertThat(reader.isDone()).isFalse();
             release.countDown();
@@ -120,12 +120,12 @@ class FileDlrPublicationTest {
             closer.get(5, TimeUnit.SECONDS);
         }
         try (var reopened = FileDlrStorage.open(root)) {
-            assertThat(reopened.correlationOwner("P", "X")).contains(accepted.getGatewayMsgId());
+            assertThat(reopened.correlationOwner("P", "X")).contains(accepted.getSourceId());
         }
     }
 
     private static void assertUnavailable(FileDlrStorage storage) {
-        assertThatThrownBy(() -> storage.getState(httpState().getGatewayMsgId()))
+        assertThatThrownBy(() -> storage.getState(httpState().getSourceId()))
                 .hasMessage("fileDlrStorage|error|reason:unavailable");
         assertThatThrownBy(() -> storage.recordProviderAccepted(httpState(), "P", "later"))
                 .hasMessage("fileDlrStorage|error|reason:unavailable");

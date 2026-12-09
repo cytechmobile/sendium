@@ -41,10 +41,10 @@ class StandaloneDlrPolicyWiringTest {
         when(config.getOptionalValue("sendium.dlr.persistence.enabled", Boolean.class)).thenReturn(Optional.of(true));
         try {
             var factory = StandaloneOutboundPipeline.class.getDeclaredMethod("coordinator",
-                    MessageStorageProfile.class, Config.class, MeterRegistry.class, Instance.class);
+                    MessageStorageProfile.class, Config.class, MeterRegistry.class, Instance.class, InjectableInstance.class);
             factory.setAccessible(true);
             try (var correct = (OutboundCoordinator<StandardMessage>) factory.invoke(null,
-                    new MessageStorageProfile("memory", "memory", "memory"), config, metrics, storages)) {
+                    new MessageStorageProfile("memory", "memory", "memory"), config, metrics, storages, null)) {
                 var policy = policy(managed);
                 assertThat(enforces(correct, policy)).isTrue();
                 assertThat(enforces(correct, OutboundDlrPolicy.UNRESTRICTED)).isFalse();

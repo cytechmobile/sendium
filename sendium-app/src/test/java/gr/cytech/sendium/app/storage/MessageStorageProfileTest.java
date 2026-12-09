@@ -32,6 +32,16 @@ class MessageStorageProfileTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file",
+        "postgresql/memory/memory", "postgresql/postgresql/memory", "postgresql/memory/postgresql", "postgresql/postgresql/postgresql"})
+    void acceptsDurablePendingProfiles(String value) {
+        var stages = value.split("/");
+        assertThat(profile(Map.of(MessageStorageProfile.PENDING_BACKEND, stages[0],
+                MessageStorageProfile.ROUTER_BACKEND, stages[1], MessageStorageProfile.ROUTED_BACKEND, stages[2])).toString())
+                .isEqualTo(value);
+    }
+
+    @ParameterizedTest
     @MethodSource("unsupportedProfiles")
     void rejectsEveryUnimplementedCombination(String pending, String router, String routed) {
         assertThatThrownBy(() -> profile(Map.of(
@@ -65,6 +75,10 @@ class MessageStorageProfileTest {
                 .filter(routed -> !List.of(pending, router, routed).equals(List.of("file", "file", "memory")))
                 .filter(routed -> !List.of(pending, router, routed).equals(List.of("file", "memory", "file")))
                 .filter(routed -> !List.of(pending, router, routed).equals(List.of("file", "file", "file")))
+                .filter(routed -> !List.of(pending, router, routed).equals(List.of("postgresql", "memory", "memory")))
+                .filter(routed -> !List.of(pending, router, routed).equals(List.of("postgresql", "postgresql", "memory")))
+                .filter(routed -> !List.of(pending, router, routed).equals(List.of("postgresql", "memory", "postgresql")))
+                .filter(routed -> !List.of(pending, router, routed).equals(List.of("postgresql", "postgresql", "postgresql")))
                 .map(routed -> Arguments.of(pending, router, routed))));
     }
 

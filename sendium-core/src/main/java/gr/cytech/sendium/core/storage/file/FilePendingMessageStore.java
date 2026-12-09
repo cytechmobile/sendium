@@ -1,8 +1,8 @@
 package gr.cytech.sendium.core.storage.file;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.PendingMessageStore;
@@ -707,7 +707,7 @@ public final class FilePendingMessageStore implements PendingMessageStore<Standa
         if (prepared != null && prepared.priority() >= ordinaryPriority) {
             StandardMessage message = prepareExecution(prepared);
             int priority = prepared.priority();
-            publication.accept(new Selected<>(new SelectionId(UUID.randomUUID()), prepared.sources(), message));
+            publication.accept(new Selected<>(new ExecutionId(UUID.randomUUID()), prepared.sources(), message));
             spool.removeReady(prepared.representative(), priority);
             if (!(selectorOwner instanceof FileSelectedRouterStore)) {
                 activeSources.addAll(prepared.sources());
@@ -745,7 +745,7 @@ public final class FilePendingMessageStore implements PendingMessageStore<Standa
         } catch (IOException | RuntimeException failure) {
             throw unsafeSelection("acceptedTraversalFailed", failure);
         }
-        publication.accept(new Selected<>(new SelectionId(UUID.randomUUID()), Set.of(record.source()), record.message().restore()));
+        publication.accept(new Selected<>(new ExecutionId(UUID.randomUUID()), Set.of(record.source()), record.message().restore()));
         if (!(selectorOwner instanceof FileSelectedRouterStore)) {
             activeSources.add(record.source());
         }

@@ -10,6 +10,14 @@ Selection and routing repeat after restart in that profile. **`file/file/memory`
 committed selections without reselection, but still repeats routing. **`file/memory/file`** and
 **`file/file/file`** restore committed routed payloads and recorded destinations without routing them again.
 Power-loss durability and exactly-once delivery are not guaranteed.
+**`postgresql/memory/memory`** retains committed accepted sources in PostgreSQL and reconstructs
+multipart work before admission. Selection and routing repeat after restart; provider submission
+can repeat after an ambiguous crash. **`postgresql/postgresql/memory`** additionally restores committed
+selection IDs and full selected payloads without reselection, while routing still repeats.
+**`postgresql/memory/postgresql`** and **`postgresql/postgresql/postgresql`** restore recorded routed
+execution IDs, payloads and destinations without rerouting; terminal authorization resumes cleanup only.
+File/PostgreSQL mixes are not selectable.
+See [PostgreSQL Outbound Storage](17-postgresql-outbound-storage.md).
 See [Filesystem Pending Storage](16-filesystem-pending-storage.md) for the as-built file architecture,
 deployment, stopped-instance backup/restore and rollback procedures.
 The contracts are message-neutral; standalone dispatch executes lifecycle-aware providers through
@@ -108,12 +116,12 @@ flowchart LR
 | `MessageStorageProfile` / `StandaloneMessageStorage` | Validate startup selectors, produce the profile and report its durability limits. |
 | `StandaloneOutboundPipeline` | Start one shared coordinator; drive bounded selection, routing, dispatch, retries and drain-first shutdown. |
 | `KannelResource` / `SmppServerWorker` | Admit before HTTP 202 / SMPP success; retain original source identities through multipart preparation. |
-| `PendingMessageStore` / memory and file implementations | Retain accepted sources, held parts and ready work through source completion. |
+| `PendingMessageStore` / memory, file and PostgreSQL implementations | Retain accepted sources, held parts and ready work through source completion. |
 | `MultipartKey` / `MultipartMembership` | Match compatible parts and retain each source's assigned group, ordinal, absolute deadline and group creation order. |
 | `PendingSourceRecord` / `PendingMessageData` / `PendingRecordCodec` | Explicit accepted-source representation and versioned Jackson CBOR codec; not a physical backend or automatic memory-store encoding. |
 | `PendingMultipartRecovery` | Shared record-driven assembly/expiry entrypoint using bounded reads; backend/application startup integration is explicit. |
-| `SelectedRouterStore` / `MemorySelectedRouterStore` / `FileSelectedRouterStore` | Own selection and bounded runtime routing work; retain selected ownership after routing. The file implementation restores committed selections from the shared spool. |
-| `RoutedWorkStore` / `MemoryRoutedWorkStore` | Record one destination per selection and schedule its unfinished work by destination. |
+| `SelectedRouterStore` / memory, file and PostgreSQL implementations | Own selection and bounded runtime routing work; durable implementations restore committed selection snapshots. |
+| `RoutedWorkStore` / memory, file and PostgreSQL implementations | Record one destination per selection and schedule unfinished work; durable implementations restore recorded assignments and terminal cleanup authorization. |
 | `DefaultOutboundCoordinator` / `OutboundWork` | Enforce typed source/selection/work ownership, transitions, handoff-dependent completion and retryable cleanup. |
 | `StandardRoutingManager` / `StandardOutboundDispatch` | Resolve rules/filters, retain recording intents and schedule tracked provider attempts. |
 | `SmppClientWorker` / `SmppClientSessionHandler` / `CoordinatedSmppSubmission` | Prepare/send requests, process callbacks once and join part/replacement outcomes. |
@@ -152,17 +160,22 @@ sequenceDiagram
     C->>C: Forget routed record
 ```
 
-- **Identity:** HTTP/SMPP reuse each gateway UUID as its typed `SourceId`. `SelectionId` and `WorkId`
-  identify later steps independently of mutable payloads and provider IDs. Return the actual take handle,
+- **Identity:** HTTP/SMPP return the gateway UUID used as the `SourceId`. One internal `ExecutionId`
+  identifies selection, routing, provider attempts and cleanup independently of mutable payloads and
+  provider IDs. For multipart work, several source IDs can belong to one execution. With
+  `message.trace.mode=all`, `outboundSelection|taken` links source IDs to the execution ID, which also
+  appears in provider message traces and `outboundExecution|complete`. A durable execution retains its
+  ID across restart; work selected again from sources after losing a volatile selection may get a new ID.
+  Return the actual take handle,
   with its updated payload, rather than a reconstructed wrapper; stale returns must not overwrite live work.
 - **Incoming multipart:** `acceptPart` retains each part and its group membership before acknowledgement.
-  Memory reassembly publishes prepared work through `makeHeldReady(originalSourceIds, payload)`.
-  File recovery registers source-only readiness and leaves assembly until a router slot is available.
+  Memory reassembly publishes prepared work through `OutboundCoordinator.makeSourcesReadyForRouting(originalSourceIds, payload)`.
+   File and PostgreSQL recovery register source-only readiness and leave assembly until a router slot is available.
   This creates no new admission; in-process publication retries do not re-acknowledge input or create
   another source binding.
 - **Outgoing multipart:** provider requests and replacements share one routed parent and original source
   set. They are not copied-route branches. No source is removed until all required completion conditions succeed.
-- **Completion:** `complete(workId, stage)` can register an outstanding condition; it does not immediately
+- **Completion:** `complete(executionId, stage)` can register an outstanding condition; it does not immediately
   delete sources. Successful cleanup marks routed work terminal, completes pending sources and selected
   bookkeeping, then forgets routed ownership. Successful steps are remembered for cleanup-only retry.
 - **DLR boundary:** completion waits for required handoff acceptance, not a later handset-delivery receipt.
@@ -173,7 +186,7 @@ sequenceDiagram
 advances stage ownership; it does not choose the destination or send the message.
 `takeFromRouted(destination, timeout)` takes one assigned item without completing ownership;
 `returnToRouted(work)` returns an unfinished take to scheduling at its unchanged destination.
-On the memory backend, `makeHeldReady(sources, preparedMessage)` binds held sources to the caller-prepared
+On the memory backend, `makeSourcesReadyForRouting(sources, preparedMessage)` binds held sources to the caller-prepared
 payload without assembling or accepting new input. The file backend explicitly rejects arbitrary
 replacement payload publication with `UNSUPPORTED`; its indexed recovery uses internal source-derived
 readiness instead. `selectToRouter(limit)` selects eligible work into the router
@@ -181,8 +194,49 @@ backlog and returns the newly staged count; it does not evaluate routing rules.
 
 ## Pending Sources and Multipart Groups
 
+### PostgreSQL admission collection
+
+Ordinary submissions through a PostgreSQL-backed coordinator share committed source-admission
+transactions when concurrent requests overlap. A coordinator-owned collector uses these fixed limits:
+
+- **100 requests per batch:** dispatch earlier when the batch fills.
+- **100 ms collection window:** starts with the first queued request; later arrivals do not restart it.
+  At low traffic, a partial batch still dispatches when its window expires.
+- **1,000 waiting requests:** separate from retained-source capacity and the batch currently being written.
+  A full collection queue returns the existing capacity failure: HTTP 503 or SMPP `STATUS_THROTTLED`.
+
+**The collection window is not a total response-time limit.** Waiting behind an in-flight batch,
+shared-lock contention and database service add latency. A sequential client may pay the collection
+delay on each submission; larger batches require overlapping requests. For example, steady arrivals
+at 150 requests/s might collect roughly 15 requests in 100 ms when the writer is available, but this
+is not a throughput guarantee.
+
+HTTP 202 and SMPP success remain **after durable commit**, never after merely entering the queue.
+Unsupported envelopes, DLR policy rejection and source-capacity failures keep per-request outcomes;
+an invalid member does not consume a valid peer's DLR reservation. Database/commit failures fail the
+affected batch closed, including an uncertain lost commit response. Do not blindly retry such a
+failure as if storage had established that the source was absent.
+
+Shutdown stops collection and explicitly fails queued callers, then waits outside shared locks for
+an in-flight writer before closing storage. Held/multipart admission and memory/file profiles retain
+their direct paths. Low-level single-source store calls are not automatically coalesced. The limits
+are independent of `sendium.message.selection-batch-size`; no early-ack mode is introduced.
+
+For coordinator-backed SMPP listeners, submission processing runs outside the socket's network
+reader on at most **100 concurrent processing tasks**, with **1,000 additional queued tasks per
+worker**. This separate bound lets submissions overlap without preventing the connection from
+writing responses or receiving receipts while admission waits. Overflow returns `STATUS_THROTTLED`
+without entering admission; stopping listeners return `STATUS_SYSERR` without waiting for an
+active admission on the network reader. Queueing is not acceptance:
+success still follows confirmed admission. Shutdown fences new submissions and waits for active
+processing before disposing response resources, without interrupting an uncertain database commit.
+Memory/file coordinators use the same SMPP processing boundary but do not use PostgreSQL collection.
+Legacy listeners without a coordinator keep their existing direct processing path.
+
+### Source and multipart ownership
+
 `PendingMessageStore.admit` and `admitHeld` return the supplied stable `SourceId` only after acceptance.
-`OutboundCoordinator.accept` and `acceptHeld` propagate that confirmed handle. A null or substituted
+`OutboundCoordinator.accept` propagates that confirmed handle. A null or substituted
 backend result is an ownership failure, never permission to acknowledge untracked work. `acceptPart`
 similarly confirms the source in its returned `MultipartMembership`. `admitHeld` remains available for
 generic held work without assigning it to a multipart group.
@@ -244,7 +298,7 @@ for every retained group. See the [file architecture and bounds](16-filesystem-p
 Pending readiness recipes and runtime release are **not durable checkpoints**. A file selected backend
 separately commits the selected result, which can contain the assembled execution payload.
 Pending-only recovery may repeat processing. Selection/destination decisions survive only under
-their own configured stage guarantees. Within a running process, memory `makeHeldReady` retains the
+their own configured stage guarantees. Within a running process, the memory store retains the
 first source-to-projection binding and prepared payload. File recipes retain source ownership and
 assembly mode; a failed handoff derives a fresh execution from the unchanged originals on retry.
 Both paths prevent duplicate ready work while the original sources remain retained.
@@ -309,7 +363,7 @@ Awaiting asynchronous outcomes does not hold a sending slot. Count limits do not
 
 ```mermaid
 flowchart LR
-    parent["Parent WorkId W1<br/>recorded destination A"] --> original["Attempt at A<br/>multipart requests"]
+    parent["Execution E1<br/>recorded destination A"] --> original["Attempt at A<br/>multipart requests"]
     original --> outstanding["Original requests still outstanding"]
     original --> policy{Retry policy}
     policy -->|Same worker| same[Replacement at A]
@@ -410,12 +464,14 @@ existing router/worker startup. A failing coordinated admission never falls back
 | `file/file/memory` | Implemented; explicit pending path required | Restore committed selection IDs, membership and payloads; reroute using current configuration. |
 | `file/memory/file` | Implemented; explicit pending path required | Reselect not-yet-routed sources; restore recorded destinations. |
 | `file/file/file` | Implemented; explicit pending path required | Restore selected work and recorded destinations. |
-| PostgreSQL profiles | Future [#333](https://github.com/cytechmobile/sendium/issues/333) | Only explicitly implemented combinations. |
+| `postgresql/memory/memory` | Implemented; shared PostgreSQL connection required | Recover committed sources; reselect and reroute. |
+| `postgresql/postgresql/memory` | Implemented; shared PostgreSQL connection required | Restore committed selected IDs, complete source membership and payloads; reroute. |
+| `postgresql/memory/postgresql`, `postgresql/postgresql/postgresql` | Implemented; shared PostgreSQL connection required | Restore the execution ID, destination and routed payload; terminal work resumes cleanup, not sending. |
 
-Future profiles are not selectable today. Memory remains the non-durable default; file profiles
-are opt-in. The DLR subsystem selects its own backend independently: PostgreSQL by default, or
-[local file storage](13-dlr-persistence.md#local-file-storage) for a single instance. Neither DLR
-backend is an outbound profile or makes outbound stages durable. File outbound and file DLR storage share
+Future profiles are not selectable today. Memory remains the non-durable default; file and PostgreSQL profiles
+are opt-in. The DLR subsystem selects its own backend independently: PostgreSQL by default,
+[local file storage](13-dlr-persistence.md#local-file-storage), process-local memory, or disabled handling.
+A DLR backend is not an outbound profile and does not make outbound stages durable. File outbound and file DLR storage share
 the local-file limits: they survive process and container restarts on a retained volume, not host
 power loss or undetected storage corruption, and they are recovered from stopped backups. Durable recovery must reconcile identities and resume the latest recorded stage without
 scheduling earlier retained records independently. It requires surviving storage and remains at least
@@ -428,6 +484,13 @@ Durable provider
 outcome/retry checkpoints remain outside this delivery.
 
 ### Storage readiness and metrics
+
+For PostgreSQL collection, `sendium.sms.storage.operation` with `backend=postgresql` and
+`operation=admit_batch` measures batch attempts, including storage-lock wait—not individual
+accepted submissions or the earlier collection window. A successful batch can contain per-request
+rejections; `outcome=error` records failed batch operations. Use ingress submission metrics/statuses
+for accepted/rejected message counts. Direct
+single-source store calls retain their `admit` operation.
 
 `/q/health/ready` includes `sendium-sms-storage`. It is UP only while the shared coordinator
 is running, all selected stores report READY, and any coordinator-owned multipart recovery is safe.
@@ -475,9 +538,12 @@ export SENDIUM_E2E_REVISION="$(git rev-parse HEAD)"
 
 This opt-in smoke creates its own named spool volume and checks committed HTTP/SMPP and duplicate
 multipart admissions across forced replacement. `SENDIUM_E2E_STORAGE_PROFILE` accepts
-`file/memory/memory` (the flag's default), `file/file/memory`, `file/memory/file` or `file/file/file`.
+`file/memory/memory` (the flag's default), `file/file/memory`, `file/memory/file`, `file/file/file`,
+or `postgresql/memory/memory`. The PostgreSQL profile checks committed database rows instead of spool files
+and does not create a spool volume; use a dedicated test database as described in the
+[PostgreSQL guide](17-postgresql-outbound-storage.md#packaged-jvm-restart-proof).
 The selected profile checks stable selection IDs under an unmatched routing gate. File-routed profiles
-check stable work IDs and recorded-destination dispatch while current routing points elsewhere.
+check stable execution IDs and recorded-destination dispatch while current routing points elsewhere.
 Gate changes use explicit replacement rather than depending on bind-mount file-watch delivery.
 The simulator sends DLRs after final replacement and required correlation handoffs; provider acceptance
 is not treated as receipt delivery. All cases finish the recovered multipart group and check provider
@@ -504,7 +570,9 @@ PostgreSQL or file, remains independently owned. Follow the [file-profile rollba
 Embedding applications supply compatible `M extends StandardMessage` stores, selection/preparation,
 snapshot policy, tracking handoffs and lifecycle orchestration. Constructors are passive; the default
 coordinator requires fresh stages and supports indexed durable pending recovery with memory or file
-selected/routed stores in the five supported profiles. File selected/routed stores must share the same
+selected/routed stores in the supported profiles above. PostgreSQL pending composes with memory or
+PostgreSQL selected storage and memory or PostgreSQL routed storage. PostgreSQL selected/routed storage shares the same
+`PostgresqlPendingMessageStore` physical owner. File selected/routed stores must share the same
 `FilePendingMessageStore` spool owner. The file implementations use the explicit
 `StandardMessage` representation, not arbitrary custom-subtype serialization.
 

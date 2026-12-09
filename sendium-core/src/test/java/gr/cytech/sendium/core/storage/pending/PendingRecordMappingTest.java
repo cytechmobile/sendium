@@ -23,7 +23,8 @@ class PendingRecordMappingTest {
     private final PendingRecordCodec codec = new PendingRecordCodec();
 
     static Stream<Field> messageFields() {
-        return Stream.of(StandardMessage.class.getFields()).filter(field -> !Modifier.isStatic(field.getModifiers()));
+        return Stream.of(StandardMessage.class.getFields())
+                .filter(field -> !Modifier.isStatic(field.getModifiers()) && !Modifier.isTransient(field.getModifiers()));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -46,6 +47,14 @@ class PendingRecordMappingTest {
         assertThatThrownBy(() -> new PendingSourceRecord(new SourceId(UUID.randomUUID()),
                 PendingSourceRecord.Disposition.READY, PendingMessageData.capture(message())))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void runtimeExecutionIdDoesNotBecomePartOfTheAcceptedEnvelope() {
+        StandardMessage message = message();
+        message.executionId = UUID.randomUUID();
+
+        assertThat(codec.decode(codec.encode(source(message))).message().restore().executionId).isNull();
     }
 
     @Test

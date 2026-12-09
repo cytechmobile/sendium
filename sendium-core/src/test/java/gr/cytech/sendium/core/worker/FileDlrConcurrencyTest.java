@@ -31,7 +31,7 @@ class FileDlrConcurrencyTest {
             MessageState smpp = pending(storage, smppState("A"));
             List<String> due = new ArrayList<>();
             for (int i = 0; i < 10; i++) {
-                due.add(pending(storage, httpState()).getGatewayMsgId());
+                due.add(pending(storage, httpState()).getSourceId());
             }
             var start = new CountDownLatch(1);
             List<Future<Optional<MessageState>>> starters = new ArrayList<>();
@@ -39,7 +39,7 @@ class FileDlrConcurrencyTest {
             for (int i = 0; i < 16; i++) {
                 starters.add(executor.submit(() -> {
                     start.await();
-                    return storage.startDeliveryAttempt(smpp.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP);
+                    return storage.startDeliveryAttempt(smpp.getSourceId(), MessageState.DeliveryChannel.SMPP);
                 }));
                 claimers.add(executor.submit(() -> {
                     start.await();
@@ -55,7 +55,7 @@ class FileDlrConcurrencyTest {
             assertThat(owners).isOne();
             List<String> claimed = new ArrayList<>();
             for (var claimer : claimers) {
-                claimer.get(10, TimeUnit.SECONDS).forEach(state -> claimed.add(state.getGatewayMsgId()));
+                claimer.get(10, TimeUnit.SECONDS).forEach(state -> claimed.add(state.getSourceId()));
             }
             assertThat(new HashSet<>(claimed)).hasSameSizeAs(claimed).containsExactlyInAnyOrderElementsOf(due);
         }

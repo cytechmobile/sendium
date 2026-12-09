@@ -36,29 +36,29 @@ class FileDlrRetentionTest {
         try (var storage = open()) {
             MessageState waiting = httpState();
             storage.recordProviderAccepted(waiting, "P", "waiting");
-            active.add(waiting.getGatewayMsgId());
-            active.add(pending(storage, httpState()).getGatewayMsgId());
+            active.add(waiting.getSourceId());
+            active.add(pending(storage, httpState()).getSourceId());
             MessageState claimed = pending(storage, smppState("A"));
-            storage.startDeliveryAttempt(claimed.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
-            active.add(claimed.getGatewayMsgId());
+            storage.startDeliveryAttempt(claimed.getSourceId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
+            active.add(claimed.getSourceId());
             MessageState retrying = pending(storage, httpState());
             storage.claimDueHttpDeliveries(10).forEach(state -> {
-                if (state.getGatewayMsgId().equals(retrying.getGatewayMsgId())) {
-                    storage.retryDelivery(state.getGatewayMsgId(), 1, "timeout", 60 * WEEK);
+                if (state.getSourceId().equals(retrying.getSourceId())) {
+                    storage.retryDelivery(state.getSourceId(), 1, "timeout", 60 * WEEK);
                 }
             });
-            active.add(retrying.getGatewayMsgId());
+            active.add(retrying.getSourceId());
             failed = failedAt(storage, 0);
 
             // A month later the next write runs the periodic cleanup.
             clock.set(30 * WEEK);
             storage.recordProviderAccepted(httpState(), "P", "trigger");
-            assertThat(storage.getState(failed.getGatewayMsgId())).isEmpty();
+            assertThat(storage.getState(failed.getSourceId())).isEmpty();
             assertThat(storage.expireFailures(1_000)).isZero();
             for (String id : active) {
                 assertThat(storage.getState(id)).as(id).isPresent();
             }
-            assertThat(storage.correlationOwner("P", "waiting")).contains(waiting.getGatewayMsgId());
+            assertThat(storage.correlationOwner("P", "waiting")).contains(waiting.getSourceId());
         }
     }
 
@@ -68,10 +68,10 @@ class FileDlrRetentionTest {
             MessageState failed = failedAt(storage, 1_000);
             clock.set(1_000 + WEEK - 1);
             assertThat(storage.expireFailures(10)).isZero();
-            assertThat(storage.getState(failed.getGatewayMsgId())).isPresent();
+            assertThat(storage.getState(failed.getSourceId())).isPresent();
             clock.set(1_000 + WEEK);
             assertThat(storage.expireFailures(10)).isOne();
-            assertThat(storage.getState(failed.getGatewayMsgId())).isEmpty();
+            assertThat(storage.getState(failed.getSourceId())).isEmpty();
         }
         Duration hour = Duration.ofHours(1);
         clock.set(0);
@@ -81,7 +81,7 @@ class FileDlrRetentionTest {
             assertThat(storage.expireFailures(10)).isZero();
             clock.set(10 + hour.toMillis());
             assertThat(storage.expireFailures(10)).isOne();
-            assertThat(storage.getState(failed.getGatewayMsgId())).isEmpty();
+            assertThat(storage.getState(failed.getSourceId())).isEmpty();
         }
     }
 
@@ -97,7 +97,7 @@ class FileDlrRetentionTest {
             storage.recordProviderAccepted(trigger, "P", "trigger");
             // Three cleanup units of at most 1,000 rows each, then the triggering write.
             assertThat(committedFailures).containsExactly("1001", "1", "0", "0");
-            assertThat(storage.getState(trigger.getGatewayMsgId())).isPresent();
+            assertThat(storage.getState(trigger.getSourceId())).isPresent();
         }
     }
 
@@ -116,7 +116,7 @@ class FileDlrRetentionTest {
             clock.set(WEEK + Duration.ofHours(1).toMillis());
             assertThatThrownBy(() -> storage.recordProviderAccepted(httpState(), "P", "trigger"))
                     .isInstanceOf(DlrStorageException.class).hasMessageContaining("reason:unavailable");
-            assertThatThrownBy(() -> storage.getState(httpState().getGatewayMsgId()))
+            assertThatThrownBy(() -> storage.getState(httpState().getSourceId()))
                     .isInstanceOf(DlrStorageException.class);
         }
         try (Connection connection = raw(root)) {
@@ -135,8 +135,8 @@ class FileDlrRetentionTest {
     private MessageState failedAt(FileDlrStorage storage, long failedAt) {
         clock.set(failedAt);
         MessageState state = pending(storage, smppState("A"));
-        storage.startDeliveryAttempt(state.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
-        assertThat(storage.failDelivery(state.getGatewayMsgId(), 1, "gone")).isTrue();
+        storage.startDeliveryAttempt(state.getSourceId(), MessageState.DeliveryChannel.SMPP).orElseThrow();
+        assertThat(storage.failDelivery(state.getSourceId(), 1, "gone")).isTrue();
         return state;
     }
 

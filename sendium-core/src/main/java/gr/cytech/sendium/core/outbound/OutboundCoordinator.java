@@ -2,13 +2,10 @@ package gr.cytech.sendium.core.outbound;
 
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
-import gr.cytech.sendium.core.storage.OutboundStage;
-import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.pending.MultipartMembership;
 import gr.cytech.sendium.core.storage.pending.PendingMultipartRecovery;
 
@@ -53,9 +50,6 @@ public interface OutboundCoordinator<M extends StandardMessage> extends AutoClos
     /** Accepts ready source ownership and returns the same confirmed handle before protocol success; null is never acceptance. */
     SourceId accept(SourceId source, M message);
 
-    /** Accepts ownership without making the source routable; returns the same confirmed handle as accept. */
-    SourceId acceptHeld(SourceId source, M message);
-
     /** Accepts a multipart source with stable group membership before protocol success. */
     MultipartMembership acceptPart(SourceId source, M message, Duration timeout);
 
@@ -64,7 +58,7 @@ public interface OutboundCoordinator<M extends StandardMessage> extends AutoClos
      * The caller decides which sources form an assembled message or an individual expired part.
      * This is an existing-work transition and remains available while shutting down; new admissions do not.
      */
-    void makeHeldReady(Set<SourceId> sources, M message);
+    void makeSourcesReadyForRouting(Set<SourceId> sources, M message);
 
     /** Selects at most limit eligible pending items into the router backlog, returning the newly staged count. */
     int selectToRouter(int limit);
@@ -100,7 +94,7 @@ public interface OutboundCoordinator<M extends StandardMessage> extends AutoClos
      * Legacy/external ownership remains unchanged when empty; selected managed modes must
      * explicitly compose a coordinator that supplies their enforcement.
      */
-    default Optional<Consumer<M>> providerPreparation(WorkId work) {
+    default Optional<Consumer<M>> providerPreparation(ExecutionId id) {
         return Optional.empty();
     }
 
@@ -111,12 +105,6 @@ public interface OutboundCoordinator<M extends StandardMessage> extends AutoClos
      */
     void returnToRouted(Routed<M> work);
 
-    /** Relinquishes a pre-provider take's scheduling window without completing source/destination ownership. */
-    default void deferFromRouted(Routed<M> work) {
-        throw new OutboundStorageException(OutboundStage.Role.ROUTED_WORK, OutboundStorageException.Reason.UNSUPPORTED,
-                "routedDefer|error|reason:unsupportedCoordinator");
-    }
-
     /**
      * Reports terminal processing of all provider parts for this work, conditional on successful required
      * handoff for all parts. The provider-processing integration aggregates part outcomes and handoffs.
@@ -125,14 +113,14 @@ public interface OutboundCoordinator<M extends StandardMessage> extends AutoClos
      * completes after work completion and pending/selected cleanup. Duplicate callbacks are harmless,
      * including after cleanup, and may never complete unrelated work.
      */
-    CompletionStage<Void> complete(WorkId work, CompletionStage<Void> requiredHandoff);
+    CompletionStage<Void> complete(ExecutionId id, CompletionStage<Void> requiredHandoff);
 
     /**
      * Terminal filter rejection/drop before a destination exists, with the same handoff rule as complete.
      * A routing miss is not terminal and must instead return to the router. Routed selections cannot
      * be discarded through this operation.
      */
-    CompletionStage<Void> discard(SelectionId selection, CompletionStage<Void> requiredHandoff);
+    CompletionStage<Void> discard(ExecutionId id, CompletionStage<Void> requiredHandoff);
 
     /**
      * After beginShutdown and application-owned drain/stop/join, returns unfinished work to its owning stage and

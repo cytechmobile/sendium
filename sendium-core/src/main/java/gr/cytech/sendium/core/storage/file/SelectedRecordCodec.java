@@ -1,8 +1,8 @@
 package gr.cytech.sendium.core.storage.file;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.outbound.OutboundWork.ExecutionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
-import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.pending.PendingMessageData;
@@ -59,7 +59,7 @@ final class SelectedRecordCodec {
             if (version.intValue() != 1) {
                 throw new OutboundStorageException(ROUTER_QUEUE, UNSUPPORTED, "selectedRecovery|error|reason:unsupportedVersion");
             }
-            final SelectionId id = new SelectionId(uuid(node.required("selectionId")));
+            final ExecutionId id = new ExecutionId(uuid(node.required("selectionId")));
             JsonNode array = node.required("sources");
             if (!array.isArray()) {
                 throw invalid(null);

@@ -31,8 +31,8 @@ class DlrDisabledStartupTest {
     @Inject Instance<DlrStorageReadinessCheck> readiness;
     @Inject Instance<DlrStorageMetrics> collector;
     @Inject MeterRegistry metrics;
-    @Inject @DataSource("dlr") InjectableInstance<AgroalDataSource> datasource;
-    @Inject @FlywayDataSource("dlr") InjectableInstance<Flyway> flyway;
+    @Inject @DataSource("sendium") InjectableInstance<AgroalDataSource> datasource;
+    @Inject @FlywayDataSource("sendium") InjectableInstance<Flyway> flyway;
 
     @Test
     void disabledBuildCreatesNoDlrSubsystem() {

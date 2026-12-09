@@ -10,7 +10,7 @@ public sealed interface ProviderDlrEvent {
 
     private static MessageState snapshot(MessageState source) {
         Objects.requireNonNull(source, "message");
-        MessageState copy = new MessageState(source.getGatewayMsgId(), source.getAccountId(), source.getSystemId(),
+        MessageState copy = new MessageState(source.getSourceId(), source.getAccountId(), source.getSystemId(),
                 source.getSourceAddr(), source.getDestAddr(), source.getForwardDlrUrl());
         copy.setDeliveryChannel(source.getDeliveryChannel());
         copy.setDlrMask(source.getDlrMask());

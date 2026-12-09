@@ -81,8 +81,8 @@ class FileDlrFaultRecoveryIT {
                             "system", "from", "to", "https://callback.test/" + padding);
                     state.setDeliveryChannel(MessageState.DeliveryChannel.HTTP);
                     try {
-                        storage.recordProviderAccepted(state, "P", state.getGatewayMsgId());
-                        acknowledged.add(state.getGatewayMsgId());
+                        storage.recordProviderAccepted(state, "P", state.getSourceId());
+                        acknowledged.add(state.getSourceId());
                     } catch (DlrStorageException e) {
                         failure = e;
                     }
@@ -116,7 +116,7 @@ class FileDlrFaultRecoveryIT {
             setPermissions(directory, "rwx------", "rw-------");
             check(before.equals(digest(directory)), "refused open left files unchanged");
             try (var storage = FileDlrStorage.open(directory)) {
-                check(storage.getState(state.getGatewayMsgId()).isPresent(), "state intact after permissions restored");
+                check(storage.getState(state.getSourceId()).isPresent(), "state intact after permissions restored");
             }
         }
 
@@ -128,7 +128,7 @@ class FileDlrFaultRecoveryIT {
                         FaultProbe.class.getName(), "lockAttempt", directory.toString()).inheritIO().start();
                 check(second.waitFor(60, TimeUnit.SECONDS), "second process finished");
                 check(second.exitValue() == 3, "second process saw ownership conflict, exit " + second.exitValue());
-                check(owner.getState(state.getGatewayMsgId()).isPresent(), "owner keeps serving");
+                check(owner.getState(state.getSourceId()).isPresent(), "owner keeps serving");
             }
         }
 
@@ -142,7 +142,7 @@ class FileDlrFaultRecoveryIT {
 
         private static void incompatible(Path directory) throws Exception {
             seed(directory);
-            for (String pragma : List.of("PRAGMA user_version = 99", "PRAGMA application_id = 7")) {
+            for (String pragma : List.of("PRAGMA user_version = 1", "PRAGMA user_version = 99", "PRAGMA application_id = 7")) {
                 try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + directory.resolve("dlr.db"));
                      Statement statement = connection.createStatement()) {
                     statement.execute(pragma);

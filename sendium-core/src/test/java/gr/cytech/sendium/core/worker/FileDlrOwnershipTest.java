@@ -39,7 +39,7 @@ class FileDlrOwnershipTest {
                 try (var owner = FileDlrStorage.open(root)) {
                     assertThatThrownBy(() -> FileDlrStorage.open(root))
                             .hasMessage("fileDlrOpen|error|reason:ownershipConflict");
-                    assertThat(owner.correlationOwner("P", "X")).contains(existing.getGatewayMsgId());
+                    assertThat(owner.correlationOwner("P", "X")).contains(existing.getSourceId());
                 }
                 return;
             }
@@ -48,7 +48,7 @@ class FileDlrOwnershipTest {
                 Files.createDirectories(root);
                 execute(root, "CREATE TABLE unrelated (value TEXT)");
             }
-            case "missing-schema-object" -> execute(root, "DROP INDEX provider_correlation_gateway_idx");
+            case "missing-schema-object" -> execute(root, "DROP INDEX provider_correlation_source_idx");
             case "zero-length" -> {
                 Files.createDirectories(root);
                 Files.createFile(database);
@@ -89,7 +89,7 @@ class FileDlrOwnershipTest {
             assertThat(database.toFile().setWritable(true)).isTrue();
         }
         try (var storage = FileDlrStorage.open(root)) {
-            assertThat(storage.correlationOwner("P", "X")).contains(existing.getGatewayMsgId());
+            assertThat(storage.correlationOwner("P", "X")).contains(existing.getSourceId());
         }
     }
 

@@ -22,8 +22,8 @@ class FileDlrAcceptanceTest {
             storage.recordProviderAccepted(accepted, "P", "X");
         }
         try (var reopened = FileDlrStorage.open(root)) {
-            assertThat(reopened.correlationOwner("P", "X")).contains(accepted.getGatewayMsgId());
-            assertThat(reopened.getState(accepted.getGatewayMsgId())).get().satisfies(state -> {
+            assertThat(reopened.correlationOwner("P", "X")).contains(accepted.getSourceId());
+            assertThat(reopened.getState(accepted.getSourceId())).get().satisfies(state -> {
                 assertThat(state.getAccountId()).isEqualTo("account");
                 assertThat(state.getSystemId()).isEqualTo("system");
                 assertThat(state.getSourceAddr()).isEqualTo("from");
@@ -60,13 +60,13 @@ class FileDlrAcceptanceTest {
             storage.recordProviderAccepted(second, "P", "Y");
         }
         try (var reopened = FileDlrStorage.open(root)) {
-            assertThat(reopened.correlationOwner("P", "X1")).contains(j.getGatewayMsgId());
-            assertThat(reopened.correlationOwner("P", "X2")).contains(g.getGatewayMsgId());
-            assertThat(reopened.correlationOwner("Q", "X1")).contains(h.getGatewayMsgId());
-            assertThat(reopened.getState(g.getGatewayMsgId()).orElseThrow().getProviderMessageId()).isEqualTo("X2");
-            assertThat(reopened.getState(j.getGatewayMsgId()).orElseThrow().getProviderMessageId()).isEqualTo("X1");
-            assertThat(reopened.correlationOwner("P", "Y")).contains(second.getGatewayMsgId());
-            MessageState previous = reopened.getState(first.getGatewayMsgId()).orElseThrow();
+            assertThat(reopened.correlationOwner("P", "X1")).contains(j.getSourceId());
+            assertThat(reopened.correlationOwner("P", "X2")).contains(g.getSourceId());
+            assertThat(reopened.correlationOwner("Q", "X1")).contains(h.getSourceId());
+            assertThat(reopened.getState(g.getSourceId()).orElseThrow().getProviderMessageId()).isEqualTo("X2");
+            assertThat(reopened.getState(j.getSourceId()).orElseThrow().getProviderMessageId()).isEqualTo("X1");
+            assertThat(reopened.correlationOwner("P", "Y")).contains(second.getSourceId());
+            MessageState previous = reopened.getState(first.getSourceId()).orElseThrow();
             assertThat(previous.getProviderName()).isNull();
             assertThat(previous.getProviderMessageId()).isNull();
         }
@@ -82,11 +82,11 @@ class FileDlrAcceptanceTest {
             accepted.setReassembledParts(List.of("changed"));
             accepted.setProviderMessageId("changed");
 
-            MessageState returned = storage.getState(accepted.getGatewayMsgId()).orElseThrow();
+            MessageState returned = storage.getState(accepted.getSourceId()).orElseThrow();
             returned.setDlrMask(0);
             returned.setDeliveryStatus(MessageState.DeliveryStatus.FAILED);
 
-            MessageState stored = storage.getState(accepted.getGatewayMsgId()).orElseThrow();
+            MessageState stored = storage.getState(accepted.getSourceId()).orElseThrow();
             assertThat(stored.getDlrMask()).isEqualTo(1);
             assertThat(stored.getReassembledParts()).containsExactlyElementsOf(parts);
             assertThat(stored.getProviderMessageId()).isEqualTo("X");

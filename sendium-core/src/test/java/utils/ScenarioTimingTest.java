@@ -15,6 +15,17 @@ class ScenarioTimingTest {
     Path directory;
 
     @Test
+    void recordsDurableProfileWithoutChangingLegacyFields() throws Exception {
+        Path output = directory.resolve("durable.tsv");
+        var clock = new AtomicLong();
+        var timing = new ScenarioTiming(output, "native", "postgresql", "postgresql/memory/postgresql", clock::get);
+        timing.run("packaged", () -> clock.set(2_000_000_000L));
+        assertThat(Files.readAllLines(output)).containsExactly(
+                "native\tpostgresql\tpackaged\tstarted\t\tpostgresql/memory/postgresql",
+                "native\tpostgresql\tpackaged\tpassed\t2.0\tpostgresql/memory/postgresql");
+    }
+
+    @Test
     void recordsFailedScenario() throws Exception {
         Path output = directory.resolve("scenarios.tsv");
         var clock = new AtomicLong();

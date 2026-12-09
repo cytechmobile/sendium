@@ -116,11 +116,11 @@ class PendingCompletionFailureTest {
                 StandardMessage message = new StandardMessage();
                 message.serial = id.value().toString();
                 message.body = "part-" + part;
-                sources.add(coordinator.acceptHeld(id, message));
+                sources.add(pending.admitHeld(id, message));
             }
             StandardMessage aggregate = new StandardMessage();
             aggregate.body = "aggregate";
-            coordinator.makeHeldReady(sources, aggregate);
+            coordinator.makeSourcesReadyForRouting(sources, aggregate);
             assertThat(coordinator.selectToRouter(1)).isEqualTo(1);
             selected = coordinator.takeForRouting(Duration.ZERO).orElseThrow();
             coordinator.recordToRouted(selected, new Destination<>("provider", selected.message()));
