@@ -106,7 +106,7 @@ public class DlrService {
         return storage.failInvalidDelivery(gatewayMsgId, expectedAttempt, result);
     }
 
-    private MessageState.MessageStatus mapDlrState(int dlrState) {
+    static MessageState.MessageStatus mapDlrState(int dlrState) {
         return switch (dlrState) {
             case StandardMessage.DLR_STAT_DELIVRD, StandardMessage.DLR_STAT_SEEN ->
                 MessageState.MessageStatus.DELIVERED;

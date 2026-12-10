@@ -190,14 +190,18 @@ public class ForwardDlrService {
         }
     }
 
-    private HttpRequest buildRequest(MessageState state) {
+    static HttpRequest buildRequest(MessageState state) {
+        return buildRequest(state, mapToKannelType(state.getStatus()));
+    }
+
+    static HttpRequest buildRequest(MessageState state, int eventType) {
         String callbackTemplate = state.getForwardDlrUrl();
         if (callbackTemplate == null || callbackTemplate.isBlank()) {
             throw new IllegalArgumentException("Missing callback URI");
         }
         boolean jsonPost = state.getHttpCallbackFormat() == HttpCallbackFormat.JSON_POST;
         String forwardUrl = jsonPost ? callbackTemplate : buildForwardUrl(
-                callbackTemplate, state.getGatewayMsgId(), state.getProviderMessageId(), mapToKannelType(state.getStatus()));
+                callbackTemplate, state.getGatewayMsgId(), state.getProviderMessageId(), eventType);
         URI uri = URI.create(forwardUrl);
         String scheme = uri.getScheme();
         String normalizedScheme = scheme == null ? "" : scheme.toLowerCase(Locale.ROOT);
@@ -269,7 +273,7 @@ public class ForwardDlrService {
                 MessageTrace.value(gatewayMsgId), attempt, MessageTrace.value(operation));
     }
 
-    int mapToKannelType(MessageState.MessageStatus status) {
+    static int mapToKannelType(MessageState.MessageStatus status) {
         if (status == null) {
             return DLR_BUFFERED;
         }
@@ -281,7 +285,7 @@ public class ForwardDlrService {
         };
     }
 
-    String buildForwardUrl(String template, String gatewayId, String providerId, int kannelType) {
+    static String buildForwardUrl(String template, String gatewayId, String providerId, int kannelType) {
         StringBuilder result = new StringBuilder(template.length());
         for (int index = 0; index < template.length(); index++) {
             char current = template.charAt(index);

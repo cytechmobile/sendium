@@ -20,6 +20,7 @@ import gr.cytech.sendium.core.queue.QueueProvider;
 import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
+import gr.cytech.sendium.core.worker.ClientDlr;
 import gr.cytech.sendium.core.worker.DlrStorageException;
 import gr.cytech.sendium.core.worker.ForwardMoService;
 import gr.cytech.sendium.core.worker.MemoryProviderCorrelationMap;
@@ -63,6 +64,7 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SmppClientWorkerTest {
@@ -970,6 +972,24 @@ class SmppClientWorkerTest {
         assertThat(worker.coordinatedRequests).hasSize(1);
         assertThat(accepted.poll()).isNull();
         assertThat(metricRegistry.get("sendium.dlr.correlation.write.failures").counter().count()).isEqualTo(1);
+    }
+
+    @Test
+    void finalProviderRejectionOffersAnEnrichedReceiptWithoutWritingACorrelation() throws Exception {
+        var accepted = new Queue<StandardMessage>();
+        var correlations = mock(ProviderCorrelationMap.class);
+        var worker = correlationWorker("carrier-a", correlations, accepted);
+        var message = messageWithDlrMetadata("account-a");
+
+        worker.coordinatedProviderHandoff(message, SmppConstants.STATUS_INVDSTADR, null).toCompletableFuture().join();
+
+        assertThat(accepted.poll()).isInstanceOfSatisfying(ClientDlr.class, receipt -> {
+            assertThat(receipt.type).isEqualTo(StandardMessage.MSG_DLR);
+            assertThat(receipt.serial).isEqualTo(message.serial);
+            assertThat(receipt.state).isEqualTo(StandardMessage.DLR_STAT_FAILED);
+            assertThat(receipt.extrid).isNull();
+        });
+        verifyNoInteractions(correlations);
     }
 
     private TestSmppClientWorker correlationWorker(String provider, ProviderCorrelationMap correlations,

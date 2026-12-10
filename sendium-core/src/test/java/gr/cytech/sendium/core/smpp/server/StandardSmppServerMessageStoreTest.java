@@ -68,6 +68,17 @@ class StandardSmppServerMessageStoreTest {
     }
 
     @Test
+    void acceptedQueueBindDoesNotReplayLegacyReceipts() throws Exception {
+        when(worker.usesAcceptedQueue()).thenReturn(true);
+
+        messageStore.onClientConnected("sys1");
+
+        assertFalse(messageStore.tracksDlrDeliveryAttempts());
+        verifyNoInteractions(dlrService);
+        verify(worker, never()).enqueue(any());
+    }
+
+    @Test
     void markAsUnpushedFallsBackWhenPersistenceIsDisabled() {
         when(workerResources.isDlrPersistenceEnabled()).thenReturn(false);
         StandardMessage dlr = new StandardMessage();

@@ -29,6 +29,7 @@ import gr.cytech.sendium.routing.StandardRoutingManager;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.arc.DefaultBean;
+import io.quarkus.arc.lookup.LookupIfProperty;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
@@ -56,6 +57,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -87,6 +89,15 @@ public class StandaloneOutboundPipeline implements HealthCheck {
             acceptedQueue = queues.get();
             rejectedHandoffs = metrics.counter("sendium.outbound.worker.handoff.rejected");
         }
+    }
+
+    @Produces
+    @Singleton
+    @DefaultBean
+    @Named("accepted")
+    @LookupIfProperty(name = "sendium.message.accepted.enabled", stringValue = "true")
+    static Queue<StandardMessage> memoryAcceptedQueue(Config config) {
+        return new Queue<>(new LinkedBlockingQueue<>(positive(config, "pending.capacity", 10000)));
     }
 
     // Resolving profile validates the configured backends before constructing or starting any stage.

@@ -105,7 +105,7 @@ public class StandardSmppServerMessageStore implements SmppServerMessageStore<St
     }
 
     private boolean isDlrPersistenceEnabled() {
-        return worker.getWorkerResources().isDlrPersistenceEnabled();
+        return !worker.usesAcceptedQueue() && worker.getWorkerResources().isDlrPersistenceEnabled();
     }
 
     private DlrService getDlrService() {

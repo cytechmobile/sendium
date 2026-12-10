@@ -35,6 +35,7 @@ import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.PendingMessageStore;
 import gr.cytech.sendium.core.storage.pending.PendingMultipartRecovery;
+import gr.cytech.sendium.core.worker.ClientDlr;
 import gr.cytech.sendium.core.worker.FailDelayPolicy;
 import gr.cytech.sendium.core.worker.FailDelayPolicyAction;
 import gr.cytech.sendium.core.worker.WorkerType;
@@ -816,12 +817,45 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
             return;
         }
 
+        enqueueDlrRequests(handler, message, requests, started.getAsInt(), messageStore);
+    }
+
+    /** Queue-based receipts use the current bind and do not enter the legacy delivery store. */
+    public boolean forwardAcceptedDlr(ClientDlr receipt) {
+        if (!usesAcceptedQueue() || !isForwardDlrs() || bindHandler == null ||
+                !bindHandler.isSystemIdReachable(receipt.owner_id, receipt.systemId)) {
+            return false;
+        }
+        var handler = bindHandler.getHandlerForSending(receipt.owner_id, receipt.systemId);
+        var session = handler == null ? null : handler.getSession();
+        if (session == null || !session.isBound()) {
+            return false;
+        }
+        // Accepted uses StandardMessage for its standalone workers.
+        @SuppressWarnings("unchecked")
+        M message = (M) receipt;
+        try {
+            var requests = generateDeliverSmForDLR(message);
+            enqueueDlrRequests(handler, message, requests, 1, null);
+        } catch (Exception failure) {
+            logger.warn("deliverToClient|error|sourceId:{}|worker:{}|reason:generateReceiptFailed|failureType:{}",
+                    MessageTrace.value(receipt.serial), MessageTrace.value(getFullName()), failure.getClass().getSimpleName());
+        }
+        return true;
+    }
+
+    boolean usesAcceptedQueue() {
+        return acceptedQueue() != null;
+    }
+
+    private void enqueueDlrRequests(SmppServerSessionHandler<M> handler, M message, List<DeliverSm> requests,
+                                    int attempt, SmppServerMessageStore<M> deliveryStore) {
         Set<Integer> expectedParts = new HashSet<>();
         for (int i = 0; i < requests.size(); i++) {
             expectedParts.add(i);
         }
         DlrDeliveryBatch<M> batch = new DlrDeliveryBatch<>(
-                message, started.getAsInt(), expectedParts, messageStore, handler, receiptMetrics);
+                message, attempt, expectedParts, deliveryStore, handler, receiptMetrics);
         for (int i = 0; i < requests.size(); i++) {
             DeliverSm deliverSm = requests.get(i);
             String receiptMessageId = (String) deliverSm.getReferenceObject();
@@ -838,8 +872,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                     logger.info("deliverToClient|enqueued|worker:{}|{}", MessageTrace.value(getFullName()), MessageTrace.identifiers(message));
                 }
             } catch (RuntimeException e) {
-                logger.warn("Failed to enqueue SMPP DLR gatewayMsgId={} attempt={}",
-                        message.serial, started.getAsInt(), e);
+                logger.warn("deliverToClient|error|gatewayMsgId:{}|attempt:{}|reason:enqueueFailed",
+                        MessageTrace.value(message.serial), attempt, e);
                 batch.fail("enqueue_failed");
                 return;
             }

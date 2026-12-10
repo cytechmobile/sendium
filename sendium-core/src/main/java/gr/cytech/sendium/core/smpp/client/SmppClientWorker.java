@@ -279,6 +279,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     private ProviderRequestMetrics providerMetrics;
     private ProviderCorrelationMap providerCorrelations;
     private Counter failedCorrelationWrites;
+    private Counter failedRejectionReceiptOffers;
 
     //for fast initialization
     protected SmppClientWorker() {
@@ -353,6 +354,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     void bindProviderCorrelations(ProviderCorrelationMap correlations, MeterRegistry metrics) {
         providerCorrelations = correlations;
         failedCorrelationWrites = metrics.counter("sendium.dlr.correlation.write.failures");
+        failedRejectionReceiptOffers = metrics.counter("sendium.dlr.forward.dropped", "reason", "provider_rejection_offer_failed");
     }
 
     public void setupInstance(SendiumConfigurationProvider cp, String instName, Queue<M> routerQueue) {
@@ -746,8 +748,8 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             recordProviderCorrelation(message, providerMessageId);
             return finishSuccessfulSubmission(message);
         }
-        String hashed = getHashedMessageID(providerMessageId);
         if (status == SmppConstants.STATUS_OK) {
+            String hashed = getHashedMessageID(providerMessageId);
             if (message.dlrReturnMetadata != null && providerMessageId == null) {
                 throw new IllegalStateException("Provider acceptance has no usable correlation ID");
             }
@@ -758,9 +760,33 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         } else {
             String errorCode = respErrCodeMap == null ? String.valueOf(StandardMessage.DLR_ERR_SMS_FAILED) :
                     respErrCodeMap.getOrDefault(String.valueOf(status), String.valueOf(StandardMessage.DLR_ERR_SMS_FAILED));
-            return messageTracker.handoffSubmissionFailure(message, providerMessageId, hashed,
+            if (acceptedQueue() != null) {
+                offerProviderRejectionReceipt(message, providerMessageId, errorCode);
+                return CompletableFuture.completedStage(null);
+            }
+            return messageTracker.handoffSubmissionFailure(message, providerMessageId, getHashedMessageID(providerMessageId),
                     String.valueOf(status), StandardMessage.DLR_STAT_FAILED, errorCode);
         }
+    }
+
+    private void offerProviderRejectionReceipt(M message, String providerMessageId, String errorCode) {
+        if (message.dlrReturnMetadata == null) {
+            return;
+        }
+        @SuppressWarnings("unchecked")
+        M receipt = (M) ClientDlr.providerRejection(message, providerMessageId, errorCode);
+        try {
+            if (acceptedQueue().offer(receipt)) {
+                return;
+            }
+        } catch (RuntimeException failure) {
+            failedRejectionReceiptOffers.increment();
+            logger.warn("providerRejectionDlr|error|sourceId:{}|reason:acceptedQueueUnavailable|failureType:{}",
+                    MessageTrace.value(message.serial), failure.getClass().getSimpleName());
+            return;
+        }
+        failedRejectionReceiptOffers.increment();
+        logger.warn("providerRejectionDlr|error|sourceId:{}|reason:acceptedQueueRejected", MessageTrace.value(message.serial));
     }
 
     private void recordProviderCorrelation(M message, String providerMessageId) {

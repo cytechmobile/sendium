@@ -1,6 +1,7 @@
 package gr.cytech.sendium.core.smpp.server;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.util.MessageTrace;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
@@ -10,7 +11,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Tracks one durable SMPP DLR attempt across all generated deliver_sm parts.
+ * Tracks one SMPP DLR attempt across all generated deliver_sm parts.
  */
 public final class DlrDeliveryBatch<M extends StandardMessage> {
     public static final String COMPLETION_STORAGE_ERROR = "completion_storage_error";
@@ -119,6 +120,10 @@ public final class DlrDeliveryBatch<M extends StandardMessage> {
     }
 
     private void completeDelivery() {
+        if (messageStore == null) {
+            unregister();
+            return;
+        }
         boolean completed = false;
         try {
             completed = messageStore.completeDlrDeliveryAttempt(message, attempt);
@@ -135,6 +140,11 @@ public final class DlrDeliveryBatch<M extends StandardMessage> {
     }
 
     private void release(String result) {
+        if (messageStore == null) {
+            logger.warn("deliverToClient|error|gatewayMsgId:{}|reason:{}",
+                    MessageTrace.value(message.serial), result);
+            return;
+        }
         try {
             if (!messageStore.releaseDlrDeliveryAttempt(message, attempt, result)) {
                 logger.error("SMPP DLR attempt release was not applied gatewayMsgId={} attempt={} result={}",

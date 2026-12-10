@@ -7,9 +7,9 @@ import gr.cytech.sendium.core.http.KannelResource;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.InMemoryQueueProvider;
 import gr.cytech.sendium.core.queue.Queue;
+import gr.cytech.sendium.routing.RoutingFileParser;
 import gr.cytech.sendium.routing.AbstractRoutingManager;
 import gr.cytech.sendium.routing.OutgoingWorkerManager;
-import gr.cytech.sendium.routing.RoutingLookupResult;
 import gr.cytech.sendium.routing.StandardRoutingManager;
 import io.quarkus.test.QuarkusExtensionTest;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -26,7 +26,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.LinkedBlockingQueue;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -42,6 +41,8 @@ class AcceptedOutboundPipelineTest {
                     Beans.class, MessageLifecycleHttpTest.Credentials.class))
             .overrideConfigKey("quarkus.arc.exclude-dependency.core.group-id", "gr.cytech")
             .overrideConfigKey("quarkus.arc.exclude-dependency.core.artifact-id", "sendium-core")
+            .overrideConfigKey("sendium.message.accepted.enabled", "true")
+            .overrideConfigKey("sendium.message.pending.capacity", "1")
             .overrideConfigKey("quarkus.http.test-port", "0");
 
     @TestHTTPResource("/sendsms") URI endpoint;
@@ -50,6 +51,7 @@ class AcceptedOutboundPipelineTest {
 
     @Test
     void ingressDoesNotAcknowledgeARejectedAcceptedOffer() throws Exception {
+        beans.paused = true;
         URI uri = URI.create(endpoint + "?username=http-user&password=secret&from=Sender&to=306900000001&text=Hello");
         try (HttpClient client = HttpClient.newHttpClient()) {
             var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5)).GET().build();
@@ -67,28 +69,60 @@ class AcceptedOutboundPipelineTest {
         }
     }
 
+    @Test
+    void routesSmsAndDlrWorkWithTheSameRuleEngine() throws Exception {
+        var rawReceipt = new StandardMessage();
+        rawReceipt.type = StandardMessage.MSG_RAW_PROVIDER_DLR;
+        var clientReceipt = new StandardMessage();
+        clientReceipt.type = StandardMessage.MSG_DLR;
+        var sms = new StandardMessage();
+        beans.paused = false;
+
+        assertThat(beans.accepted.offer(rawReceipt)).isTrue();
+        assertThat(beans.correlatorQueue.dequeue(5_000)).isSameAs(rawReceipt);
+        assertThat(beans.accepted.offer(clientReceipt)).isTrue();
+        assertThat(beans.forwarderQueue.dequeue(5_000)).isSameAs(clientReceipt);
+        assertThat(beans.accepted.offer(sms)).isTrue();
+        assertThat(beans.workerQueue.dequeue(5_000)).isSameAs(sms);
+        assertThat(beans.directSmppQueue.poll()).isNull();
+    }
+
     @Singleton
     public static class Beans {
-        final Queue<StandardMessage> accepted = new Queue<>(new LinkedBlockingQueue<>(1));
+        @Inject @Named("accepted") Queue<StandardMessage> accepted;
         final Queue<StandardMessage> workerQueue = new Queue<>();
+        final Queue<StandardMessage> correlatorQueue = new Queue<>();
+        final Queue<StandardMessage> forwarderQueue = new Queue<>();
+        final Queue<StandardMessage> directSmppQueue = new Queue<>();
         volatile boolean paused = true;
 
         @Produces
         @Singleton
-        @Named("accepted")
-        Queue<StandardMessage> acceptedQueue() {
-            return accepted;
+        StandardRoutingManager routing() throws Exception {
+            var destination = worker("destination", workerQueue);
+            var correlator = worker("correlator", correlatorQueue);
+            var forwarder = worker("forwarder", forwarderQueue);
+            var directSmpp = worker("directsmpp", directSmppQueue);
+            return new StandardRoutingManager() {
+                {
+                    var rules = RoutingFileParser.parseRoutingTable(List.of(
+                            "correlator:type:==:" + StandardMessage.MSG_RAW_PROVIDER_DLR,
+                            "forwarder:type:==:" + StandardMessage.MSG_DLR,
+                            "directsmpp:type:==:" + StandardMessage.MSG_DLR,
+                            "destination::default:"));
+                    parseNewRoutingTable(rules, List.of(destination, correlator, forwarder, directSmpp));
+                }
+            };
         }
 
-        @Produces
-        @Singleton
         @SuppressWarnings("unchecked")
-        StandardRoutingManager routing() throws Exception {
+        private AbstractOutWorker<StandardMessage> worker(String name, Queue<StandardMessage> queue) {
             AbstractOutWorker<StandardMessage> worker = mock(AbstractOutWorker.class);
-            when(worker.offer(any())).thenAnswer(call -> workerQueue.offer(call.getArgument(0)));
-            var routing = mock(StandardRoutingManager.class);
-            when(routing.lookupForLifecycle(any())).thenReturn(new RoutingLookupResult(List.of(worker), true));
-            return routing;
+            when(worker.getFullName()).thenReturn("test." + name);
+            when(worker.getInstanceName()).thenReturn(name);
+            when(worker.acceptsMessages()).thenReturn(true);
+            when(worker.offer(any())).thenAnswer(call -> queue.offer(call.getArgument(0)));
+            return worker;
         }
 
         @Produces
