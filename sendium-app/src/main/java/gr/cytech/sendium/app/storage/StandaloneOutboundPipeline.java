@@ -6,6 +6,7 @@ import gr.cytech.sendium.core.outbound.DefaultOutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
 import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
+import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.PendingMessageStore;
@@ -25,6 +26,7 @@ import gr.cytech.sendium.routing.OutgoingWorkerManager;
 import gr.cytech.sendium.routing.RoutingLookupResult;
 import gr.cytech.sendium.routing.StandardOutboundDispatch;
 import gr.cytech.sendium.routing.StandardRoutingManager;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.arc.DefaultBean;
 import io.quarkus.runtime.ShutdownEvent;
@@ -36,6 +38,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
 import jakarta.enterprise.inject.Vetoed;
 import jakarta.inject.Inject;
+import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import jakarta.interceptor.Interceptor;
 import org.eclipse.microprofile.config.Config;
@@ -69,12 +72,22 @@ public class StandaloneOutboundPipeline implements HealthCheck {
     @Inject Config config;
     @Inject SendiumConfigurationHandler configuration;
     private StandardOutboundDispatch dispatch;
+    private Queue<StandardMessage> acceptedQueue;
+    private Counter rejectedHandoffs;
     private ScheduledExecutorService processors;
     private int batchSize;
     private final Object schedulingLock = new Object();
     private boolean stopping;
     private String processorFailure;
     private final Map<WorkId, StandardOutboundDispatch.ProviderExecution> executions = new ConcurrentHashMap<>();
+
+    @Inject
+    void bindAcceptedQueue(@Named("accepted") Instance<Queue<StandardMessage>> queues, MeterRegistry metrics) {
+        if (!queues.isUnsatisfied()) {
+            acceptedQueue = queues.get();
+            rejectedHandoffs = metrics.counter("sendium.outbound.worker.handoff.rejected");
+        }
+    }
 
     // Resolving profile validates the configured backends before constructing or starting any stage.
     @Produces
@@ -137,15 +150,17 @@ public class StandaloneOutboundPipeline implements HealthCheck {
 
     // The observed parameter registers pipeline startup after worker startup; its payload is not needed.
     void start(@Observes @Priority(Interceptor.Priority.APPLICATION + 100) StartupEvent event) {
-        if (coordinator == null) {
-            coordinator = coordinators.get();
-        }
-        var policy = selectedDlrPolicy(config, dlrStorages);
-        if (policy != OutboundDlrPolicy.UNRESTRICTED && !coordinator.enforcesDlrPolicy(policy)) {
-            throw new IllegalStateException("dlrPolicy|error|reason:selectedPolicyNotEnforced");
+        if (acceptedQueue == null) {
+            if (coordinator == null) {
+                coordinator = coordinators.get();
+            }
+            var policy = selectedDlrPolicy(config, dlrStorages);
+            if (policy != OutboundDlrPolicy.UNRESTRICTED && !coordinator.enforcesDlrPolicy(policy)) {
+                throw new IllegalStateException("dlrPolicy|error|reason:selectedPolicyNotEnforced");
+            }
+            dispatch = new StandardOutboundDispatch(coordinator, new LifecycleRouting(routing));
         }
         batchSize = positive(config, "selection-batch-size", 100);
-        dispatch = new StandardOutboundDispatch(coordinator, new LifecycleRouting(routing));
         processors = Executors.newSingleThreadScheduledExecutor(task -> {
             var thread = new Thread(task, "standalone-outbound");
             thread.setDaemon(true);
@@ -200,6 +215,9 @@ public class StandaloneOutboundPipeline implements HealthCheck {
     }
 
     boolean process() {
+        if (acceptedQueue != null) {
+            return processAccepted();
+        }
         boolean progressed = false;
         try {
             retryExecutions();
@@ -261,6 +279,25 @@ public class StandaloneOutboundPipeline implements HealthCheck {
         return progressed;
     }
 
+    private boolean processAccepted() {
+        if (configuration.getBlnPrpt(AbstractRoutingManager._pause)) {
+            return false;
+        }
+        boolean progressed = false;
+        for (int i = 0; i < batchSize; i++) {
+            try {
+                if (!StandardOutboundDispatch.dispatchAccepted(acceptedQueue, routing, rejectedHandoffs)) {
+                    break;
+                }
+                progressed = true;
+            } catch (Exception failure) {
+                logger.warn("outboundDispatch|error|reason:{}", failure.getClass().getSimpleName());
+                break;
+            }
+        }
+        return progressed;
+    }
+
     private void retryExecutions() {
         executions.entrySet().removeIf(entry -> {
             var execution = entry.getValue();
@@ -277,16 +314,25 @@ public class StandaloneOutboundPipeline implements HealthCheck {
 
     // The observed parameter registers draining before worker shutdown; its payload is not needed.
     void stop(@Observes @Priority(Interceptor.Priority.PLATFORM_BEFORE) ShutdownEvent event) throws InterruptedException {
-        if (dispatch == null) {
+        if (processors == null) {
             return;
         }
-        dispatch.beginShutdown();
+        if (dispatch != null) {
+            dispatch.beginShutdown();
+        }
         synchronized (schedulingLock) {
             stopping = true;
             processors.shutdown();
         }
         while (!processors.awaitTermination(1, TimeUnit.SECONDS)) {
             logger.warn("Waiting for standalone outbound processors to stop before ownership restoration");
+        }
+        if (dispatch == null) {
+            routing.stop();
+            if (!workers.stop()) {
+                throw new IllegalStateException("outboundPipeline|error|reason:workerShutdownIncomplete");
+            }
+            return;
         }
         boolean drained = false;
         int waits = 0;

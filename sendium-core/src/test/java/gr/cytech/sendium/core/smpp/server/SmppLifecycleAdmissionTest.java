@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -47,6 +48,27 @@ import static org.mockito.Mockito.verify;
 
 @Timeout(10)
 class SmppLifecycleAdmissionTest {
+    @Test
+    void rejectedAcceptedOfferDoesNotAcknowledgeSmppSubmission() {
+        try (var worker = new TestWorker()) {
+            var accepted = new Queue<>(new ArrayBlockingQueue<StandardMessage>(1));
+            worker.setAcceptedQueue(accepted);
+            var first = submission("0500037F0201", "first", 1);
+            var rejected = submission("0500037F0202", "rejected", 2);
+
+            worker.enqueueIn(first);
+            worker.enqueueIn(rejected);
+
+            assertThat(worker.responses).extracting(SubmitSmResp::getCommandStatus)
+                    .containsExactly(SmppConstants.STATUS_OK, SmppConstants.STATUS_THROTTLED);
+            assertThat(worker.responses.getFirst().getMessageId()).isEqualTo(first.pMsg.serial);
+            assertThat(worker.responses.getLast().getMessageId()).isNullOrEmpty();
+            assertThat(accepted.poll()).isSameAs(first.pMsg);
+            assertThat(accepted.poll()).isNull();
+            assertThat(worker.legacyQueue.isEmpty()).isTrue();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"full", "recovery", "disabled"})
     void dlrPolicyRejectsBeforeSubmitSuccess(String scenario) throws Exception {

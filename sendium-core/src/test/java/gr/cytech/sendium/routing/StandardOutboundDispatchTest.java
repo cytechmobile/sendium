@@ -7,10 +7,14 @@ import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
 import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
+import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.smpp.client.SmppClientWorker;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
+import gr.cytech.sendium.core.worker.OutboundProvider;
 import gr.cytech.sendium.external.filter.FilterException;
 import gr.cytech.sendium.external.filter.FilterStatusCodes;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import utils.OutboundIngressFixture;
 
@@ -25,6 +29,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -32,6 +39,90 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class StandardOutboundDispatchTest {
+    private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+
+    @AfterEach
+    void closeMetrics() {
+        metrics.close();
+    }
+
+    @Test
+    void pollRemovesDispatchedSmsFromAccepted() throws Exception {
+        var accepted = new Queue<StandardMessage>();
+        var workerQueue = new Queue<StandardMessage>();
+        var provider = worker("smpp.provider", "provider");
+        when(provider.offer(any())).thenAnswer(call -> workerQueue.offer(call.getArgument(0)));
+        var routing = mock(StandardRoutingManager.class);
+        var message = message("hello");
+        when(routing.lookupForLifecycle(message)).thenReturn(new RoutingLookupResult(List.of(provider), true));
+        accepted.offer(message);
+
+        var rejected = metrics.counter("rejected");
+        assertThat(StandardOutboundDispatch.dispatchAccepted(accepted, routing, rejected)).isTrue();
+        assertThat(accepted.poll()).isNull();
+        assertThat(workerQueue.poll()).isSameAs(message);
+        assertThat(workerQueue.poll()).isNull();
+        assertThat(rejected.count()).isZero();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void requeuesProviderRetryWithSameSourceId() throws Exception {
+        var accepted = new Queue<StandardMessage>();
+        OutboundProvider<StandardMessage> provider = mock(OutboundProvider.class, CALLS_REAL_METHODS);
+        var original = message("original");
+        original.serial = UUID.randomUUID().toString();
+        var retry = message("prepared retry");
+        retry.serial = UUID.randomUUID().toString();
+        when(provider.submitPrepared(any(), any(), anyBoolean())).thenAnswer(call -> {
+            OutboundProvider.Retry<StandardMessage> callback = call.getArgument(1);
+            callback.retry(retry, false).toCompletableFuture().join();
+            return mock(OutboundProvider.Submission.class);
+        });
+
+        provider.submitFromAccepted(original, accepted);
+
+        assertThat(accepted.poll()).isSameAs(retry);
+        assertThat(retry.serial).isEqualTo(original.serial);
+        assertThat(accepted.poll()).isNull();
+    }
+
+    @Test
+    void workerOfferRejectionIsCountedAndDoesNotStallDispatch() throws Exception {
+        var accepted = new Queue<StandardMessage>();
+        var provider = worker("smpp.provider", "provider");
+        var routing = mock(StandardRoutingManager.class);
+        when(routing.lookupForLifecycle(any())).thenReturn(new RoutingLookupResult(List.of(provider), true));
+        var first = message("rejected");
+        var second = message("offered");
+        when(provider.offer(same(first))).thenReturn(false);
+        when(provider.offer(same(second))).thenReturn(true);
+        accepted.offer(first);
+        accepted.offer(second);
+
+        var rejected = metrics.counter("rejected");
+        assertThat(StandardOutboundDispatch.dispatchAccepted(accepted, routing, rejected)).isTrue();
+        assertThat(StandardOutboundDispatch.dispatchAccepted(accepted, routing, rejected)).isTrue();
+        verify(provider).offer(same(first));
+        verify(provider).offer(same(second));
+        assertThat(accepted.isEmpty()).isTrue();
+        assertThat(rejected.count()).isEqualTo(1);
+    }
+
+    @Test
+    void routingMissReturnsMessageToAcceptedWithoutCountingWorkerRejection() throws Exception {
+        var accepted = new Queue<StandardMessage>();
+        var routing = mock(StandardRoutingManager.class);
+        var message = message("no route");
+        when(routing.lookupForLifecycle(message)).thenReturn(RoutingLookupResult.EMPTY_RESULT);
+        accepted.offer(message);
+
+        var rejected = metrics.counter("rejected");
+        assertThat(StandardOutboundDispatch.dispatchAccepted(accepted, routing, rejected)).isFalse();
+        assertThat(accepted.poll()).isSameAs(message);
+        assertThat(rejected.count()).isZero();
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void repeatedStatusChecksAndDrainTimeoutsKeepOneMonitorPerCleanupAttempt() throws Exception {

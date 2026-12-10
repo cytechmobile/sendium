@@ -10,6 +10,7 @@ import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.worker.DefaultFailDelayPolicy;
 import gr.cytech.sendium.core.worker.FailDelayPolicy;
 import gr.cytech.sendium.core.worker.FailDelayPolicyAction;
+import gr.cytech.sendium.core.worker.OutboundProvider;
 import gr.cytech.sendium.core.worker.Tracker;
 import gr.cytech.sendium.external.HealthCheckCode;
 import gr.cytech.sendium.external.HealthCheckReport;
@@ -34,6 +35,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -151,6 +153,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
      * The queue of the router, used to directly enqueue messages to the router, via {@link #enqueueToRouter}
      */
     private Queue<M> routerQueue;
+    private Queue<M> acceptedQueue;
     private String instanceName;
     private long alertMaxPendingQueue;
     private long alertMaxRejectedQueue;
@@ -559,6 +562,24 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             handleException(ie);
             return false;
         }
+    }
+
+    /** Offers routed work without blocking or changing the legacy worker enqueue behavior. */
+    public boolean offer(M message) {
+        Queue<M> queue = msgQ;
+        if (!keepOnRunning || isFilter() || queue == null) {
+            return false;
+        }
+        message.outgateway = getFullName();
+        return queue.offer(message);
+    }
+
+    public void setAcceptedQueue(Queue<M> queue) {
+        acceptedQueue = Objects.requireNonNull(queue);
+    }
+
+    protected Queue<M> acceptedQueue() {
+        return acceptedQueue;
     }
 
     public SendiumConfigurationProvider getConfigurationProvider() {
@@ -1491,7 +1512,10 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                     if (msg == null) {
                         continue;
                     }
-                    if (keepOnRunning) {
+                    OutboundProvider<?> acceptedProvider =
+                            acceptedQueue != null && AbstractOutWorker.this instanceof OutboundProvider<?> provider ?
+                                    provider : null;
+                    if (keepOnRunning && acceptedProvider == null) {
                         applyRateLimit();
                     }
                     if (!keepOnRunning) {
@@ -1499,14 +1523,31 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                         msgQ.enqueue(msg);
                         return;
                     }
-                    // <checkStats>
-                    String stat = stats.checkGetStats();
-                    if (stat != null) {
-                        logger.info(stat);
+                    if (acceptedProvider == null) {
+                        String stat = stats.checkGetStats();
+                        if (stat != null) {
+                            logger.info(stat);
+                        }
                     }
                     try {
                         Arc.container().requestContext().activate();
-                        handleMessage();
+                        if (acceptedProvider != null) {
+                            M attempt = msg;
+                            // In the queue flow a preparation error must not implicitly resubmit an already polled item.
+                            msg = null;
+                            @SuppressWarnings("unchecked")
+                            var typedProvider = (OutboundProvider<M>) acceptedProvider;
+                            var submission = typedProvider.submitFromAccepted(attempt, acceptedQueue);
+                            submission.completion().whenComplete((ignored, failure) -> {
+                                if (failure != null) {
+                                    logger.warn("outboundWorker|error|sourceId:{}|worker:{}|reason:{}",
+                                            MessageTrace.value(attempt.serial), MessageTrace.value(getFullName()),
+                                            failure.getClass().getSimpleName());
+                                }
+                            });
+                        } else {
+                            handleMessage();
+                        }
                     } finally {
                         Arc.container().requestContext().terminate();
                     }

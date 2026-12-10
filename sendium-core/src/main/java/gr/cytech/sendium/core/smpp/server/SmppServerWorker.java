@@ -1052,7 +1052,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         filtered.pMsg.serial = gatewayMessageId.toString();
         filtered.pMsg.ctstamp = ine.localTimestamp.getTime();
         filtered.pMsg.onetwork = ine.mpid;
-        if (ingressCoordinator != null) {
+        if (acceptedQueue() != null || ingressCoordinator != null) {
             if (!admitToLifecycle(filtered, gatewayMessageId)) {
                 return;
             }
@@ -1074,8 +1074,16 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 throw new OutboundStorageException(OutboundStage.Role.PENDING, OutboundStorageException.Reason.UNSUPPORTED,
                         "submitMessage|error|ingress:smppserver|reason:unsupportedMultipartHeader|sourceId:" + gatewayMessageId);
             }
-            SourceId acceptedSource = ingressCoordinator.accept(new SourceId(gatewayMessageId), event.pMsg);
-            event.pMsg.serial = acceptedSource.value().toString();
+            if (acceptedQueue() != null) {
+                if (!acceptedQueue().offer(event.pMsg)) {
+                    logger.warn("submitMessage|rejected|ingress:smppserver|sourceId:{}|reason:acceptedQueueRejected", gatewayMessageId);
+                    rejectIngress(event, SmppConstants.STATUS_THROTTLED);
+                    return false;
+                }
+            } else {
+                SourceId acceptedSource = ingressCoordinator.accept(new SourceId(gatewayMessageId), event.pMsg);
+                event.pMsg.serial = acceptedSource.value().toString();
+            }
             if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_ACCEPTED)) {
                 logger.info("submitMessage|accepted|ingress:smppserver|worker:{}|{}", MessageTrace.value(getFullName()), MessageTrace.identifiers(event.pMsg));
             }
