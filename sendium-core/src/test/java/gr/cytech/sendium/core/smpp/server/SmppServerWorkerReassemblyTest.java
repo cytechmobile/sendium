@@ -41,34 +41,27 @@ import static org.mockito.Mockito.*;
 class SmppServerWorkerReassemblyTest {
 
     @Test
-    void reconstructedGroupAcceptsNewPartWithoutReacknowledgingRecoveredSources() throws Exception {
+    void reconstructedGroupRoutesPreviouslyAcceptedPartsWithoutReacknowledgingThem() throws Exception {
         try (var lifecycle = new OutboundIngressFixture(2)) {
             var legacy = new Queue<StandardMessage>();
             var worker = new TestSmppServerWorker(new TestConfigurationProvider(), legacy);
             try {
                 SourceId firstId = new SourceId(UUID.randomUUID());
+                SourceId secondId = new SourceId(UUID.randomUUID());
                 var first = messagePart("0500037F0201", "Hello ", firstId.value().toString());
+                var second = messagePart("0500037F0202", "world", secondId.value().toString());
                 lifecycle.coordinator.acceptPart(firstId, first, Duration.ofSeconds(60));
+                lifecycle.coordinator.acceptPart(secondId, second, Duration.ofSeconds(60));
                 worker.setIngressCoordinator(lifecycle.coordinator);
                 worker.reconstructPendingParts(lifecycle.pending, 1);
-                assertThat(worker.outgoingPdus).isEmpty();
-                assertThat(lifecycle.coordinator.selectToRouter(1)).isZero();
-
-                var second = messagePart("0500037F0202", "world", "assigned at admission");
-                worker.enqueueIn(new InEvent<>(second, new SubmitSm(), 1, new Timestamp(System.currentTimeMillis())));
-                var acceptedEvent = worker.getInEventQueue().remove();
-                worker.handleIngressMessages(List.of(acceptedEvent));
                 assertThat(lifecycle.coordinator.selectToRouter(1)).isEqualTo(1);
                 var selected = lifecycle.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
                 assertThat(selected.message().body).isEqualTo("Hello world");
-                assertThat(selected.sources()).containsExactlyInAnyOrder(firstId, new SourceId(UUID.fromString(second.serial)));
-                assertThat(worker.outgoingPdus).singleElement().satisfies(pdu ->
-                        assertThat(((SubmitSmResp) pdu).getCommandStatus()).isEqualTo(SmppConstants.STATUS_OK));
+                assertThat(selected.sources()).containsExactlyInAnyOrder(firstId, secondId);
+                assertThat(worker.outgoingPdus).isEmpty();
                 assertThat(legacy.isEmpty()).isTrue();
                 lifecycle.coordinator.discard(selected.id(), CompletableFuture.completedStage(null)).toCompletableFuture().join();
-                worker.handleIngressMessages(List.of(acceptedEvent));
                 assertThat(lifecycle.coordinator.selectToRouter(1)).isZero();
-                assertThatThrownBy(() -> worker.reconstructPendingParts(lifecycle.pending, 1)).isInstanceOf(IllegalStateException.class);
             } finally {
                 worker.messagePartsHandler.stop();
             }

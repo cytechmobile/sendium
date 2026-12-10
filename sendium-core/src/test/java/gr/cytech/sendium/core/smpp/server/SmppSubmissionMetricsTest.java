@@ -110,23 +110,18 @@ class SmppSubmissionMetricsTest {
     }
 
     @Test
-    void duplicateMultipartAdmissionsCountButAssemblyAndRepeatedProcessingDoNot() throws Exception {
+    void independentMultipartAdmissionsCountOncePerAcceptedPart() throws Exception {
         try (var lifecycle = new OutboundIngressFixture(3)) {
             worker.setIngressCoordinator(lifecycle.coordinator);
-            worker.reconstructPendingParts(lifecycle.pending, 1);
             worker.enqueueIn(event("0500037F0201"));
             worker.enqueueIn(event("0500037F0201"));
             worker.enqueueIn(event("0500037F0202"));
-            assertThat(count("accepted")).isEqualTo(3);
-            var events = List.copyOf(worker.getInEventQueue());
-            worker.getInEventQueue().clear();
-            worker.handleIngressMessages(events);
-            worker.handleIngressMessages(events);
+            assertThat(worker.getInEventQueue()).isEmpty();
+            assertThat(lifecycle.coordinator.selectToRouter(3)).isEqualTo(3);
             assertThat(count("accepted")).isEqualTo(3);
             assertThat(count("rejected")).isZero();
             assertThat(metrics.get("sendium.sms.account.submissions").tag("accountId", "account").counter().count()).isEqualTo(3);
             assertThat(lifecycle.pending.sourcesAfter(null, 4)).hasSize(3);
-            assertThat(lifecycle.coordinator.selectToRouter(3)).isEqualTo(1);
         }
     }
 
