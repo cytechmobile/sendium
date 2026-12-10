@@ -37,6 +37,8 @@ import gr.cytech.sendium.core.worker.DlrService;
 import gr.cytech.sendium.core.worker.DlrStorageException;
 import gr.cytech.sendium.core.worker.ForwardMoService;
 import gr.cytech.sendium.core.worker.OutboundProvider;
+import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Key;
+import gr.cytech.sendium.core.worker.ProviderSubmitResult;
 import gr.cytech.sendium.core.worker.Tracker;
 import gr.cytech.sendium.core.worker.WorkerType;
 import gr.cytech.sendium.external.HealthCheckReport;
@@ -54,6 +56,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -594,6 +597,9 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     private CoordinatedSmppSubmission<M> prepareCoordinated(M message, CoordinatedRetry<M> retry, boolean retryAttempt,
                                                             Consumer<? super M> beforeSend)
             throws Exception {
+        if (message instanceof ProviderSubmitResult) {
+            throw new IllegalArgumentException("submitToProvider|error|reason:providerSubmitResultIsNotSms");
+        }
         if (!keepOnRunning || isPause()) {
             throw new IllegalStateException("Worker is stopped or paused: " + getFullName());
         }
@@ -723,6 +729,9 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             return CompletableFuture.completedStage(null);
         }
         String providerMessageId = getProviderMessageId(responseMessageId);
+        if (status == SmppConstants.STATUS_OK && acceptedQueue() != null) {
+            return enqueueProviderSubmitResult(message, providerMessageId);
+        }
         String hashed = getHashedMessageID(providerMessageId);
         if (status == SmppConstants.STATUS_OK) {
             if (message.dlrReturnMetadata != null && providerMessageId == null) {
@@ -730,19 +739,47 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             }
             message.extrid = providerMessageId;
             message.field1 = hashed;
-            return messageTracker.handoffProviderAccepted(hashed, message, providerMessageId).thenCompose(ignored -> {
-                try {
-                    onMessageSuccess(message);
-                    return CompletableFuture.completedStage(null);
-                } catch (IOException failure) {
-                    return CompletableFuture.failedStage(failure);
-                }
-            });
+            return messageTracker.handoffProviderAccepted(hashed, message, providerMessageId)
+                    .thenCompose(ignored -> finishSuccessfulSubmission(message));
         } else {
             String errorCode = respErrCodeMap == null ? String.valueOf(StandardMessage.DLR_ERR_SMS_FAILED) :
                     respErrCodeMap.getOrDefault(String.valueOf(status), String.valueOf(StandardMessage.DLR_ERR_SMS_FAILED));
             return messageTracker.handoffSubmissionFailure(message, providerMessageId, hashed,
                     String.valueOf(status), StandardMessage.DLR_STAT_FAILED, errorCode);
+        }
+    }
+
+    private CompletionStage<Void> enqueueProviderSubmitResult(M message, String providerMessageId) {
+        if (providerMessageId == null || providerMessageId.isBlank()) {
+            if (message.dlrReturnMetadata != null) {
+                logger.warn("providerCorrelation|error|sourceId:{}|worker:{}|reason:missingProviderMessageId",
+                        MessageTrace.value(message.serial), MessageTrace.value(getFullName()));
+            }
+            return finishSuccessfulSubmission(message);
+        }
+        message.extrid = providerMessageId;
+        message.field1 = getHashedMessageID(providerMessageId);
+        // The standalone Accepted queue uses StandardMessage for both SMS and internal work.
+        @SuppressWarnings("unchecked")
+        M result = (M) new ProviderSubmitResult(message, new Key(getDlrProviderName(), providerMessageId), Instant.now());
+        try {
+            if (!acceptedQueue().offer(result)) {
+                logger.warn("providerCorrelation|error|sourceId:{}|worker:{}|reason:acceptedQueueRejected",
+                        MessageTrace.value(message.serial), MessageTrace.value(getFullName()));
+            }
+        } catch (RuntimeException failure) {
+            logger.warn("providerCorrelation|error|sourceId:{}|worker:{}|reason:acceptedQueueUnavailable|failureType:{}",
+                    MessageTrace.value(message.serial), MessageTrace.value(getFullName()), failure.getClass().getSimpleName());
+        }
+        return finishSuccessfulSubmission(message);
+    }
+
+    private CompletionStage<Void> finishSuccessfulSubmission(M message) {
+        try {
+            onMessageSuccess(message);
+            return CompletableFuture.completedStage(null);
+        } catch (IOException failure) {
+            return CompletableFuture.failedStage(failure);
         }
     }
 

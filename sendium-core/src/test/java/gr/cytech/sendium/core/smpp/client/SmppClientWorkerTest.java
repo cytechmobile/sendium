@@ -900,6 +900,54 @@ class SmppClientWorkerTest {
     }
 
     @Test
+    void queueBasedSuccessfulResponseOffersOneSubmitResult() throws Exception {
+        var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
+        var accepted = new Queue<StandardMessage>();
+        worker.realCoordinatedHandoff = true;
+        worker.setAcceptedQueue(accepted);
+        var message = messageWithNetwork();
+        message.body = "hello";
+        var submission = worker.submitCoordinated(message, (payload, policy) -> {
+            throw new AssertionError("Provider acceptance must not retry the SMS");
+        });
+
+        var reference = worker.coordinatedRequests.getFirst().getReferenceObject();
+        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "provider-id");
+        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "duplicate");
+        submission.completion().toCompletableFuture().join();
+
+        var result = accepted.poll();
+        assertThat(result).isNotSameAs(message);
+        assertThat(result.type).isEqualTo(StandardMessage.MSG_PROVIDER_SUBMIT_RESULT);
+        assertThat(result.serial).isEqualTo(message.serial);
+        assertThat(result.extrid).isEqualTo("provider-id");
+        assertThat(accepted.poll()).isNull();
+    }
+
+    @Test
+    void rejectedSubmitResultOfferDoesNotRetryAnAcceptedSms() throws Exception {
+        var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
+        var accepted = new Queue<>(new java.util.concurrent.ArrayBlockingQueue<StandardMessage>(1));
+        var alreadyQueued = messageWithNetwork();
+        accepted.offer(alreadyQueued);
+        worker.realCoordinatedHandoff = true;
+        worker.setAcceptedQueue(accepted);
+        var message = messageWithNetwork();
+        message.body = "hello";
+        var submission = worker.submitCoordinated(message, (payload, policy) -> {
+            throw new AssertionError("A full Accepted queue must not retry an already submitted SMS");
+        });
+
+        worker.handleCoordinatedResponse(worker.coordinatedRequests.getFirst().getReferenceObject(),
+                SmppConstants.STATUS_OK, "provider-id");
+        submission.completion().toCompletableFuture().join();
+
+        assertThat(worker.coordinatedRequests).hasSize(1);
+        assertThat(accepted.poll()).isSameAs(alreadyQueued);
+        assertThat(accepted.poll()).isNull();
+    }
+
+    @Test
     void coordinatedTrackingFailureRetriesOnlyHandoffWithoutResubmittingProvider() throws Exception {
         var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
         worker.bindProviderMetrics(providerMetrics);
