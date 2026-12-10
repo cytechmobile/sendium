@@ -13,6 +13,7 @@ import com.google.common.util.concurrent.RateLimiter;
 import gr.cytech.sendium.conf.PropertyChangeListener;
 import gr.cytech.sendium.conf.SendiumConfigurationProvider;
 import gr.cytech.sendium.core.AbstractOutWorker;
+import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.queue.QueueProvider;
@@ -21,6 +22,9 @@ import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.worker.DlrStorageException;
 import gr.cytech.sendium.core.worker.ForwardMoService;
+import gr.cytech.sendium.core.worker.MemoryProviderCorrelationMap;
+import gr.cytech.sendium.core.worker.ProviderCorrelationMap;
+import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Key;
 import gr.cytech.sendium.core.worker.Tracker;
 import gr.cytech.sendium.external.WorkerResourceProvider;
 import gr.cytech.sendium.routing.StandardOutboundDispatch;
@@ -41,6 +45,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -51,6 +56,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.spy;
@@ -900,51 +907,94 @@ class SmppClientWorkerTest {
     }
 
     @Test
-    void queueBasedSuccessfulResponseOffersOneSubmitResult() throws Exception {
-        var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
+    void recordsProviderCorrelationDirectlyOnSuccessfulResponse() throws Exception {
+        var correlations = spy(new MemoryProviderCorrelationMap());
         var accepted = new Queue<StandardMessage>();
-        worker.realCoordinatedHandoff = true;
-        worker.setAcceptedQueue(accepted);
-        var message = messageWithNetwork();
-        message.body = "hello";
-        var submission = worker.submitCoordinated(message, (payload, policy) -> {
-            throw new AssertionError("Provider acceptance must not retry the SMS");
-        });
+        var worker = correlationWorker("carrier-a", correlations, accepted);
+        var message = messageWithDlrMetadata("account-a");
+        var submission = submitWithoutRetry(worker, message);
+        var beforeResponse = Instant.now();
 
         var reference = worker.coordinatedRequests.getFirst().getReferenceObject();
         worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "provider-id");
         worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "duplicate");
         submission.completion().toCompletableFuture().join();
 
-        var result = accepted.poll();
-        assertThat(result).isNotSameAs(message);
-        assertThat(result.type).isEqualTo(StandardMessage.MSG_PROVIDER_SUBMIT_RESULT);
-        assertThat(result.serial).isEqualTo(message.serial);
-        assertThat(result.extrid).isEqualTo("provider-id");
+        assertThat(correlations.find(new Key("carrier-a", "provider-id"))).hasValueSatisfying(correlation -> {
+            assertThat(correlation.sourceId()).isEqualTo(message.serial);
+            assertThat(correlation.returnMetadata()).isEqualTo(message.dlrReturnMetadata);
+            assertThat(correlation.acceptedAt()).isBetween(beforeResponse, Instant.now());
+        });
+        verify(correlations).put(any(), any());
         assertThat(accepted.poll()).isNull();
     }
 
     @Test
-    void rejectedSubmitResultOfferDoesNotRetryAnAcceptedSms() throws Exception {
-        var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
-        var accepted = new Queue<>(new java.util.concurrent.ArrayBlockingQueue<StandardMessage>(1));
-        var alreadyQueued = messageWithNetwork();
-        accepted.offer(alreadyQueued);
-        worker.realCoordinatedHandoff = true;
-        worker.setAcceptedQueue(accepted);
-        var message = messageWithNetwork();
-        message.body = "hello";
-        var submission = worker.submitCoordinated(message, (payload, policy) -> {
-            throw new AssertionError("A full Accepted queue must not retry an already submitted SMS");
-        });
+    void keepsSameProviderMessageIdSeparateAcrossProviders() throws Exception {
+        var accepted = new Queue<StandardMessage>();
+        var correlations = new MemoryProviderCorrelationMap();
+        var firstWorker = correlationWorker("carrier-a", correlations, accepted);
+        var secondWorker = correlationWorker("carrier-b", correlations, accepted);
+        var firstMessage = messageWithDlrMetadata("account-a");
+        var secondMessage = messageWithDlrMetadata("account-b");
+        var firstSubmission = submitWithoutRetry(firstWorker, firstMessage);
+        var secondSubmission = submitWithoutRetry(secondWorker, secondMessage);
 
-        worker.handleCoordinatedResponse(worker.coordinatedRequests.getFirst().getReferenceObject(),
-                SmppConstants.STATUS_OK, "provider-id");
+        respond(handler(firstWorker), firstWorker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
+        respond(handler(secondWorker), secondWorker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
+        firstSubmission.completion().toCompletableFuture().join();
+        secondSubmission.completion().toCompletableFuture().join();
+
+        assertThat(correlations.find(new Key("carrier-a", "provider-id"))).hasValueSatisfying(correlation -> {
+            assertThat(correlation.sourceId()).isEqualTo(firstMessage.serial);
+            assertThat(correlation.returnMetadata().accountId()).isEqualTo("account-a");
+        });
+        assertThat(correlations.find(new Key("carrier-b", "provider-id"))).hasValueSatisfying(correlation -> {
+            assertThat(correlation.sourceId()).isEqualTo(secondMessage.serial);
+            assertThat(correlation.returnMetadata().accountId()).isEqualTo("account-b");
+        });
+    }
+
+    @Test
+    void failedCorrelationWriteDoesNotRetryAcceptedSms() throws Exception {
+        var accepted = new Queue<StandardMessage>();
+        var correlations = mock(ProviderCorrelationMap.class);
+        doThrow(new DlrStorageException("storage unavailable")).when(correlations).put(any(), any());
+        var worker = correlationWorker("carrier-a", correlations, accepted);
+        var submission = submitWithoutRetry(worker, messageWithDlrMetadata("account-a"));
+
+        respond(handler(worker), worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
         submission.completion().toCompletableFuture().join();
 
+        verify(correlations).put(any(), any());
         assertThat(worker.coordinatedRequests).hasSize(1);
-        assertThat(accepted.poll()).isSameAs(alreadyQueued);
         assertThat(accepted.poll()).isNull();
+        assertThat(metricRegistry.get("sendium.dlr.correlation.write.failures").counter().count()).isEqualTo(1);
+    }
+
+    private TestSmppClientWorker correlationWorker(String provider, ProviderCorrelationMap correlations,
+                                                   Queue<StandardMessage> accepted) {
+        var worker = new TestSmppClientWorker(new TestConfigurationProvider(Map.of("msg.hash.prefix", provider)),
+                new Queue<>(), new CapturingTracker());
+        worker.realCoordinatedHandoff = true;
+        worker.setAcceptedQueue(accepted);
+        worker.bindProviderCorrelations(correlations, metricRegistry);
+        return worker;
+    }
+
+    private static StandardMessage messageWithDlrMetadata(String account) {
+        var message = messageWithNetwork();
+        message.serial = UUID.randomUUID().toString();
+        message.body = "hello";
+        message.dlrReturnMetadata = DlrReturnMetadata.smpp(account, "client", message.from, message.to);
+        return message;
+    }
+
+    private static CoordinatedSmppSubmission<StandardMessage> submitWithoutRetry(TestSmppClientWorker worker,
+                                                                                 StandardMessage message) throws Exception {
+        return worker.submitCoordinated(message, (payload, policy) -> {
+            throw new AssertionError("Provider acceptance must not retry the SMS");
+        });
     }
 
     @Test
@@ -1008,6 +1058,34 @@ class SmppClientWorkerTest {
                 new Queue<>(), new CapturingTracker());
 
         assertThat(worker.getDlrProviderName()).isEqualTo("test");
+    }
+
+    @Test
+    void rawDlrAcknowledgementRequiresAnAcceptedOffer() throws Exception {
+        var tracker = new CapturingTracker();
+        var config = new TestConfigurationProvider(Map.of("registered.tlvs.dlr", "carrier_1400"));
+        var worker = new TestSmppClientWorker(config, new Queue<>(), tracker);
+        var accepted = new Queue<>(new java.util.concurrent.ArrayBlockingQueue<StandardMessage>(1));
+        worker.setAcceptedQueue(accepted);
+        var receipt = new DeliverSm();
+        receipt.setSourceAddress(new Address((byte) 1, (byte) 1, "smsc"));
+        receipt.setDestAddress(new Address((byte) 1, (byte) 1, "recipient"));
+        receipt.setDataCoding(SmppConstants.DATA_CODING_DEFAULT);
+        receipt.setShortMessage(CharsetUtil.encode(
+                "id:abc123 sub:001 dlvrd:001 submit date:2401010000 done date:2401010001 stat:DELIVRD err:000 text:ok",
+                CharsetUtil.NAME_GSM));
+        receipt.addOptionalParameter(new Tlv((short) 1400, "network-a".getBytes()));
+
+        assertThat(worker.parseDlrAndCreateResponse(receipt).getCommandStatus()).isEqualTo(SmppConstants.STATUS_OK);
+        assertThat(worker.parseDlrAndCreateResponse(receipt).getCommandStatus()).isEqualTo(SmppConstants.STATUS_SYSERR);
+        assertThat(accepted.poll()).isInstanceOfSatisfying(gr.cytech.sendium.core.worker.RawProviderDlr.class, raw -> {
+            assertThat(raw.providerKey().providerName()).isEqualTo(worker.getDlrProviderName());
+            assertThat(raw.providerKey().providerMessageId()).isEqualTo("abc123");
+            assertThat(raw.state).isEqualTo(StandardMessage.DLR_STAT_DELIVRD);
+            assertThat(raw.tlvs).containsEntry("carrier_1400", "network-a");
+        });
+        assertThat(accepted.poll()).isNull();
+        assertThat(tracker.dlrAttempts).isZero();
     }
 
     @Test

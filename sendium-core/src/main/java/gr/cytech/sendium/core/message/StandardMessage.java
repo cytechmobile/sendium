@@ -46,7 +46,7 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
     public static final int MSG_VIBER = 22;
     public static final int MSG_DLR_VIBER_UNUSED = 23;
     public static final int MSG_DCB = 24;
-    public static final int MSG_PROVIDER_SUBMIT_RESULT = 25;
+    public static final int MSG_RAW_PROVIDER_DLR = 26;
     public static final String MSG_TYPE_TEXT = "t";
     public static final String MSG_TYPE_UCS2 = "u";
     public static final String MSG_TYPE_BINARY = "b";
@@ -63,7 +63,7 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
     public static final String MSG_TYPE_CUSTOM = "o";
     public static final String MSG_TYPE_VIBER = "v";
     public static final String MSG_TYPE_DCB = "d";
-    public static final String MSG_TYPE_PROVIDER_SUBMIT_RESULT = "provider_submit_result";
+    public static final String MSG_TYPE_RAW_PROVIDER_DLR = "raw_provider_dlr";
     /**
      * Current network status code: Null value
      */
@@ -414,7 +414,7 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
                 case MSG_TYPE_MMS: return MSG_MMS;
                 case MSG_TYPE_VIBER: return MSG_VIBER;
                 case MSG_TYPE_DCB: return MSG_DCB;
-                case MSG_TYPE_PROVIDER_SUBMIT_RESULT: return MSG_PROVIDER_SUBMIT_RESULT;
+                case MSG_TYPE_RAW_PROVIDER_DLR: return MSG_RAW_PROVIDER_DLR;
                 default:
                     throw new IllegalArgumentException("The type must me a valid, not custom, message type.");
             }
@@ -439,7 +439,7 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
             case MSG_MMS: return MSG_TYPE_MMS;
             case MSG_VIBER: return MSG_TYPE_VIBER;
             case MSG_DCB: return MSG_TYPE_DCB;
-            case MSG_PROVIDER_SUBMIT_RESULT: return MSG_TYPE_PROVIDER_SUBMIT_RESULT;
+            case MSG_RAW_PROVIDER_DLR: return MSG_TYPE_RAW_PROVIDER_DLR;
             default: return MSG_TYPE_CUSTOM;
         }
     }
