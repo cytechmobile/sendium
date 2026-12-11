@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.logging.Handler;
+import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
@@ -102,11 +103,14 @@ class ForwardWorkerTest {
             }
         };
         var logger = Logger.getLogger(ForwardWorker.class.getName());
+        var previousLevel = logger.getLevel();
+        logger.setLevel(Level.WARNING);
         logger.addHandler(collector);
         try {
             forwarder.doMessage(0, receipt);
         } finally {
             logger.removeHandler(collector);
+            logger.setLevel(previousLevel);
         }
         assertThat(events).singleElement().satisfies(event -> {
             assertThat(event.getMessage()).contains("invalidUri").doesNotContain("callback-secret", "receipt-body");
