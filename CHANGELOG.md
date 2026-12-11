@@ -5,7 +5,7 @@
 
 ### Features
 
-* **outbound:** route SMS, DLRs, and MOs through an in-memory Accepted queue ([#442](https://github.com/cytechmobile/sendium/issues/442)) ([2794469](https://github.com/cytechmobile/sendium/commit/2794469a6cc3981e425b5be8f0ae7f41ad77382b)), closes [#440](https://github.com/cytechmobile/sendium/issues/440)
+* **outbound:** route SMS, DLRs, and MOs through an in-memory Accepted queue ([#442](https://github.com/cytechmobile/sendium/issues/442)) ([2794469](https://github.com/cytechmobile/sendium/commit/2794469a6cc3981e425b5be8f0ae7f41ad77382b))
 
 ## [0.12.0](https://github.com/cytechmobile/sendium/compare/v0.11.0...v0.12.0) (2026-12-02)
 
