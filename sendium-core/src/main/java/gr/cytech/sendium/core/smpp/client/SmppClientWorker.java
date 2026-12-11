@@ -33,10 +33,16 @@ import gr.cytech.sendium.core.smpp.SmppConnectionManager;
 import gr.cytech.sendium.core.smpp.util.CustomCharset;
 import gr.cytech.sendium.core.smpp.util.SmppServerUtil;
 import gr.cytech.sendium.core.smpp.util.VFGRCharset;
+import gr.cytech.sendium.core.worker.ClientDlr;
+import gr.cytech.sendium.core.worker.ClientMo;
 import gr.cytech.sendium.core.worker.DlrService;
 import gr.cytech.sendium.core.worker.DlrStorageException;
 import gr.cytech.sendium.core.worker.ForwardMoService;
 import gr.cytech.sendium.core.worker.OutboundProvider;
+import gr.cytech.sendium.core.worker.ProviderCorrelationMap;
+import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Correlation;
+import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Key;
+import gr.cytech.sendium.core.worker.RawProviderDlr;
 import gr.cytech.sendium.core.worker.Tracker;
 import gr.cytech.sendium.core.worker.WorkerType;
 import gr.cytech.sendium.external.HealthCheckReport;
@@ -47,6 +53,8 @@ import gr.cytech.sendium.util.MessageFlexValue;
 import gr.cytech.sendium.util.MessageTrace;
 import gr.cytech.sendium.util.SecurityUtils;
 import gr.cytech.sendium.util.TimeUtils;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.enterprise.context.Dependent;
 import jakarta.inject.Inject;
 import org.slf4j.LoggerFactory;
@@ -54,6 +62,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,6 +70,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -269,6 +279,9 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     private String messageHashPrefix;
     private HealthCheckReport healthCheckReport;
     private ProviderRequestMetrics providerMetrics;
+    private ProviderCorrelationMap providerCorrelations;
+    private Counter failedCorrelationWrites;
+    private Counter failedRejectionReceiptOffers;
 
     //for fast initialization
     protected SmppClientWorker() {
@@ -337,6 +350,13 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     @Inject
     public void bindProviderMetrics(ProviderRequestMetrics metrics) {
         providerMetrics = metrics;
+    }
+
+    @Inject
+    void bindProviderCorrelations(ProviderCorrelationMap correlations, MeterRegistry metrics) {
+        providerCorrelations = correlations;
+        failedCorrelationWrites = metrics.counter("sendium.dlr.correlation.write.failures");
+        failedRejectionReceiptOffers = metrics.counter("sendium.dlr.forward.dropped", "reason", "provider_rejection_offer_failed");
     }
 
     public void setupInstance(SendiumConfigurationProvider cp, String instName, Queue<M> routerQueue) {
@@ -594,6 +614,9 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     private CoordinatedSmppSubmission<M> prepareCoordinated(M message, CoordinatedRetry<M> retry, boolean retryAttempt,
                                                             Consumer<? super M> beforeSend)
             throws Exception {
+        if (message instanceof RawProviderDlr || message instanceof ClientDlr || message instanceof ClientMo) {
+            throw new IllegalArgumentException("submitToProvider|error|reason:notAnOutboundSms");
+        }
         if (!keepOnRunning || isPause()) {
             throw new IllegalStateException("Worker is stopped or paused: " + getFullName());
         }
@@ -723,26 +746,82 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             return CompletableFuture.completedStage(null);
         }
         String providerMessageId = getProviderMessageId(responseMessageId);
-        String hashed = getHashedMessageID(providerMessageId);
+        if (status == SmppConstants.STATUS_OK && acceptedQueue() != null) {
+            recordProviderCorrelation(message, providerMessageId);
+            return finishSuccessfulSubmission(message);
+        }
         if (status == SmppConstants.STATUS_OK) {
+            String hashed = getHashedMessageID(providerMessageId);
             if (message.dlrReturnMetadata != null && providerMessageId == null) {
                 throw new IllegalStateException("Provider acceptance has no usable correlation ID");
             }
             message.extrid = providerMessageId;
             message.field1 = hashed;
-            return messageTracker.handoffProviderAccepted(hashed, message, providerMessageId).thenCompose(ignored -> {
-                try {
-                    onMessageSuccess(message);
-                    return CompletableFuture.completedStage(null);
-                } catch (IOException failure) {
-                    return CompletableFuture.failedStage(failure);
-                }
-            });
+            return messageTracker.handoffProviderAccepted(hashed, message, providerMessageId)
+                    .thenCompose(ignored -> finishSuccessfulSubmission(message));
         } else {
             String errorCode = respErrCodeMap == null ? String.valueOf(StandardMessage.DLR_ERR_SMS_FAILED) :
                     respErrCodeMap.getOrDefault(String.valueOf(status), String.valueOf(StandardMessage.DLR_ERR_SMS_FAILED));
-            return messageTracker.handoffSubmissionFailure(message, providerMessageId, hashed,
+            if (acceptedQueue() != null) {
+                offerProviderRejectionReceipt(message, providerMessageId, errorCode);
+                return CompletableFuture.completedStage(null);
+            }
+            return messageTracker.handoffSubmissionFailure(message, providerMessageId, getHashedMessageID(providerMessageId),
                     String.valueOf(status), StandardMessage.DLR_STAT_FAILED, errorCode);
+        }
+    }
+
+    private void offerProviderRejectionReceipt(M message, String providerMessageId, String errorCode) {
+        if (message.dlrReturnMetadata == null) {
+            return;
+        }
+        @SuppressWarnings("unchecked")
+        M receipt = (M) ClientDlr.providerRejection(message, providerMessageId, errorCode);
+        try {
+            if (acceptedQueue().offer(receipt)) {
+                return;
+            }
+        } catch (RuntimeException failure) {
+            failedRejectionReceiptOffers.increment();
+            logger.warn("providerRejectionDlr|error|sourceId:{}|reason:acceptedQueueUnavailable|failureType:{}",
+                    MessageTrace.value(message.serial), failure.getClass().getSimpleName());
+            return;
+        }
+        failedRejectionReceiptOffers.increment();
+        logger.warn("providerRejectionDlr|error|sourceId:{}|reason:acceptedQueueRejected", MessageTrace.value(message.serial));
+    }
+
+    private void recordProviderCorrelation(M message, String providerMessageId) {
+        if (providerMessageId == null || providerMessageId.isBlank()) {
+            if (message.dlrReturnMetadata != null) {
+                logger.warn("providerCorrelation|error|sourceId:{}|worker:{}|reason:missingProviderMessageId",
+                        MessageTrace.value(message.serial), MessageTrace.value(getFullName()));
+            }
+            return;
+        }
+        message.extrid = providerMessageId;
+        message.field1 = getHashedMessageID(providerMessageId);
+        if (message.dlrReturnMetadata == null) {
+            return;
+        }
+        try {
+            providerCorrelations.put(new Key(getDlrProviderName(), providerMessageId),
+                    new Correlation(message.serial, message.dlrReturnMetadata, Instant.now()));
+        } catch (RuntimeException failure) {
+            // The provider already accepted the SMS; losing its receipt correlation must not retry submission.
+            failedCorrelationWrites.increment();
+            logger.warn("providerCorrelation|error|sourceId:{}|worker:{}|providerMessageId:{}|reason:mapWriteFailed|failureType:{}",
+                    MessageTrace.value(message.serial), MessageTrace.value(getFullName()), MessageTrace.value(providerMessageId),
+                    failure.getClass().getSimpleName());
+        }
+    }
+
+    private CompletionStage<Void> finishSuccessfulSubmission(M message) {
+        try {
+            onMessageSuccess(message);
+            return CompletableFuture.completedStage(null);
+        } catch (IOException failure) {
+            return CompletableFuture.failedStage(failure);
         }
     }
 
@@ -1223,6 +1302,10 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             }
             String errcode = extractErrorCode(receipt.getRawErrorCode(), receipt.getErrorCode());
             HashMap<String, String> tlvs = extractTlvs(this.tlvsDlrs, deliverSm);
+            if (acceptedQueue() != null) {
+                return CompletableFuture.completedFuture(offerRawProviderDlr(deliverSm, providerMessageId,
+                        from, to, dlrBody, state, errcode, tlvs));
+            }
             CompletionStage<Void> persisted;
             if (asynchronous) {
                 persisted = messageTracker.createAndEnqueueDlrAsync(0, providerMessageId,
@@ -1256,6 +1339,27 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
 
     }
 
+    private PduResponse offerRawProviderDlr(DeliverSm deliverSm, String providerMessageId, String from,
+                                            String to, String body, int state, String errorCode, Map<String, String> tlvs) {
+        PduResponse response = deliverSm.createResponse();
+        var key = new Key(getDlrProviderName(), providerMessageId);
+        // The standalone Accepted queue uses StandardMessage for both SMS and internal work.
+        @SuppressWarnings("unchecked")
+        M raw = (M) new RawProviderDlr(key, from, to, body, state, errorCode, tlvs);
+        try {
+            if (!acceptedQueue().offer(raw)) {
+                logger.warn("receiveDlr|error|worker:{}|providerMessageId:{}|reason:acceptedQueueRejected",
+                        MessageTrace.value(getFullName()), MessageTrace.value(providerMessageId));
+                response.setCommandStatus(SmppConstants.STATUS_SYSERR);
+            }
+        } catch (RuntimeException failure) {
+            logger.warn("receiveDlr|error|worker:{}|providerMessageId:{}|reason:acceptedQueueUnavailable|failureType:{}",
+                    MessageTrace.value(getFullName()), MessageTrace.value(providerMessageId), failure.getClass().getSimpleName());
+            response.setCommandStatus(SmppConstants.STATUS_SYSERR);
+        }
+        return response;
+    }
+
     protected String extractErrorCode(String rawErrcode, int intErrCode) {
         String mappedErrorCode = rawErrcode;
         int parsedErrorCode = intErrCode;
@@ -1281,7 +1385,10 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     }
 
     public PduResponse parseMoAndCreateResponse(BaseSm request) {
-        final StandardMessage mo = new StandardMessage();
+        String moForwardUrl = configurationProvider.getPrpt(_forwardMoUrl);
+        var accepted = acceptedQueue();
+        final StandardMessage mo = accepted == null ? new StandardMessage() :
+                new ClientMo(moForwardUrl, moForwardFormat());
         byte[] data = request.getShortMessage();
         if (data == null || data.length == 0) {
             var messagePayloadTlv = request.getOptionalParameter(SmppConstants.TAG_MESSAGE_PAYLOAD);
@@ -1291,7 +1398,12 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         }
         String udh = null;
         if (SmppUtil.isUserDataHeaderIndicatorEnabled(request.getEsmClass())) {
-            int udhLength = data[0];
+            if (data == null || data.length == 0 || Byte.toUnsignedInt(data[0]) >= data.length) {
+                var response = request.createResponse();
+                response.setCommandStatus(SmppConstants.STATUS_INVMSGLEN);
+                return response;
+            }
+            int udhLength = Byte.toUnsignedInt(data[0]);
             byte[] udhBytes = new byte[udhLength + 1];
             System.arraycopy(data, 0, udhBytes, 0, udhBytes.length);
             udh = HexUtil.toHexString(udhBytes);
@@ -1325,28 +1437,46 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         mo.body = text;
         mo.binheader = udh;
         mo.type = smtype;
+        mo.dcs = requestDataCoding;
         mo.acked = request.getRegisteredDelivery() != SmppConstants.REGISTERED_DELIVERY_SMSC_RECEIPT_NOT_REQUESTED;
         mo.timestamp = String.valueOf(new java.sql.Timestamp(System.currentTimeMillis()));
         if (getMessageTracker().getConfiguredMccMnc() > 0) {
             mo.cnetwork = getMessageTracker().getConfiguredMccMnc();
         }
 
-        String moForwardUrl = configurationProvider.getPrpt(_forwardMoUrl);
-        if (moForwardUrl != null && !moForwardUrl.isEmpty()) {
-            ForwardMoService.ForwardFormat format;
+        var response = request.createResponse();
+        if (accepted != null) {
+            mo.message_center = getInstanceName();
+            mo.ingateway = getFullName();
             try {
-                format = ForwardMoService.ForwardFormat.valueOf(
-                        configurationProvider.getPrpt(_forwardMoFormat).toUpperCase());
-            } catch (Exception e) {
-                format = ForwardMoService.ForwardFormat.JSON;
+                @SuppressWarnings("unchecked")
+                M item = (M) mo;
+                if (!accepted.offer(item)) {
+                    logger.warn("receiveMo|error|sourceId:{}|worker:{}|reason:acceptedQueueRejected",
+                            MessageTrace.value(mo.serial), MessageTrace.value(getFullName()));
+                    response.setCommandStatus(SmppConstants.STATUS_SYSERR);
+                }
+            } catch (RuntimeException failure) {
+                logger.warn("receiveMo|error|sourceId:{}|worker:{}|reason:acceptedQueueUnavailable|failureType:{}",
+                        MessageTrace.value(mo.serial), MessageTrace.value(getFullName()), failure.getClass().getSimpleName());
+                response.setCommandStatus(SmppConstants.STATUS_SYSERR);
             }
+        } else if (moForwardUrl != null && !moForwardUrl.isEmpty()) {
             workerResources.getForwardMoService().forwardMo(moForwardUrl,
                     new ForwardMoService.MoContext(mo.from, mo.to, mo.body, mo.timestamp,
                             mo.ingateway, mo.message_center, request.getDataCoding()),
-                    format);
+                    moForwardFormat());
         }
 
-        return request.createResponse();
+        return response;
+    }
+
+    private ForwardMoService.ForwardFormat moForwardFormat() {
+        try {
+            return ForwardMoService.ForwardFormat.valueOf(configurationProvider.getPrpt(_forwardMoFormat).toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException | NullPointerException failure) {
+            return ForwardMoService.ForwardFormat.JSON;
+        }
     }
 
     protected void routeMo(M msg) {

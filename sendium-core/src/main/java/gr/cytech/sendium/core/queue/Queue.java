@@ -56,6 +56,14 @@ public class Queue<T extends StandardMessage> {
         return queue.isEmpty();
     }
 
+    public boolean offer(T message) {
+        return queue.offer(message);
+    }
+
+    public T poll() {
+        return queue.poll();
+    }
+
     public void enqueue(T msg) throws InterruptedException {
         logger.trace("enqueue msg:{}", msg);
         if (msg == null) {

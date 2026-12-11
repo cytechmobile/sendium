@@ -96,6 +96,16 @@ This is the entry point for incoming messages.
 * `MESSAGE:type:==:10`: If the message is binary (`type 10`), forward it to the `[MESSAGE]` table.
 * `smppserver.smpp:type:==:18`: If the message is a Delivery Receipt (`type 18`), route it directly to the `smppserver.smpp` worker instance.
 
+In the opt-in standalone Accepted flow, use these rules before any direct-to-SMPP DLR rule or SMS default:
+
+```text
+correlator:workKind:equals:raw_provider_dlr
+forwarder:workKind:equals:client_dlr
+moforwarder:workKind:equals:provider_mo
+```
+
+Configure `correlator` as worker type `dlrcorrelator` and both `forwarder` and `moforwarder` as type `forward` in `smsg.properties`. The `workKind` field distinguishes raw receipts, enriched receipts, and MOs without changing their `type`: both receipt kinds remain type `18`, and MOs use their original message format. An MO uses the provider worker's `forward.mo.url` and format. If the callback is missing, the forwarder counts and drops the MO. Enriched DLRs use HTTP or SMPP as specified by their return metadata. These rules apply to the standalone Accepted flow.
+
 ### 2. The `[MESSAGE]` Table
 Messages that get passed here from the `[default]` table are evaluated against these secondary rules.
 * `testRoute2:owner_id:equals:123`: If the message belongs to account ID `123`, route it to the `testRoute2` SMPP client.

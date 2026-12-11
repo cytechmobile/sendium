@@ -9,11 +9,13 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.queue.InMemoryQueueProvider;
+import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.util.MessageTrace;
 import jakarta.annotation.security.PermitAll;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.inject.Named;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
@@ -56,6 +58,15 @@ public class KannelResource {
 
     @Inject
     ContainerRequestContext requestContext;
+
+    private Queue<StandardMessage> acceptedQueue;
+
+    @Inject
+    void bindAcceptedQueue(@Named("accepted") Instance<Queue<StandardMessage>> queues) {
+        if (!queues.isUnsatisfied()) {
+            acceptedQueue = queues.get();
+        }
+    }
 
     @Operation(
             operationId = "sendSms",
@@ -240,7 +251,15 @@ public class KannelResource {
                 msg.dlrReturnMetadata = DlrReturnMetadata.http(usr, msg.from, msg.to, dlrUrl, requestedMask);
             }
             String acceptedMessageId;
-            if (outboundCoordinators.isUnsatisfied()) {
+            if (acceptedQueue != null) {
+                if (!acceptedQueue.offer(msg)) {
+                    logger.warn("submitMessage|rejected|ingress:http|sourceId:{}|reason:acceptedQueueRejected",
+                            MessageTrace.value(msg.serial));
+                    return Response.status(Response.Status.SERVICE_UNAVAILABLE)
+                            .entity("Temporal failure, try again later.").build();
+                }
+                acceptedMessageId = msg.serial;
+            } else if (outboundCoordinators.isUnsatisfied()) {
                 queueProvider.getRouterQueue().enqueue(msg);
                 acceptedMessageId = msg.serial;
             } else {

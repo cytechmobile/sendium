@@ -9,6 +9,7 @@ import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundCoordinator;
 import gr.cytech.sendium.core.queue.InMemoryQueueProvider;
+import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.smpp.server.SmppServerWorker;
 import gr.cytech.sendium.core.smpp.server.StandardSmppServerMessageStore;
 import gr.cytech.sendium.core.worker.StandardMessageTracker;
@@ -29,6 +30,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Typed;
 import jakarta.enterprise.util.AnnotationLiteral;
 import jakarta.inject.Inject;
+import jakarta.inject.Named;
 import jakarta.interceptor.Interceptor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -59,6 +61,7 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
     Instance<AbstractOutWorker<StandardMessage>> availableWorkers;
     @Inject
     Instance<OutboundCoordinator<StandardMessage>> outboundCoordinators;
+
     @Inject
     SendiumConfigurationHandler configurationHandler;
     @Inject
@@ -74,9 +77,17 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
     private Pattern instancePattern;
     private Matcher instanceMatcher;
     private Matcher filtersMatcher;
+    private Queue<StandardMessage> acceptedQueue;
 
     public StandardOutgoingWorkerHandler() {
         outSmsWorkers = new ConcurrentHashMap<>();
+    }
+
+    @Inject
+    void bindAcceptedQueue(@Named("accepted") Instance<Queue<StandardMessage>> queues) {
+        if (!queues.isUnsatisfied()) {
+            acceptedQueue = queues.get();
+        }
     }
 
     @PostConstruct
@@ -206,10 +217,13 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
             }
             worker = selectedWorker.get();
             worker.setupInstance(configurationHandler, instName, queueProvider.getRouterQueue());
+            if (acceptedQueue != null) {
+                worker.setAcceptedQueue(acceptedQueue);
+            }
             worker.init(workerResourceProvider, new StandardMessageTracker(worker));
             if (SmppServerWorker.TYPE_SMPP_SERVER.equals(worker.getType())) {
                 var smppServer = (SmppServerWorker<StandardMessage>) worker;
-                if (!outboundCoordinators.isUnsatisfied()) {
+                if (acceptedQueue == null && !outboundCoordinators.isUnsatisfied()) {
                     smppServer.setIngressCoordinator(outboundCoordinators.get());
                 }
                 smppServer.setMessageStore(new StandardSmppServerMessageStore(smppServer));

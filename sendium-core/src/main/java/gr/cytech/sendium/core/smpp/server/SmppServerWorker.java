@@ -36,6 +36,7 @@ import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.storage.PendingMessageStore;
 import gr.cytech.sendium.core.storage.pending.MultipartMembership;
 import gr.cytech.sendium.core.storage.pending.PendingMultipartRecovery;
+import gr.cytech.sendium.core.worker.ClientDlr;
 import gr.cytech.sendium.core.worker.FailDelayPolicy;
 import gr.cytech.sendium.core.worker.FailDelayPolicyAction;
 import gr.cytech.sendium.core.worker.WorkerType;
@@ -822,12 +823,45 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
             return;
         }
 
+        enqueueDlrRequests(handler, message, requests, started.getAsInt(), messageStore);
+    }
+
+    /** Queue-based receipts use the current bind and do not enter the legacy delivery store. */
+    public boolean forwardAcceptedDlr(ClientDlr receipt) {
+        if (!usesAcceptedQueue() || !isForwardDlrs() || bindHandler == null ||
+                !bindHandler.isSystemIdReachable(receipt.owner_id, receipt.systemId)) {
+            return false;
+        }
+        var handler = bindHandler.getHandlerForSending(receipt.owner_id, receipt.systemId);
+        var session = handler == null ? null : handler.getSession();
+        if (session == null || !session.isBound()) {
+            return false;
+        }
+        // Accepted uses StandardMessage for its standalone workers.
+        @SuppressWarnings("unchecked")
+        M message = (M) receipt;
+        try {
+            var requests = generateDeliverSmForDLR(message);
+            enqueueDlrRequests(handler, message, requests, 1, null);
+        } catch (Exception failure) {
+            logger.warn("deliverToClient|error|sourceId:{}|worker:{}|reason:generateReceiptFailed|failureType:{}",
+                    MessageTrace.value(receipt.serial), MessageTrace.value(getFullName()), failure.getClass().getSimpleName());
+        }
+        return true;
+    }
+
+    boolean usesAcceptedQueue() {
+        return acceptedQueue() != null;
+    }
+
+    private void enqueueDlrRequests(SmppServerSessionHandler<M> handler, M message, List<DeliverSm> requests,
+                                    int attempt, SmppServerMessageStore<M> deliveryStore) {
         Set<Integer> expectedParts = new HashSet<>();
         for (int i = 0; i < requests.size(); i++) {
             expectedParts.add(i);
         }
         DlrDeliveryBatch<M> batch = new DlrDeliveryBatch<>(
-                message, started.getAsInt(), expectedParts, messageStore, handler, receiptMetrics);
+                message, attempt, expectedParts, deliveryStore, handler, receiptMetrics);
         for (int i = 0; i < requests.size(); i++) {
             DeliverSm deliverSm = requests.get(i);
             String receiptMessageId = (String) deliverSm.getReferenceObject();
@@ -844,8 +878,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                     logger.info("deliverToClient|enqueued|worker:{}|{}", MessageTrace.value(getFullName()), MessageTrace.identifiers(message));
                 }
             } catch (RuntimeException e) {
-                logger.warn("Failed to enqueue SMPP DLR gatewayMsgId={} attempt={}",
-                        message.serial, started.getAsInt(), e);
+                logger.warn("deliverToClient|error|gatewayMsgId:{}|attempt:{}|reason:enqueueFailed",
+                        MessageTrace.value(message.serial), attempt, e);
                 batch.fail("enqueue_failed");
                 return;
             }
@@ -1058,7 +1092,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         filtered.pMsg.serial = gatewayMessageId.toString();
         filtered.pMsg.ctstamp = ine.localTimestamp.getTime();
         filtered.pMsg.onetwork = ine.mpid;
-        if (ingressCoordinator != null) {
+        if (acceptedQueue() != null || ingressCoordinator != null) {
             if (!admitToLifecycle(filtered, gatewayMessageId)) {
                 return;
             }
@@ -1075,27 +1109,31 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
     private boolean admitToLifecycle(InEvent<M> event, UUID gatewayMessageId) {
         try {
             requirePendingRecoveryReady();
-            SourceId source = new SourceId(gatewayMessageId);
-            if (event.submitSm != null && !Strings.isNullOrEmpty(event.pMsg.binheader)) {
-                if (!messagePartsHandler.isSupportedMessagePart(event.pMsg)) {
-                    throw new OutboundStorageException(OutboundStage.Role.PENDING, OutboundStorageException.Reason.UNSUPPORTED,
-                            "Unsupported multipart header");
+            boolean multipart = event.submitSm != null && !Strings.isNullOrEmpty(event.pMsg.binheader);
+            if (multipart && !messagePartsHandler.isSupportedMessagePart(event.pMsg)) {
+                throw new OutboundStorageException(OutboundStage.Role.PENDING, OutboundStorageException.Reason.UNSUPPORTED,
+                        "submitMessage|error|ingress:smppserver|reason:unsupportedMultipartHeader|sourceId:" + gatewayMessageId);
+            }
+            if (acceptedQueue() != null) {
+                if (!acceptedQueue().offer(event.pMsg)) {
+                    logger.warn("submitMessage|rejected|ingress:smppserver|sourceId:{}|reason:acceptedQueueRejected", gatewayMessageId);
+                    rejectIngress(event, SmppConstants.STATUS_THROTTLED);
+                    return false;
                 }
-                var membership = ingressCoordinator.acceptPart(source, event.pMsg,
+            } else if (multipart) {
+                var membership = ingressCoordinator.acceptPart(new SourceId(gatewayMessageId), event.pMsg,
                         Duration.ofMillis(messagePartsHandler.getTimeoutInMilliseconds()));
                 SourceId acceptedSource = membership.source();
                 event.pMsg.serial = acceptedSource.value().toString();
                 if (!messagePartsHandler.isRecordDriven()) {
-                    synchronized (pendingPartSources) {
-                        pendingPartSources.put(event.pMsg, membership);
-                    }
+                    pendingPartSources.put(event.pMsg, membership);
                 }
-                InEvent<M> accepted = new InEvent<>(event.pMsg, event.submitSm, event.mpid, event.localTimestamp,
+                var accepted = new InEvent<>(event.pMsg, event.submitSm, event.mpid, event.localTimestamp,
                         false, event.responseMessageId, Set.of(acceptedSource));
                 accepted.notifyClient = event.notifyClient;
                 inEventQueue.add(accepted);
             } else {
-                SourceId acceptedSource = ingressCoordinator.accept(source, event.pMsg);
+                SourceId acceptedSource = ingressCoordinator.accept(new SourceId(gatewayMessageId), event.pMsg);
                 event.pMsg.serial = acceptedSource.value().toString();
             }
             if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_ACCEPTED)) {
@@ -1496,7 +1534,6 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
     public class CcatMessagePartsEventsListener implements MessagePartsEventsListener<M> {
         @Override
         public void onMessagePartsHandlingEvent(MessagePartsHandler.MessagePartsEventType type, List<M> parts) {
-
             List<Set<SourceId>> sources = new ArrayList<>();
             if (ingressCoordinator != null) {
                 synchronized (pendingPartSources) {
@@ -1506,9 +1543,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 }
             }
             if (type == MessagePartsHandler.MessagePartsEventType.COMPLETE) {
-                //The first part contains the id that we need to send to the provider
                 M message = PendingMultipartRecovery.assemble(parts);
-
                 Set<SourceId> allSources = sources.stream().flatMap(Set::stream).collect(Collectors.toSet());
                 InEvent<M> event = new InEvent<>(message, null, message.onetwork, new Timestamp(message.ctstamp),
                         ingressCoordinator == null, null, allSources);
@@ -1532,7 +1567,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         private Set<SourceId> requirePartSources(M part) {
             var membership = pendingPartSources.get(part);
             if (membership == null) {
-                throw new IllegalStateException("Reassembled part has no lifecycle source ownership");
+                throw new IllegalStateException("smppIngressLifecycle|error|reason:missingPartOwnership");
             }
             return Set.of(membership.source());
         }

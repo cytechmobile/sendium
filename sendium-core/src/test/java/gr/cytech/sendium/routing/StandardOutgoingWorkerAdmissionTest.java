@@ -24,10 +24,11 @@ import static org.mockito.Mockito.when;
 
 class StandardOutgoingWorkerAdmissionTest {
     @ParameterizedTest
-    @ValueSource(strings = {"legacy", "coordinated", "unavailable"})
+    @ValueSource(strings = {"legacy", "coordinated", "unavailable", "accepted"})
     @SuppressWarnings("unchecked")
     void ingressBindingIsResolvedBeforeStartupWithoutFailureFallback(String binding) {
-        boolean coordinated = !binding.equals("legacy");
+        boolean usingAccepted = binding.equals("accepted");
+        boolean coordinated = !binding.equals("legacy") && !usingAccepted;
         var handler = new StandardOutgoingWorkerHandler();
         handler.availableWorkers = mock(Instance.class);
         Instance<AbstractOutWorker<StandardMessage>> selected = mock(Instance.class);
@@ -46,6 +47,12 @@ class StandardOutgoingWorkerAdmissionTest {
         when(handler.outboundCoordinators.isUnsatisfied()).thenReturn(!coordinated);
         when(handler.outboundCoordinators.get()).thenReturn(coordinator);
 
+        Instance<Queue<StandardMessage>> acceptedQueues = mock(Instance.class);
+        var accepted = new Queue<StandardMessage>();
+        when(acceptedQueues.isUnsatisfied()).thenReturn(!usingAccepted);
+        when(acceptedQueues.get()).thenReturn(accepted);
+        handler.bindAcceptedQueue(acceptedQueues);
+
         if (binding.equals("unavailable")) {
             when(handler.outboundCoordinators.get()).thenThrow(new IllegalStateException("coordinator unavailable"));
             assertThat(handler.startWorker("server", SmppServerWorker.TYPE_SMPP_SERVER)).isNull();
@@ -55,7 +62,13 @@ class StandardOutgoingWorkerAdmissionTest {
         }
         assertThat(handler.startWorker("server", SmppServerWorker.TYPE_SMPP_SERVER)).isSameAs(worker);
 
-        if (coordinated) {
+        if (usingAccepted) {
+            var order = inOrder(worker);
+            order.verify(worker).setAcceptedQueue(accepted);
+            order.verify(worker).start();
+            verify(worker, never()).setIngressCoordinator(any());
+            verify(handler.outboundCoordinators, never()).get();
+        } else if (coordinated) {
             var order = inOrder(worker);
             order.verify(worker).setIngressCoordinator(coordinator);
             order.verify(worker).start();

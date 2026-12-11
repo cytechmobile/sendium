@@ -1,9 +1,11 @@
 package gr.cytech.sendium.core.worker;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
@@ -25,6 +27,20 @@ public interface OutboundProvider<M extends StandardMessage> {
             throws Exception {
         throw new OutboundStorageException(OutboundStage.Role.ROUTED_WORK, OutboundStorageException.Reason.UNSUPPORTED,
                 "dlrProvider|error|reason:providerDoesNotProtectPreparation");
+    }
+
+    /** Runs a part polled from a worker queue and returns provider retries to Accepted. */
+    default Submission submitFromAccepted(M message, Queue<M> accepted) throws Exception {
+        String sourceId = message.serial;
+        return submitPrepared(message, (payload, ignored) -> {
+            payload.serial = sourceId;
+            if (accepted.offer(payload)) {
+                return CompletableFuture.completedFuture(null);
+            }
+            return CompletableFuture.failedFuture(new OutboundStorageException(
+                    OutboundStage.Role.PENDING, OutboundStorageException.Reason.CAPACITY_EXCEEDED,
+                    "outboundRetry|error|reason:acceptedQueueRejected"));
+        }, message.rtxCnt > 0);
     }
 
     @FunctionalInterface

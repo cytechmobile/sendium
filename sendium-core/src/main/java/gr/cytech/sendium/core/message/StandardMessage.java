@@ -236,6 +236,7 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
             .put("nextTarget", 66)
             .put("marginPercentage", 71)
             .put("marginStatus", 72)
+            .put("workKind", 73)
             .build();
 
     public String from;
@@ -490,6 +491,11 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
         return fieldMap;
     }
 
+    /** Routing-only discriminator for Accepted work, separate from the persisted message format. */
+    public String routingWorkKind() {
+        return "";
+    }
+
     public void setTlv(String tag, String value) {
         if (tlvs == null) {
             tlvs = new HashMap<>();
@@ -625,6 +631,7 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
             case 66: return nextTarget;
             case 71: return String.valueOf(marginPercentage);
             case 72: return marginStatus != null ? marginStatus.name() : null;
+            case 73: return routingWorkKind();
             default: throw new IllegalArgumentException("Unknown field number: " + pidx);
         }
     }

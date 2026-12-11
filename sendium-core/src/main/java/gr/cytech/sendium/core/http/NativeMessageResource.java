@@ -4,11 +4,13 @@ import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
+import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.inject.Named;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -56,6 +58,15 @@ public class NativeMessageResource {
     private static final int MAX_REQUEST_BYTES = 32768;
     @Inject ObjectMapper mapper;
     @Inject Instance<OutboundCoordinator<StandardMessage>> coordinators;
+
+    private Queue<StandardMessage> acceptedQueue;
+
+    @Inject
+    void bindAcceptedQueue(@Named("accepted") Instance<Queue<StandardMessage>> queues) {
+        if (!queues.isUnsatisfied()) {
+            acceptedQueue = queues.get();
+        }
+    }
 
     @POST
     @Blocking
@@ -134,10 +145,16 @@ public class NativeMessageResource {
             message.dlrReturnMetadata = DlrReturnMetadata.httpJson(principal.accountId(), message.from, message.to, request.callbackUrl());
         }
         try {
-            if (coordinators.isUnsatisfied()) {
+            if (acceptedQueue != null) {
+                if (!acceptedQueue.offer(message)) {
+                    logger.warn("submitMessage|rejected|ingress:native|sourceId:{}|reason:acceptedQueueRejected", id);
+                    return error(503, "ADMISSION_UNAVAILABLE", "Message admission is unavailable; try again later");
+                }
+            } else if (coordinators.isUnsatisfied()) {
                 return error(503, "ADMISSION_UNAVAILABLE", "Message admission is unavailable; try again later");
+            } else {
+                coordinators.get().accept(new SourceId(id), message);
             }
-            coordinators.get().accept(new SourceId(id), message);
         } catch (OutboundStorageException failure) {
             return switch (failure.reason()) {
                 case CAPACITY_EXCEEDED, UNAVAILABLE, OWNERSHIP_CONFLICT ->

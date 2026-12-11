@@ -1,5 +1,6 @@
 package gr.cytech.sendium.routing;
 
+import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.outbound.OutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
@@ -8,11 +9,16 @@ import gr.cytech.sendium.core.outbound.OutboundWork.Routed;
 import gr.cytech.sendium.core.outbound.OutboundWork.Selected;
 import gr.cytech.sendium.core.outbound.OutboundWork.SelectionId;
 import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
+import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.worker.OutboundProvider;
 import gr.cytech.sendium.external.filter.FilterException;
 import gr.cytech.sendium.external.filter.FilterStatusCodes;
+import gr.cytech.sendium.util.MessageTrace;
+import io.micrometer.core.instrument.Counter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -36,6 +42,7 @@ import java.util.function.Supplier;
 
 /** Explicitly assembled routing and provider-completion boundary for the single-destination lifecycle. */
 public final class StandardOutboundDispatch implements AutoCloseable {
+    private static final Logger logger = LoggerFactory.getLogger(StandardOutboundDispatch.class);
     private final OutboundCoordinator<StandardMessage> coordinator;
     private final StandardRoutingManager routing;
     private final ScheduledExecutorService scheduler;
@@ -67,6 +74,67 @@ public final class StandardOutboundDispatch implements AutoCloseable {
         this.routing = Objects.requireNonNull(routing, "routing");
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
         this.ownsScheduler = ownsScheduler;
+    }
+
+    /** Polls one accepted item. A routing miss is returned to Accepted; a worker rejection is terminal. */
+    public static boolean dispatchAccepted(Queue<StandardMessage> accepted, StandardRoutingManager routing,
+                                           Counter rejectedHandoffs) throws IOException {
+        StandardMessage message = accepted.poll();
+        if (message == null) {
+            return false;
+        }
+
+        RoutingLookupResult result;
+        try {
+            result = routing.lookupForLifecycle(message);
+        } catch (FilterException failure) {
+            if (failure.getStatusCode() == FilterStatusCodes.DROP) {
+                return true;
+            }
+            if (failure.getStatusCode() == FilterStatusCodes.RETRY) {
+                message.rtxCnt++;
+            }
+            returnToAccepted(accepted, message);
+            throw failure;
+        } catch (IOException | RuntimeException failure) {
+            returnToAccepted(accepted, message);
+            throw failure;
+        }
+
+        if (result.getDestinations().size() != 1) {
+            returnToAccepted(accepted, message);
+            return false;
+        }
+
+        @SuppressWarnings("unchecked")
+        var worker = (AbstractOutWorker<StandardMessage>) result.getDestinations().getFirst();
+        try {
+            if (worker.offer(message)) {
+                return true;
+            }
+            recordRejectedHandoff(rejectedHandoffs, worker, message, "workerQueueRejected");
+        } catch (RuntimeException failure) {
+            recordRejectedHandoff(rejectedHandoffs, worker, message, failure.getClass().getSimpleName());
+        }
+        return true;
+    }
+
+    private static void returnToAccepted(Queue<StandardMessage> accepted, StandardMessage message) {
+        try {
+            if (!accepted.offer(message)) {
+                logger.warn("outboundDispatch|error|sourceId:{}|reason:acceptedQueueRejected", MessageTrace.value(message.serial));
+            }
+        } catch (RuntimeException failure) {
+            logger.warn("outboundDispatch|error|sourceId:{}|reason:acceptedQueueUnavailable|failureType:{}",
+                    MessageTrace.value(message.serial), failure.getClass().getSimpleName());
+        }
+    }
+
+    private static void recordRejectedHandoff(Counter counter, AbstractOutWorker<StandardMessage> worker,
+                                              StandardMessage message, String reason) {
+        counter.increment();
+        logger.warn("outboundDispatch|error|sourceId:{}|worker:{}|reason:{}", MessageTrace.value(message.serial),
+                MessageTrace.value(worker.getFullName()), MessageTrace.value(reason));
     }
 
     /**
