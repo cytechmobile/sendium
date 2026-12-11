@@ -75,16 +75,7 @@ public class ForwardMoService {
 
     private void doForward(String url, MoContext ctx, int attempt, ForwardFormat format) {
         try {
-            String body = format == ForwardFormat.JSON ? buildJsonBody(ctx) : buildFormBody(ctx);
-            String contentType = format == ForwardFormat.JSON ? "application/json" : "application/x-www-form-urlencoded";
-
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .timeout(REQUEST_TIMEOUT)
-                    .header("Content-Type", contentType)
-                    .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
-                    .build();
-
+            HttpRequest request = buildRequest(url, ctx, format);
             HttpResponse<Void> response = httpClient.send(request, HttpResponse.BodyHandlers.discarding());
             int statusCode = response.statusCode();
 
@@ -100,6 +91,16 @@ public class ForwardMoService {
             }
             handleFailure(url, ctx, attempt, e.getClass().getSimpleName() + ": " + e.getMessage(), format);
         }
+    }
+
+    HttpRequest buildRequest(String url, MoContext ctx, ForwardFormat format) {
+        String body = format == ForwardFormat.JSON ? buildJsonBody(ctx) : buildFormBody(ctx);
+        String contentType = format == ForwardFormat.JSON ? "application/json" : "application/x-www-form-urlencoded";
+        return HttpRequest.newBuilder(URI.create(url))
+                .timeout(REQUEST_TIMEOUT)
+                .header("Content-Type", contentType)
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build();
     }
 
     String buildJsonBody(MoContext ctx) {

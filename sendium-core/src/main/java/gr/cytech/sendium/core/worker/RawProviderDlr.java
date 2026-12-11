@@ -14,7 +14,7 @@ public final class RawProviderDlr extends StandardMessage {
     public RawProviderDlr(Key providerKey, String from, String to, String body,
                           int state, String errorCode, Map<String, String> tlvs) {
         this.providerKey = Objects.requireNonNull(providerKey);
-        type = MSG_RAW_PROVIDER_DLR;
+        type = MSG_DLR;
         extrid = providerKey.providerMessageId();
         this.from = from;
         this.to = to;
@@ -26,5 +26,10 @@ public final class RawProviderDlr extends StandardMessage {
 
     public Key providerKey() {
         return providerKey;
+    }
+
+    @Override
+    public String routingWorkKind() {
+        return "raw_provider_dlr";
     }
 }

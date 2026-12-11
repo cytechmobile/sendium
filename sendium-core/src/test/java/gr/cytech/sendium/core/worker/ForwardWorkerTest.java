@@ -1,5 +1,6 @@
 package gr.cytech.sendium.core.worker;
 
+import gr.cytech.sendium.conf.SendiumConfigurationProvider;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
@@ -8,6 +9,8 @@ import gr.cytech.sendium.routing.OutgoingWorkerManager;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -20,18 +23,20 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-class ForwardDlrWorkerTest {
+class ForwardWorkerTest {
     private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
     private final OutgoingWorkerManager workers = mock(OutgoingWorkerManager.class);
     private final HttpClient http = mock(HttpClient.class);
-    private final ForwardDlrWorker forwarder = new ForwardDlrWorker(workers, metrics, http);
+    private final ForwardWorker forwarder = new ForwardWorker(workers, metrics, new ForwardMoService(), http);
     private final Queue<StandardMessage> accepted = new Queue<>();
 
     @AfterEach
@@ -96,7 +101,7 @@ class ForwardDlrWorkerTest {
             public void close() {
             }
         };
-        var logger = Logger.getLogger(ForwardDlrWorker.class.getName());
+        var logger = Logger.getLogger(ForwardWorker.class.getName());
         logger.addHandler(collector);
         try {
             forwarder.doMessage(0, receipt);
@@ -125,6 +130,79 @@ class ForwardDlrWorkerTest {
         forwarder.doMessage(0, ClientDlr.providerRejection(original, null, "22"));
 
         verify(http).send(org.mockito.ArgumentMatchers.argThat(request -> request.uri().getQuery().equals("type=16")), any());
+    }
+
+    @Test
+    void reoffersHttpMoUntilTenthAttempt() throws Exception {
+        forwarder.setAcceptedQueue(accepted);
+        var mo = mo("https://example.test/mo");
+        @SuppressWarnings("unchecked")
+        HttpResponse<Void> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(503);
+        when(http.<Void>send(any(), any())).thenReturn(response);
+
+        for (int attempt = 1; attempt <= 10; attempt++) {
+            forwarder.doMessage(0, mo);
+            assertThat(mo.forwardingAttempts).isEqualTo(attempt);
+            if (attempt < 10) {
+                assertThat(accepted.poll()).isSameAs(mo);
+            }
+        }
+
+        assertThat(accepted.poll()).isNull();
+        verify(http, times(10)).send(org.mockito.ArgumentMatchers.argThat(request -> request.method().equals("POST")), any());
+    }
+
+    @Test
+    void dropsMoWithoutHttpCallback() {
+        forwarder.setAcceptedQueue(accepted);
+
+        forwarder.doMessage(0, mo(null));
+
+        assertThat(accepted.poll()).isNull();
+        verifyNoInteractions(workers, http);
+        assertThat(metrics.get("sendium.mo.forward.dropped").tag("reason", "missing_callback").counter().count())
+                .isEqualTo(1);
+    }
+
+    @Test
+    void configuredAttemptLimitOfOneDoesNotReofferHttpFailures() throws Exception {
+        configureAttemptLimit("1");
+        forwarder.setAcceptedQueue(accepted);
+        @SuppressWarnings("unchecked")
+        HttpResponse<Void> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(503);
+        when(http.<Void>send(any(), any())).thenReturn(response);
+        var mo = mo("https://example.test/mo");
+
+        forwarder.doMessage(0, mo);
+
+        verify(http).send(any(HttpRequest.class), any());
+        assertThat(mo.forwardingAttempts).isEqualTo(1);
+        assertThat(accepted.poll()).isNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1", "invalid"})
+    void rejectsInvalidAttemptLimit(String value) {
+        assertThatThrownBy(() -> configureAttemptLimit(value))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("outSms.instance.moforwarder.http.max-attempts", "expectedPositiveInteger");
+    }
+
+    private void configureAttemptLimit(String value) {
+        var configuration = mock(SendiumConfigurationProvider.class);
+        when(configuration.getPrpt(any(String[].class))).thenAnswer(call -> call.<String[]>getArgument(0)[1]);
+        when(configuration.getPrpt("outSms.instance.moforwarder.http.max-attempts", "10")).thenReturn(value);
+        forwarder.setupInstance(configuration, "moforwarder", new Queue<>());
+    }
+
+    private static ClientMo mo(String callback) {
+        var mo = new ClientMo(callback, ForwardMoService.ForwardFormat.JSON);
+        mo.from = "1234";
+        mo.to = "5678";
+        mo.body = "mobile originated";
+        return mo;
     }
 
     private static ClientDlr receipt(DlrReturnMetadata metadata) {

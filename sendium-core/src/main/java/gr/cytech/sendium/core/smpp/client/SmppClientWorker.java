@@ -34,6 +34,7 @@ import gr.cytech.sendium.core.smpp.util.CustomCharset;
 import gr.cytech.sendium.core.smpp.util.SmppServerUtil;
 import gr.cytech.sendium.core.smpp.util.VFGRCharset;
 import gr.cytech.sendium.core.worker.ClientDlr;
+import gr.cytech.sendium.core.worker.ClientMo;
 import gr.cytech.sendium.core.worker.DlrService;
 import gr.cytech.sendium.core.worker.DlrStorageException;
 import gr.cytech.sendium.core.worker.ForwardMoService;
@@ -69,6 +70,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -612,7 +614,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     private CoordinatedSmppSubmission<M> prepareCoordinated(M message, CoordinatedRetry<M> retry, boolean retryAttempt,
                                                             Consumer<? super M> beforeSend)
             throws Exception {
-        if (message instanceof RawProviderDlr || message instanceof ClientDlr) {
+        if (message instanceof RawProviderDlr || message instanceof ClientDlr || message instanceof ClientMo) {
             throw new IllegalArgumentException("submitToProvider|error|reason:notAnOutboundSms");
         }
         if (!keepOnRunning || isPause()) {
@@ -1383,7 +1385,10 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     }
 
     public PduResponse parseMoAndCreateResponse(BaseSm request) {
-        final StandardMessage mo = new StandardMessage();
+        String moForwardUrl = configurationProvider.getPrpt(_forwardMoUrl);
+        var accepted = acceptedQueue();
+        final StandardMessage mo = accepted == null ? new StandardMessage() :
+                new ClientMo(moForwardUrl, moForwardFormat());
         byte[] data = request.getShortMessage();
         if (data == null || data.length == 0) {
             var messagePayloadTlv = request.getOptionalParameter(SmppConstants.TAG_MESSAGE_PAYLOAD);
@@ -1393,7 +1398,12 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         }
         String udh = null;
         if (SmppUtil.isUserDataHeaderIndicatorEnabled(request.getEsmClass())) {
-            int udhLength = data[0];
+            if (data == null || data.length == 0 || Byte.toUnsignedInt(data[0]) >= data.length) {
+                var response = request.createResponse();
+                response.setCommandStatus(SmppConstants.STATUS_INVMSGLEN);
+                return response;
+            }
+            int udhLength = Byte.toUnsignedInt(data[0]);
             byte[] udhBytes = new byte[udhLength + 1];
             System.arraycopy(data, 0, udhBytes, 0, udhBytes.length);
             udh = HexUtil.toHexString(udhBytes);
@@ -1427,28 +1437,46 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         mo.body = text;
         mo.binheader = udh;
         mo.type = smtype;
+        mo.dcs = requestDataCoding;
         mo.acked = request.getRegisteredDelivery() != SmppConstants.REGISTERED_DELIVERY_SMSC_RECEIPT_NOT_REQUESTED;
         mo.timestamp = String.valueOf(new java.sql.Timestamp(System.currentTimeMillis()));
         if (getMessageTracker().getConfiguredMccMnc() > 0) {
             mo.cnetwork = getMessageTracker().getConfiguredMccMnc();
         }
 
-        String moForwardUrl = configurationProvider.getPrpt(_forwardMoUrl);
-        if (moForwardUrl != null && !moForwardUrl.isEmpty()) {
-            ForwardMoService.ForwardFormat format;
+        var response = request.createResponse();
+        if (accepted != null) {
+            mo.message_center = getInstanceName();
+            mo.ingateway = getFullName();
             try {
-                format = ForwardMoService.ForwardFormat.valueOf(
-                        configurationProvider.getPrpt(_forwardMoFormat).toUpperCase());
-            } catch (Exception e) {
-                format = ForwardMoService.ForwardFormat.JSON;
+                @SuppressWarnings("unchecked")
+                M item = (M) mo;
+                if (!accepted.offer(item)) {
+                    logger.warn("receiveMo|error|sourceId:{}|worker:{}|reason:acceptedQueueRejected",
+                            MessageTrace.value(mo.serial), MessageTrace.value(getFullName()));
+                    response.setCommandStatus(SmppConstants.STATUS_SYSERR);
+                }
+            } catch (RuntimeException failure) {
+                logger.warn("receiveMo|error|sourceId:{}|worker:{}|reason:acceptedQueueUnavailable|failureType:{}",
+                        MessageTrace.value(mo.serial), MessageTrace.value(getFullName()), failure.getClass().getSimpleName());
+                response.setCommandStatus(SmppConstants.STATUS_SYSERR);
             }
+        } else if (moForwardUrl != null && !moForwardUrl.isEmpty()) {
             workerResources.getForwardMoService().forwardMo(moForwardUrl,
                     new ForwardMoService.MoContext(mo.from, mo.to, mo.body, mo.timestamp,
                             mo.ingateway, mo.message_center, request.getDataCoding()),
-                    format);
+                    moForwardFormat());
         }
 
-        return request.createResponse();
+        return response;
+    }
+
+    private ForwardMoService.ForwardFormat moForwardFormat() {
+        try {
+            return ForwardMoService.ForwardFormat.valueOf(configurationProvider.getPrpt(_forwardMoFormat).toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException | NullPointerException failure) {
+            return ForwardMoService.ForwardFormat.JSON;
+        }
     }
 
     protected void routeMo(M msg) {

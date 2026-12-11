@@ -53,7 +53,7 @@ class DlrCorrelatorTest {
         var routing = new StandardRoutingManager() {
             {
                 var rules = RoutingFileParser.parseRoutingTable(
-                        List.of("correlator:type:==:" + StandardMessage.MSG_RAW_PROVIDER_DLR));
+                        List.of("correlator:workKind:equals:raw_provider_dlr"));
                 parseNewRoutingTable(rules, List.of(worker));
             }
         };

@@ -4,9 +4,15 @@ import gr.cytech.sendium.auth.CredentialFileWatcher;
 import gr.cytech.sendium.conf.SendiumConfigurationHandler;
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.http.KannelResource;
+import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.InMemoryQueueProvider;
 import gr.cytech.sendium.core.queue.Queue;
+import gr.cytech.sendium.core.worker.ClientDlr;
+import gr.cytech.sendium.core.worker.ClientMo;
+import gr.cytech.sendium.core.worker.ForwardMoService;
+import gr.cytech.sendium.core.worker.ProviderCorrelationMap;
+import gr.cytech.sendium.core.worker.RawProviderDlr;
 import gr.cytech.sendium.routing.RoutingFileParser;
 import gr.cytech.sendium.routing.AbstractRoutingManager;
 import gr.cytech.sendium.routing.OutgoingWorkerManager;
@@ -25,6 +31,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -71,20 +78,27 @@ class AcceptedOutboundPipelineTest {
 
     @Test
     void routesSmsAndDlrWorkWithTheSameRuleEngine() throws Exception {
-        var rawReceipt = new StandardMessage();
-        rawReceipt.type = StandardMessage.MSG_RAW_PROVIDER_DLR;
-        var clientReceipt = new StandardMessage();
-        clientReceipt.type = StandardMessage.MSG_DLR;
+        var rawReceipt = new RawProviderDlr(new ProviderCorrelationMap.Key("carrier", "id"), "provider", "client",
+                "", StandardMessage.DLR_STAT_DELIVRD, "000", null);
+        var metadata = DlrReturnMetadata.smpp("account", "client", "sender", "recipient");
+        var clientReceipt = new ClientDlr(rawReceipt, new ProviderCorrelationMap.Correlation("source", metadata, Instant.now()));
+        var mo = new ClientMo(null, ForwardMoService.ForwardFormat.JSON);
         var sms = new StandardMessage();
+        var legacyReceipt = new StandardMessage();
+        legacyReceipt.type = StandardMessage.MSG_DLR;
         beans.paused = false;
 
         assertThat(beans.accepted.offer(rawReceipt)).isTrue();
         assertThat(beans.correlatorQueue.dequeue(5_000)).isSameAs(rawReceipt);
         assertThat(beans.accepted.offer(clientReceipt)).isTrue();
         assertThat(beans.forwarderQueue.dequeue(5_000)).isSameAs(clientReceipt);
+        assertThat(beans.accepted.offer(mo)).isTrue();
+        assertThat(beans.moQueue.dequeue(5_000)).isSameAs(mo);
         assertThat(beans.accepted.offer(sms)).isTrue();
         assertThat(beans.workerQueue.dequeue(5_000)).isSameAs(sms);
         assertThat(beans.directSmppQueue.poll()).isNull();
+        assertThat(beans.accepted.offer(legacyReceipt)).isTrue();
+        assertThat(beans.directSmppQueue.dequeue(5_000)).isSameAs(legacyReceipt);
     }
 
     @Singleton
@@ -93,6 +107,7 @@ class AcceptedOutboundPipelineTest {
         final Queue<StandardMessage> workerQueue = new Queue<>();
         final Queue<StandardMessage> correlatorQueue = new Queue<>();
         final Queue<StandardMessage> forwarderQueue = new Queue<>();
+        final Queue<StandardMessage> moQueue = new Queue<>();
         final Queue<StandardMessage> directSmppQueue = new Queue<>();
         volatile boolean paused = true;
 
@@ -102,15 +117,17 @@ class AcceptedOutboundPipelineTest {
             var destination = worker("destination", workerQueue);
             var correlator = worker("correlator", correlatorQueue);
             var forwarder = worker("forwarder", forwarderQueue);
+            var moForwarder = worker("moforwarder", moQueue);
             var directSmpp = worker("directsmpp", directSmppQueue);
             return new StandardRoutingManager() {
                 {
                     var rules = RoutingFileParser.parseRoutingTable(List.of(
-                            "correlator:type:==:" + StandardMessage.MSG_RAW_PROVIDER_DLR,
-                            "forwarder:type:==:" + StandardMessage.MSG_DLR,
+                            "correlator:workKind:equals:raw_provider_dlr",
+                            "forwarder:workKind:equals:client_dlr",
+                            "moforwarder:workKind:equals:provider_mo",
                             "directsmpp:type:==:" + StandardMessage.MSG_DLR,
                             "destination::default:"));
-                    parseNewRoutingTable(rules, List.of(destination, correlator, forwarder, directSmpp));
+                    parseNewRoutingTable(rules, List.of(destination, correlator, forwarder, moForwarder, directSmpp));
                 }
             };
         }

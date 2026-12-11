@@ -99,11 +99,12 @@ This is the entry point for incoming messages.
 In the opt-in standalone Accepted flow, use these rules before any direct-to-SMPP DLR rule or SMS default:
 
 ```text
-correlator:type:==:26
-forwarder:type:==:18
+correlator:workKind:equals:raw_provider_dlr
+forwarder:workKind:equals:client_dlr
+moforwarder:workKind:equals:provider_mo
 ```
 
-Configure `correlator` as worker type `dlrcorrelator` and `forwarder` as `forwarddlr` in `smsg.properties`. The first rule handles raw provider receipts; the second handles enriched client receipts. These rules apply to the standalone Accepted flow.
+Configure `correlator` as worker type `dlrcorrelator` and both `forwarder` and `moforwarder` as type `forward` in `smsg.properties`. The `workKind` field distinguishes raw receipts, enriched receipts, and MOs without changing their `type`: both receipt kinds remain type `18`, and MOs use their original message format. An MO uses the provider worker's `forward.mo.url` and format. If the callback is missing, the forwarder counts and drops the MO. Enriched DLRs use HTTP or SMPP as specified by their return metadata. These rules apply to the standalone Accepted flow.
 
 ### 2. The `[MESSAGE]` Table
 Messages that get passed here from the `[default]` table are evaluated against these secondary rules.

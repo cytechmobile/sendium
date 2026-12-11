@@ -4,7 +4,7 @@
 
 To try the new memory flow on fresh standalone storage, enable `sendium.message.accepted.enabled=true` and configure the [Accepted DLR workers and routing rules](05-routing-engine.md). Accepted uses `sendium.message.pending.capacity` as its memory capacity. Leave the legacy DLR persistence subsystem disabled (`sendium.dlr.persistence.enabled=false`) for an Accepted-only deployment.
 
-Provider correlations and queued work are held in memory. HTTP retries re-enter Accepted immediately and stop after ten total attempts. SMPP receipts are dropped when the matching client is unbound and are not replayed on bind. The documented persistent profiles below belong to the legacy path; this opt-in memory setting does not migrate their data.
+Provider correlations and queued work are held in memory. Separate instances of the `forward` worker handle enriched DLRs and provider MOs. HTTP retries re-enter Accepted immediately. Each forwarder reads `outSms.instance.<name>.http.max-attempts` at worker setup (default `10`). Set it to a positive integer; `1` sends once without retrying. DLRs addressed to SMPP are dropped if their client is unbound, with no replay on bind. MOs require an HTTP callback. The documented persistent profiles below belong to the legacy path; this opt-in memory setting does not migrate their data.
 
 Sendium stores the state needed to correlate upstream delivery receipts (DLRs) and track terminal HTTP/SMPP delivery after an upstream provider outcome. PostgreSQL is the durable default. A single instance can instead use [local file storage](#local-file-storage), [process-local memory](#memory-and-disabled-handling), or explicit disabled handling.
 

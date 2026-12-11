@@ -21,6 +21,7 @@ import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
 import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.worker.ClientDlr;
+import gr.cytech.sendium.core.worker.ClientMo;
 import gr.cytech.sendium.core.worker.DlrStorageException;
 import gr.cytech.sendium.core.worker.ForwardMoService;
 import gr.cytech.sendium.core.worker.MemoryProviderCorrelationMap;
@@ -990,6 +991,27 @@ class SmppClientWorkerTest {
             assertThat(receipt.extrid).isNull();
         });
         verifyNoInteractions(correlations);
+    }
+
+    @Test
+    void moAcknowledgementRequiresAnAcceptedOffer() throws Exception {
+        var accepted = new Queue<>(new java.util.concurrent.ArrayBlockingQueue<StandardMessage>(1));
+        var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
+        worker.setAcceptedQueue(accepted);
+        var deliver = new DeliverSm();
+        deliver.setSourceAddress(new Address((byte) 1, (byte) 1, "1234"));
+        deliver.setDestAddress(new Address((byte) 1, (byte) 1, "5678"));
+        deliver.setShortMessage(CharsetUtil.encode("hello", CharsetUtil.NAME_GSM));
+
+        assertThat(worker.parseMoAndCreateResponse(deliver).getCommandStatus()).isEqualTo(SmppConstants.STATUS_OK);
+        assertThat(worker.parseMoAndCreateResponse(deliver).getCommandStatus()).isEqualTo(SmppConstants.STATUS_SYSERR);
+        assertThat(accepted.poll()).isInstanceOfSatisfying(ClientMo.class, mo -> {
+            assertThat(mo.type).isEqualTo(StandardMessage.MSG_TEXT);
+            assertThat(StandardMessage.getType(mo.type)).isEqualTo(StandardMessage.MSG_TYPE_TEXT);
+            assertThat(mo.routingWorkKind()).isEqualTo("provider_mo");
+            assertThat(mo.body).isEqualTo("hello");
+            assertThat(mo.dcs).isEqualTo(deliver.getDataCoding());
+        });
     }
 
     private TestSmppClientWorker correlationWorker(String provider, ProviderCorrelationMap correlations,

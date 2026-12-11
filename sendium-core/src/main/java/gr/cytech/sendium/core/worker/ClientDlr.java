@@ -7,9 +7,8 @@ import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Correlation;
 import java.util.HashMap;
 
 /** Correlated receipt ready to route to the client forwarder. */
-public final class ClientDlr extends StandardMessage {
+public final class ClientDlr extends ForwardWork {
     final boolean providerRejected;
-    int forwardingAttempts;
 
     public ClientDlr(RawProviderDlr providerReceipt, Correlation correlation) {
         this(correlation.sourceId(), correlation.returnMetadata(), providerReceipt.extrid, providerReceipt.state,
@@ -35,5 +34,10 @@ public final class ClientDlr extends StandardMessage {
 
     public static ClientDlr providerRejection(StandardMessage original, String providerId, String errorCode) {
         return new ClientDlr(original.serial, original.dlrReturnMetadata, providerId, DLR_STAT_FAILED, errorCode, true);
+    }
+
+    @Override
+    public String routingWorkKind() {
+        return "client_dlr";
     }
 }
