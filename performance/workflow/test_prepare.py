@@ -29,6 +29,18 @@ def request(inputs=None):
 
 
 class InputTests(unittest.TestCase):
+    def test_controller_override_requires_exact_resolved_sha_and_preserves_provenance(self):
+        result = request({"controller_revision": CONTEXT["controllerRevision"]})
+        self.assertEqual(result["controllerRevision"], CONTEXT["controllerRevision"])
+        self.assertEqual(result["provenance"]["harnessRevision"], CONTEXT["controllerRevision"])
+        self.assertEqual(result["provenance"]["applicationCommit"], CONTEXT["applicationCommit"])
+        self.assertEqual(result["workflowRevision"], CONTEXT["workflowRevision"])
+        self.assertEqual(request({"controller_revision": ""}), request())
+        for revision in ("main", "refs/heads/perf/test", "cd" * 4, "CD" * 20, "cd" * 20 + "\n",
+                         "12" * 20, None, True, "cd" * 20 + ";false"):
+            with self.subTest(revision=revision), self.assertRaises(ValueError):
+                request({"controller_revision": revision})
+
     def test_application_branch_requires_matching_resolved_context(self):
         selected = request({"application_branch": "feature/selected"})
         self.assertEqual(selected["provenance"]["applicationCommit"], CONTEXT["applicationCommit"])
@@ -51,7 +63,8 @@ class InputTests(unittest.TestCase):
         self.assertEqual(context["ref"], "refs/heads/feature/selected")
 
     def test_full_storage_profiles_cover_runtime_and_ingress_with_memory_defaults(self):
-        profiles = ["memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file"]
+        profiles = ["memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file",
+                    "postgresql/memory/memory", "postgresql/postgresql/memory", "postgresql/memory/postgresql", "postgresql/postgresql/postgresql"]
         field = WORKFLOW["on"]["workflow_dispatch"]["inputs"]["storage_profile"]
         self.assertEqual(field["options"], profiles)
         self.assertEqual(field["default"], "memory/memory/memory")
@@ -64,8 +77,9 @@ class InputTests(unittest.TestCase):
         for profile in ("pending-backend", "file/file/postgresql", "memory/file/file", "", None):
             with self.subTest(profile=profile), self.assertRaises(ValueError):
                 request({"storage_profile": profile})
-        with self.assertRaises(ValueError):
-            request({"storage_profile": "file/file/file", "benchmark_target": "kannel"})
+        for profile in profiles[1:]:
+            with self.subTest(kannel_profile=profile), self.assertRaises(ValueError):
+                request({"storage_profile": profile, "benchmark_target": "kannel"})
 
     def test_dlr_storage_defaults_to_postgresql_and_accepts_file(self):
         field = WORKFLOW["on"]["workflow_dispatch"]["inputs"]["dlr_storage"]
@@ -270,7 +284,7 @@ class WorkflowTests(unittest.TestCase):
     def test_manual_inputs_match_defaults_and_current_documented_input_limit(self):
         self.assertEqual(set(WORKFLOW["on"]), {"workflow_dispatch"})
         inputs = WORKFLOW["on"]["workflow_dispatch"]["inputs"]
-        self.assertEqual(len(inputs), 14)
+        self.assertEqual(len(inputs), 15)
         self.assertNotIn("worker_tps", inputs)
         self.assertNotIn("drain_seconds", inputs)
         self.assertLessEqual(len(inputs), 25)
@@ -303,6 +317,30 @@ class WorkflowTests(unittest.TestCase):
             for step in job["steps"]:
                 if step.get("uses", "").startswith("actions/upload-artifact@"):
                     self.assertEqual(int(step["with"]["retention-days"]), PRESET["lifecycle"]["githubArtifactRetentionDays"])
+
+    def test_controller_override_is_checked_before_checkout_and_reused_by_all_consumers(self):
+        steps = WORKFLOW["jobs"]["validate"]["steps"]
+        guard, checkout = steps[:2]
+        self.assertEqual(guard["env"]["SELECTED_CONTROLLER_REVISION"], "${{ inputs.controller_revision }}")
+        self.assertIn("^[a-f0-9]{40}$", guard["run"])
+        self.assertEqual(checkout["with"]["ref"],
+                         "${{ inputs.controller_revision || github.event.repository.default_branch }}")
+        self.assertEqual(checkout["with"]["path"], "control")
+        if os.name == "posix":
+            for revision in ("", CONTEXT["controllerRevision"], "main", "cd" * 4, "CD" * 20,
+                             "cd" * 20 + "\n", "$(exit 0)", "cd" * 20 + ";false"):
+                with self.subTest(guard_revision=revision):
+                    process = subprocess.run(["bash", "-c", guard["run"]],
+                                             env={**os.environ, "SELECTED_CONTROLLER_REVISION": revision},
+                                             capture_output=True, text=True)
+                    self.assertEqual(process.returncode, 0 if revision in ("", CONTEXT["controllerRevision"]) else 1)
+        for name, job in WORKFLOW["jobs"].items():
+            if name == "validate":
+                continue
+            for step in job["steps"]:
+                if step.get("uses", "").startswith("actions/checkout@") and step["with"].get("path") != "application":
+                    with self.subTest(job=name):
+                        self.assertEqual(step["with"]["ref"], "${{ needs.validate.outputs.controller_revision }}")
 
     def test_opt_in_harness_parent_remains_in_release_updates(self):
         config = prepare.read(ROOT / "release-please-config.json")

@@ -23,11 +23,13 @@ def configured(directory, **document):
     return node
 
 
-def documents(runtime, storage):
+def documents(runtime, storage, profile="memory/memory/memory"):
     state = native_state() if runtime == "native" else staged()
     state["preset"]["runtime"]["dlrStorage"] = storage
+    state["preset"]["runtime"]["messageStorageProfile"] = profile
+    state["preset"]["runtime"]["pendingBackend"] = profile.split("/")[0]
     outputs = deployment_outputs()
-    if storage in ("file", "memory"):
+    if storage in ("file", "memory") and not profile.startswith("postgresql/"):
         outputs = {key: value for key, value in outputs.items() if not key.startswith("Database") and key != "resolvedDatabase"}
     instances = {outputs[source.title() + "InstanceId"]: {
         "InstanceId": outputs[source.title() + "InstanceId"], "InstanceType": "t4g.small", "Architecture": "arm64",
@@ -104,17 +106,31 @@ class DlrStorageTests(unittest.TestCase):
                 self.assertNotIn("jdbc:", str(value))
         self.assertNotIn("database", generated["sendium"]["deployment"])
 
-    def test_non_postgresql_dlr_node_reads_no_database_secret(self):
-        for runtime, storage in ((runtime, storage) for runtime in ("jvm", "native") for storage in ("file", "memory")):
-            with self.subTest(runtime=runtime, storage=storage), tempfile.TemporaryDirectory() as directory:
-                document = documents(runtime, storage)["sendium"]
+    def test_node_reads_database_secret_only_when_storage_requires_it(self):
+        for runtime, storage, profile in ((runtime, storage, profile) for runtime in ("jvm", "native")
+                                         for storage in ("file", "memory")
+                                         for profile in ("memory/memory/memory", "postgresql/postgresql/postgresql")):
+            with self.subTest(runtime=runtime, storage=storage, profile=profile), tempfile.TemporaryDirectory() as directory:
+                generated = documents(runtime, storage, profile)
+                document = generated["sendium"]
+                database_required = profile.startswith("postgresql/")
+                self.assertEqual("databaseSecretArn" in document, database_required)
+                self.assertEqual(generated["harness"]["execution"]["context"]["infrastructure"]["database"]
+                                 ["resourceMetricsRequired"], database_required)
                 aws = MemoryAws()
                 node = Node(document, root=directory, install=directory, aws=aws)
                 node.root.mkdir(parents=True)
                 write(node.root / "runtime.json", {"java": "java"})
                 def generate(command, **kwargs):
-                    self.assertEqual(read(Path(command[5])), document["deployment"])
-                    self.assertNotIn("database", read(Path(command[5])))
+                    private = read(Path(command[5]))
+                    if database_required:
+                        self.assertIn("password", private["database"])
+                        self.assertIn("username", private["database"])
+                        self.assertEqual(private["database"]["password"], "private-database-password")
+                        self.assertEqual(private["database"]["username"], "sendium_perf")
+                    else:
+                        self.assertEqual(private, document["deployment"])
+                        self.assertNotIn("database", private)
                     for location in ("sendium", "harness", "public"):
                         (node.root / "generated" / location).mkdir(parents=True)
                     write(node.root / "generated/sendium/environment.json", {})
@@ -122,13 +138,19 @@ class DlrStorageTests(unittest.TestCase):
                     for name in ("runtime-settings.json", "run-config.json"):
                         write(node.root / "generated/harness" / name, {})
                     return Mock(returncode=0)
-                with patch.object(aws, "call", side_effect=AssertionError("No AWS API call is allowed")), \
-                     patch("node.subprocess.run", side_effect=generate):
+                with patch.object(aws, "call", wraps=aws.call) as calls, \
+                      patch("node.subprocess.run", side_effect=generate):
                     node.configure()
+                if database_required:
+                    calls.assert_called_once_with("secretsmanager", "get-secret-value", secret_id=document["databaseSecretArn"])
+                else:
+                    calls.assert_not_called()
                 environment = read(node.root / "generated/sendium/environment.json")
                 self.assertEqual(environment["SENDIUM_DLR_STORAGE_BACKEND"], storage)
+                self.assertEqual(environment["SENDIUM_MESSAGE_PENDING_BACKEND"], profile.split("/")[0])
                 self.assertFalse(any(key.startswith("SENDIUM_DLR_POSTGRESQL_") for key in environment))
                 self.assertTrue(any(key.endswith("effective-configuration.json") for key in aws.uploads))
+                self.assertNotIn("private-database-password", str(aws.objects))
 
     def test_file_dlr_configures_sendium_environment(self):
         for profile in ("memory/memory/memory", "file/memory/memory", "file/file/file"):

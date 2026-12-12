@@ -27,10 +27,15 @@ on:
         type: string
         default: ''
         required: false
+      controller_revision:
+        description: 'Reviewed controller/harness commit SHA (blank uses default branch; executes with AWS roles)'
+        type: string
+        default: ''
+        required: false
       storage_profile:
         description: 'Sendium pending/selected/routed storage (leave memory/memory/memory for Kannel)'
         type: choice
-        options: [memory/memory/memory, file/memory/memory, file/file/memory, file/memory/file, file/file/file]
+        options: [memory/memory/memory, file/memory/memory, file/file/memory, file/memory/file, file/file/file, postgresql/memory/memory, postgresql/postgresql/memory, postgresql/memory/postgresql, postgresql/postgresql/postgresql]
         default: memory/memory/memory
         required: true
       dlr_storage:
@@ -111,10 +116,18 @@ jobs:
       run_identity: ${{ steps.request.outputs.run_identity }}
       application_revision: ${{ steps.request.outputs.application_revision }}
     steps:
-      - name: Snapshot maintained controller source
+      - name: Validate optional controller SHA before checkout
+        env:
+          SELECTED_CONTROLLER_REVISION: ${{ inputs.controller_revision }}
+        run: |
+          if [[ -n "$SELECTED_CONTROLLER_REVISION" && ! "$SELECTED_CONTROLLER_REVISION" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::controller_revision must be a full lowercase 40-character commit SHA"
+            exit 1
+          fi
+      - name: Snapshot selected controller source
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ inputs.controller_revision || github.event.repository.default_branch }}
           path: control
           persist-credentials: false
       - uses: actions/setup-python@v7
@@ -136,7 +149,8 @@ jobs:
           DISPATCH_INPUTS_JSON: ${{ toJSON(inputs) }}
           APPLICATION_BRANCH: ${{ inputs.application_branch }}
         run: |
-          export APPLICATION_SHA="$(git -C application-source rev-parse HEAD)"
+          APPLICATION_SHA="$(git -C application-source rev-parse HEAD)"
+          export APPLICATION_SHA
           export APPLICATION_REF="$GITHUB_REF"
           if [ -n "$APPLICATION_BRANCH" ]; then
             export APPLICATION_REF="refs/heads/$APPLICATION_BRANCH"

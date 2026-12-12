@@ -19,7 +19,7 @@ from check_expiry import verify_expiry
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "contracts"))
 from preset_validation import validate_preset
-from application_runtime import runtime_mode, validate_native_build, storage_profile, dlr_storage
+from application_runtime import runtime_mode, validate_native_build, storage_profile, dlr_storage, requires_postgresql
 from kannel_identity import validate_build
 from jsonschema import Draft202012Validator, ValidationError
 
@@ -242,7 +242,7 @@ def inspect_run(aws, staged):
         volume, = aws.call("ec2", "describe-volumes", volume_ids=[mappings[0]["Ebs"]["VolumeId"]])["Volumes"]
         require(volume["Encrypted"] and volume["VolumeType"] == "gp3", "Unexpected root disk settings")
         instance["resolvedRootVolume"] = {key: volume[key] for key in ("VolumeId", "VolumeType", "Size", "Encrypted")}
-    if dlr_storage(staged["preset"]["runtime"]) == "postgresql":
+    if requires_postgresql(staged["preset"]["runtime"]):
         database, = aws.call("rds", "describe-db-instances", db_instance_identifier=result["DatabaseIdentifier"])["DBInstances"]
         require(database["DBInstanceStatus"] == "available" and not database["PubliclyAccessible"]
                 and database["StorageEncrypted"] and not database["MultiAZ"] and database["BackupRetentionPeriod"] == 0,
@@ -269,7 +269,7 @@ def documents(staged, result, instances, timeout):
         application.update(nativeArguments=preset["runtime"]["native"]["arguments"], nativeBuild=staged["nativeBuild"])
     infrastructure = {"preset": preset["id"], "region": staged["region"],
                       "database": {"provisioned": False, "resourceMetricsRequired": False}}
-    if application["dlrStorage"] == "postgresql":
+    if requires_postgresql(preset["runtime"]):
         infrastructure["database"] = {
             **preset["database"], "identifier": result["DatabaseIdentifier"], "availabilityZone": result["PrimaryAvailabilityZone"],
             "resolved": result["resolvedDatabase"], "version": result["resolvedDatabase"]["EngineVersion"],
@@ -304,7 +304,7 @@ def documents(staged, result, instances, timeout):
                                "cpuCredits": None, "sampleBudget": preset["measurement"]["sampleBudgetPerSource"]}, "sampling": None}
     deployment = {**preset["deployment"], "runIdentity": staged["runIdentity"], "preset": preset["id"],
                   "sendiumHost": result["SendiumPrivateAddress"], "harnessHost": result["HarnessPrivateAddress"]}
-    if application["dlrStorage"] == "postgresql":
+    if requires_postgresql(preset["runtime"]):
         db = preset["database"]
         deployment["database"] = {
             "jdbcUrl": "jdbc:postgresql://" + result["DatabaseAddress"] + ":" + result["DatabasePort"] + "/" + result["DatabaseName"]
@@ -323,7 +323,7 @@ def documents(staged, result, instances, timeout):
             "jvmArguments": preset["runtime"]["java"][source + "Arguments"], "timeoutSeconds": timeout,
             "sampleIntervalSeconds": preset["measurement"]["sampleIntervalSeconds"], "sampleBudget": preset["measurement"]["sampleBudgetPerSource"]}
     result_documents["sendium"].update(deployment=deployment, workload=preset["workload"])
-    if application["dlrStorage"] == "postgresql":
+    if requires_postgresql(preset["runtime"]):
         result_documents["sendium"]["databaseSecretArn"] = result["DatabaseCredentialsArn"]
     result_documents["sendium"]["applicationRuntime"] = mode
     if target == "sendium":

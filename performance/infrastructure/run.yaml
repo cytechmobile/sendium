@@ -61,6 +61,10 @@ Parameters:
     Type: String
     Default: postgresql
     AllowedValues: [postgresql, file, memory]
+  PendingBackend:
+    Type: String
+    Default: memory
+    AllowedValues: [memory, file, postgresql]
   DatabaseInstanceType:
     Type: String
     Default: db.t4g.small
@@ -72,12 +76,16 @@ Parameters:
     AllowedPattern: '(|17\.[0-9]+(\.[0-9]+)?)'
 Rules:
   PostgreSQLRequiresEngineVersion:
-    RuleCondition: !Equals [!Ref DlrStorage, postgresql]
+    RuleCondition: !Or
+      - !Equals [!Ref DlrStorage, postgresql]
+      - !Equals [!Ref PendingBackend, postgresql]
     Assertions:
       - Assert: !Not [!Equals [!Ref DatabaseEngineVersion, '']]
         AssertDescription: PostgreSQL requires an exact engine version resolved by preflight.
 Conditions:
-  PostgreSQL: !Equals [!Ref DlrStorage, postgresql]
+  PostgreSQL: !Or
+    - !Equals [!Ref DlrStorage, postgresql]
+    - !Equals [!Ref PendingBackend, postgresql]
   SendiumBurstable: !Or
     - !Equals [!Select [0, !Split ['.', !Ref SendiumInstanceType]], t2]
     - !Equals [!Select [0, !Split ['.', !Ref SendiumInstanceType]], t3]

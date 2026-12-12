@@ -214,9 +214,10 @@ class RuntimeTests(unittest.TestCase):
 
 class ControllerTests(unittest.TestCase):
     def test_stack_parameters_select_dlr_storage(self):
-        for storage in ("postgresql", "file", "memory"):
-            with self.subTest(storage=storage), tempfile.TemporaryDirectory() as directory:
-                preset = request({"dlr_storage": storage})["preset"]
+        for storage, profile in ((storage, profile) for storage in ("postgresql", "file", "memory")
+                                 for profile in ("memory/memory/memory", "postgresql/postgresql/postgresql")):
+            with self.subTest(storage=storage, profile=profile), tempfile.TemporaryDirectory() as directory:
+                preset = request({"dlr_storage": storage, "storage_profile": profile})["preset"]
                 resolved = resolve_aws.resolve(RegionalAws(), preset, "eu-west-1")
                 plan = {"region": "eu-west-1", "repository": CONTEXT["repository"], "runIdentity": "gh-12345-2",
                         "runStack": "sendium-perf-run-gh-12345-2"}
@@ -235,10 +236,13 @@ class ControllerTests(unittest.TestCase):
                 run_aws.create_stack(Mock(call=call), plan, staged, resolved, boot, "aws", directory)
                 parameters = {item["ParameterKey"]: item["ParameterValue"] for item in created["parameters"]}
                 self.assertEqual(parameters["DlrStorage"], storage)
-                if storage in ("file", "memory"):
+                self.assertEqual(parameters["PendingBackend"], profile.split("/")[0])
+                if storage in ("file", "memory") and not profile.startswith("postgresql/"):
                     self.assertNotIn("DatabaseInstanceType", parameters)
                     self.assertNotIn("DatabaseEngineVersion", parameters)
                 else:
+                    self.assertIn("DatabaseInstanceType", parameters)
+                    self.assertIn("DatabaseEngineVersion", parameters)
                     self.assertEqual(parameters["DatabaseInstanceType"], "db.t4g.small")
                     self.assertEqual(parameters["DatabaseEngineVersion"], "17.12")
 
