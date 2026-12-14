@@ -1,0 +1,41 @@
+package gr.cytech.sendium.core.queue;
+
+import gr.cytech.sendium.core.storage.file.OutboundDatabaseFile;
+
+import java.nio.file.Path;
+import java.util.regex.Pattern;
+
+/** A destructive queue persisted in one local SQLite file. */
+public final class FileQueue extends JdbcQueue {
+    private static final int APPLICATION_ID = 0x534F5551; // SOUQ
+    private static final Pattern WORKER_NAME = Pattern.compile("[a-z_][a-z0-9_]{0,56}");
+    private static final String SCHEMA = """
+            CREATE TABLE queue_work (
+                id INTEGER PRIMARY KEY,
+                priority INTEGER NOT NULL,
+                payload TEXT NOT NULL
+            ) STRICT
+            """;
+
+    private FileQueue(Path database, boolean priorities) {
+        super(OutboundDatabaseFile.open(database, APPLICATION_ID, SCHEMA), "queue_work", priorities,
+                database.toAbsolutePath().normalize(), "?");
+    }
+
+    public static FileQueue accepted(Path directory) {
+        return new FileQueue(directory.resolve("accepted.db"), false);
+    }
+
+    public static FileQueue worker(Path directory, String instance, boolean priorities) {
+        if (!WORKER_NAME.matcher(instance).matches()) {
+            throw new IllegalArgumentException("queueConfiguration|error|reason:invalidWorkerFileName");
+        }
+        return new FileQueue(directory.resolve("worker_" + instance + ".db"), priorities);
+    }
+
+    @Override
+    String rowLockClause() {
+        // SQLite's IMMEDIATE transaction serializes writers before selecting rows.
+        return "";
+    }
+}

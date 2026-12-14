@@ -1,5 +1,40 @@
 # Outbound Message Storage
 
+## File storage for the Accepted pipeline
+
+With `sendium.message.accepted.enabled=true`, Accepted, each worker queue, and
+the provider correlation map select storage independently. For a file-only
+profile, set these application properties:
+
+```properties
+sendium.message.accepted.enabled=true
+sendium.message.accepted.backend=file
+sendium.message.provider-correlation.backend=file
+sendium.message.file.path=/var/lib/sendium/outbound
+sendium.message.postgresql.enabled=false
+```
+
+In `smsg.properties`, set `outSms.instance.<name>.queue.backend=file` for
+each worker whose queue should persist. `outSms.default.queue.backend=file`
+sets the default for all worker queues. The other backend choices are
+`memory` and `postgresql`.
+
+Use a writable local directory dedicated to one active Sendium instance.
+Sendium creates `accepted.db`, a `worker_<name>.db` for each file-backed
+worker, and `provider-correlation.db` as needed. File-backed worker names
+must start with a lowercase letter or underscore and contain only lowercase
+letters, digits, or underscores (up to 57 characters). A worker's file is
+opened when it is enabled, and its backlog is retained when it is disabled.
+
+These are new SQLite files; existing spool and DLR data are not imported.
+Offers commit before acknowledgement, and polling removes work
+transactionally. A crash after a poll can still lose the in-flight work.
+The map retains active correlations for at most seven days. The Accepted
+stores use no PostgreSQL connection in a file-only profile; if the separate
+legacy DLR subsystem is present in the build, configure it separately.
+
+## Legacy standalone profiles
+
 Sendium's standalone application processes HTTP/SMPP submissions through one shared outbound lifecycle.
 Accepted sources remain owned until provider processing and every required tracking/delivery-report
 (DLR) handoff finish. **Acceptance, queue removal and provider submission are not terminal completion.**

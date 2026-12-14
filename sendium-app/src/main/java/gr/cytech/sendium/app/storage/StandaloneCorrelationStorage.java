@@ -1,5 +1,6 @@
 package gr.cytech.sendium.app.storage;
 
+import gr.cytech.sendium.core.worker.FileProviderCorrelationMap;
 import gr.cytech.sendium.core.worker.MemoryProviderCorrelationMap;
 import gr.cytech.sendium.core.worker.PostgresqlProviderCorrelationMap;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap;
@@ -19,6 +20,7 @@ class StandaloneCorrelationStorage {
         }
         return switch (config.getOptionalValue("sendium.message.provider-correlation.backend", String.class).orElse("memory")) {
             case "memory" -> new MemoryProviderCorrelationMap();
+            case "file" -> new FileProviderCorrelationMap(StandaloneQueueProvider.fileDirectory(config));
             case "postgresql" -> new PostgresqlProviderCorrelationMap(queues.postgresqlDataSource());
             default -> throw new IllegalArgumentException("providerCorrelation|error|reason:unsupportedBackend");
         };

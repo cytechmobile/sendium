@@ -6,6 +6,7 @@ import gr.cytech.sendium.core.outbound.DefaultOutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
 import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
+import gr.cytech.sendium.core.queue.FileQueue;
 import gr.cytech.sendium.core.queue.PostgresqlQueue;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.storage.OutboundStage;
@@ -104,6 +105,7 @@ public class StandaloneOutboundPipeline implements HealthCheck {
     static Queue<StandardMessage> acceptedQueue(Config config, @DataSource("outbound") InjectableInstance<AgroalDataSource> dataSources) {
         return switch (config.getOptionalValue("sendium.message.accepted.backend", String.class).orElse("memory")) {
             case "memory" -> new Queue<>(new LinkedBlockingQueue<>(positive(config, "pending.capacity", 10000)));
+            case "file" -> FileQueue.accepted(StandaloneQueueProvider.fileDirectory(config));
             case "postgresql" -> {
                 if (dataSources.isUnsatisfied() || !dataSources.getHandle().getBean().isActive()) {
                     throw new IllegalStateException("queueConfiguration|error|reason:postgresqlDatasourceInactive");
