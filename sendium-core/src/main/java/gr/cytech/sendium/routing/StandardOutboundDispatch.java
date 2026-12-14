@@ -78,12 +78,32 @@ public final class StandardOutboundDispatch implements AutoCloseable {
 
     /** Polls one accepted item. A routing miss is returned to Accepted; a worker rejection is terminal. */
     public static boolean dispatchAccepted(Queue<StandardMessage> accepted, StandardRoutingManager routing,
-                                           Counter rejectedHandoffs) throws IOException {
+                                            Counter rejectedHandoffs) throws IOException {
         StandardMessage message = accepted.poll();
-        if (message == null) {
-            return false;
-        }
+        return message != null && routeAccepted(message, accepted, routing, rejectedHandoffs);
+    }
 
+    /** Drains at most one batch; on an early stop, returns each untouched item to Accepted. */
+    public static int dispatchAcceptedBatch(Queue<StandardMessage> accepted, StandardRoutingManager routing,
+                                             Counter rejectedHandoffs, int max) throws IOException {
+        if (max == 1) {
+            return dispatchAccepted(accepted, routing, rejectedHandoffs) ? 1 : 0;
+        }
+        var batch = new ArrayDeque<StandardMessage>();
+        int routed = 0;
+        try {
+            accepted.drainTo(batch, max);
+            while (!batch.isEmpty() && routeAccepted(batch.removeFirst(), accepted, routing, rejectedHandoffs)) {
+                routed++;
+            }
+        } finally {
+            batch.forEach(message -> returnToAccepted(accepted, message));
+        }
+        return routed;
+    }
+
+    private static boolean routeAccepted(StandardMessage message, Queue<StandardMessage> accepted,
+                                         StandardRoutingManager routing, Counter rejectedHandoffs) throws IOException {
         RoutingLookupResult result;
         try {
             result = routing.lookupForLifecycle(message);

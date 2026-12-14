@@ -16,7 +16,10 @@ import gr.cytech.sendium.core.worker.RawProviderDlr;
 import gr.cytech.sendium.routing.RoutingFileParser;
 import gr.cytech.sendium.routing.AbstractRoutingManager;
 import gr.cytech.sendium.routing.OutgoingWorkerManager;
+import gr.cytech.sendium.routing.RoutingLookupResult;
+import gr.cytech.sendium.routing.StandardOutboundDispatch;
 import gr.cytech.sendium.routing.StandardRoutingManager;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.test.QuarkusExtensionTest;
 import io.quarkus.test.common.http.TestHTTPResource;
 import jakarta.enterprise.inject.Produces;
@@ -99,6 +102,22 @@ class AcceptedOutboundPipelineTest {
         assertThat(beans.directSmppQueue.poll()).isNull();
         assertThat(beans.accepted.offer(legacyReceipt)).isTrue();
         assertThat(beans.directSmppQueue.dequeue(5_000)).isSameAs(legacyReceipt);
+    }
+
+    @Test
+    void returnsUntouchedBatchItemsAfterRoutingMiss() throws Exception {
+        var accepted = new Queue<StandardMessage>();
+        var miss = new StandardMessage();
+        var untouched = new StandardMessage();
+        accepted.addAll(List.of(miss, untouched));
+        var routing = mock(StandardRoutingManager.class);
+        when(routing.lookupForLifecycle(miss)).thenReturn(mock(RoutingLookupResult.class));
+        var metrics = new SimpleMeterRegistry();
+        assertThat(StandardOutboundDispatch.dispatchAcceptedBatch(
+                accepted, routing, metrics.counter("rejected"), 2)).isZero();
+        assertThat(accepted.poll()).isSameAs(miss);
+        assertThat(accepted.poll()).isSameAs(untouched);
+        assertThat(accepted.poll()).isNull();
     }
 
     @Singleton

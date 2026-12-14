@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Function;
 
 /** Detached accepted-message data with an explicit field mapping, not reflective message serialization. */
 public final class PendingMessageData {
@@ -21,7 +22,19 @@ public final class PendingMessageData {
     }
 
     public static PendingMessageData capture(StandardMessage message) {
-        if (message == null || message.getClass() != StandardMessage.class || !Double.isFinite(message.marginPercentage)) {
+        if (message == null || message.getClass() != StandardMessage.class) {
+            throw PendingRecordFields.unsupported();
+        }
+        return captureFields(message, PendingExtensionValues::encode);
+    }
+
+    /** Captures only the base fields; the caller must encode the subtype separately. */
+    public static PendingMessageData captureQueueFields(StandardMessage message) {
+        return captureFields(message, PendingExtensionValues::encodeQueueValue);
+    }
+
+    private static PendingMessageData captureFields(StandardMessage message, Function<Object, JsonNode> encodeValue) {
+        if (!Double.isFinite(message.marginPercentage)) {
             throw PendingRecordFields.unsupported();
         }
         ObjectNode data = NODES.objectNode();
@@ -57,21 +70,21 @@ public final class PendingMessageData {
         data.put("errcode", message.errcode);
         data.put("extrid", message.extrid);
         data.put("nextTarget", message.nextTarget);
-        data.set("field1", PendingExtensionValues.encode(message.field1));
-        data.set("field2", PendingExtensionValues.encode(message.field2));
-        data.set("field3", PendingExtensionValues.encode(message.field3));
-        data.set("field4", PendingExtensionValues.encode(message.field4));
-        data.set("field5", PendingExtensionValues.encode(message.field5));
-        data.set("field6", PendingExtensionValues.encode(message.field6));
-        data.set("field7", PendingExtensionValues.encode(message.field7));
-        data.set("field8", PendingExtensionValues.encode(message.field8));
-        data.set("field9", PendingExtensionValues.encode(message.field9));
-        data.set("field10", PendingExtensionValues.encode(message.field10));
+        data.set("field1", encodeValue.apply(message.field1));
+        data.set("field2", encodeValue.apply(message.field2));
+        data.set("field3", encodeValue.apply(message.field3));
+        data.set("field4", encodeValue.apply(message.field4));
+        data.set("field5", encodeValue.apply(message.field5));
+        data.set("field6", encodeValue.apply(message.field6));
+        data.set("field7", encodeValue.apply(message.field7));
+        data.set("field8", encodeValue.apply(message.field8));
+        data.set("field9", encodeValue.apply(message.field9));
+        data.set("field10", encodeValue.apply(message.field10));
         data.put("paid", message.paid);
         data.put("metadata", message.metadata);
         data.put("smsCnt", message.smsCnt);
         data.put("smsSubmitCnt", message.smsSubmitCnt);
-        data.set("attrs", PendingExtensionValues.encode(message.attrs));
+        data.set("attrs", encodeValue.apply(message.attrs));
         data.set("reassembledParts", strings(message.reassembledParts));
         data.set("dlrReturnMetadata", dlr(message.dlrReturnMetadata));
         data.set("tlvs", tlvs(message.tlvs));
@@ -87,7 +100,11 @@ public final class PendingMessageData {
     }
 
     public StandardMessage restore() {
-        StandardMessage message = new StandardMessage();
+        return restoreInto(new StandardMessage());
+    }
+
+    /** Restores the base fields into a new message of the caller's known subtype. */
+    public <M extends StandardMessage> M restoreInto(M message) {
         message.from = text("from");
         message.to = text("to");
         message.timestamp = text("timestamp");

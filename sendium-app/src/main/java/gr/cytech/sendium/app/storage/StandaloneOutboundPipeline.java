@@ -6,6 +6,7 @@ import gr.cytech.sendium.core.outbound.DefaultOutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundCoordinator;
 import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
 import gr.cytech.sendium.core.outbound.OutboundWork.WorkId;
+import gr.cytech.sendium.core.queue.PostgresqlQueue;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.storage.OutboundStage;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
@@ -26,9 +27,12 @@ import gr.cytech.sendium.routing.OutgoingWorkerManager;
 import gr.cytech.sendium.routing.RoutingLookupResult;
 import gr.cytech.sendium.routing.StandardOutboundDispatch;
 import gr.cytech.sendium.routing.StandardRoutingManager;
+import io.agroal.api.AgroalDataSource;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.quarkus.agroal.DataSource;
 import io.quarkus.arc.DefaultBean;
+import io.quarkus.arc.InjectableInstance;
 import io.quarkus.arc.lookup.LookupIfProperty;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
@@ -78,6 +82,7 @@ public class StandaloneOutboundPipeline implements HealthCheck {
     private Counter rejectedHandoffs;
     private ScheduledExecutorService processors;
     private int batchSize;
+    private int acceptedPollBatchSize;
     private final Object schedulingLock = new Object();
     private boolean stopping;
     private String processorFailure;
@@ -96,8 +101,17 @@ public class StandaloneOutboundPipeline implements HealthCheck {
     @DefaultBean
     @Named("accepted")
     @LookupIfProperty(name = "sendium.message.accepted.enabled", stringValue = "true")
-    static Queue<StandardMessage> memoryAcceptedQueue(Config config) {
-        return new Queue<>(new LinkedBlockingQueue<>(positive(config, "pending.capacity", 10000)));
+    static Queue<StandardMessage> acceptedQueue(Config config, @DataSource("outbound") InjectableInstance<AgroalDataSource> dataSources) {
+        return switch (config.getOptionalValue("sendium.message.accepted.backend", String.class).orElse("memory")) {
+            case "memory" -> new Queue<>(new LinkedBlockingQueue<>(positive(config, "pending.capacity", 10000)));
+            case "postgresql" -> {
+                if (dataSources.isUnsatisfied() || !dataSources.getHandle().getBean().isActive()) {
+                    throw new IllegalStateException("queueConfiguration|error|reason:postgresqlDatasourceInactive");
+                }
+                yield PostgresqlQueue.accepted(dataSources.get());
+            }
+            default -> throw new IllegalArgumentException("queueConfiguration|error|reason:unsupportedAcceptedBackend");
+        };
     }
 
     // Resolving profile validates the configured backends before constructing or starting any stage.
@@ -172,6 +186,9 @@ public class StandaloneOutboundPipeline implements HealthCheck {
             dispatch = new StandardOutboundDispatch(coordinator, new LifecycleRouting(routing));
         }
         batchSize = positive(config, "selection-batch-size", 100);
+        if (acceptedQueue != null) {
+            acceptedPollBatchSize = positive(config, "accepted.poll-batch-size", 1);
+        }
         processors = Executors.newSingleThreadScheduledExecutor(task -> {
             var thread = new Thread(task, "standalone-outbound");
             thread.setDaemon(true);
@@ -295,12 +312,15 @@ public class StandaloneOutboundPipeline implements HealthCheck {
             return false;
         }
         boolean progressed = false;
-        for (int i = 0; i < batchSize; i++) {
+        for (int processed = 0; processed < batchSize;) {
             try {
-                if (!StandardOutboundDispatch.dispatchAccepted(acceptedQueue, routing, rejectedHandoffs)) {
+                int limit = Math.min(acceptedPollBatchSize, batchSize - processed);
+                int routed = StandardOutboundDispatch.dispatchAcceptedBatch(acceptedQueue, routing, rejectedHandoffs, limit);
+                processed += routed;
+                progressed |= routed > 0;
+                if (routed < limit) {
                     break;
                 }
-                progressed = true;
             } catch (Exception failure) {
                 logger.warn("outboundDispatch|error|reason:{}", failure.getClass().getSimpleName());
                 break;

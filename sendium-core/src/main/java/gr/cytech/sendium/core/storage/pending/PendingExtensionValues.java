@@ -19,11 +19,15 @@ final class PendingExtensionValues {
     private PendingExtensionValues() {
     }
 
-    static JsonNode encode(Object value) {
-        return encode(value, new IdentityHashMap<>(), 0);
+    static JsonNode encodeQueueValue(Object value) {
+        return encode(value, new IdentityHashMap<>(), 0, true);
     }
 
-    private static JsonNode encode(Object value, IdentityHashMap<Object, Boolean> path, int depth) {
+    static JsonNode encode(Object value) {
+        return encode(value, new IdentityHashMap<>(), 0, false);
+    }
+
+    private static JsonNode encode(Object value, IdentityHashMap<Object, Boolean> path, int depth, boolean jsonQueue) {
         if (depth > MAX_DEPTH) {
             throw PendingRecordFields.unsupported();
         }
@@ -39,7 +43,7 @@ final class PendingExtensionValues {
             case Integer number -> scalar(result, "int32", NODES.numberNode(number));
             case Long number -> scalar(result, "int64", NODES.numberNode(number));
             case Float number -> {
-                if (!Float.isFinite(number)) {
+                if (jsonQueue || !Float.isFinite(number)) {
                     throw PendingRecordFields.unsupported();
                 }
                 scalar(result, "float32", NODES.numberNode(number));
@@ -50,13 +54,18 @@ final class PendingExtensionValues {
                 }
                 scalar(result, "float64", NODES.numberNode(number));
             }
-            case byte[] bytes -> scalar(result, "bytes", NODES.binaryNode(bytes.clone()));
+            case byte[] bytes -> {
+                if (jsonQueue) {
+                    throw PendingRecordFields.unsupported();
+                }
+                scalar(result, "bytes", NODES.binaryNode(bytes.clone()));
+            }
             case List<?> list -> {
                 enter(path, value);
                 try {
                     var items = NODES.arrayNode();
                     for (Object item : list) {
-                        items.add(encode(item, path, depth + 1));
+                        items.add(encode(item, path, depth + 1, jsonQueue));
                     }
                     scalar(result, "list", items);
                 } finally {
@@ -74,7 +83,7 @@ final class PendingExtensionValues {
                         sorted.put(key, entry.getValue());
                     }
                     var entries = NODES.objectNode();
-                    sorted.forEach((key, item) -> entries.set(key, encode(item, path, depth + 1)));
+                    sorted.forEach((key, item) -> entries.set(key, encode(item, path, depth + 1, jsonQueue)));
                     scalar(result, "map", entries);
                 } finally {
                     path.remove(value);

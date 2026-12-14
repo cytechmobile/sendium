@@ -13,6 +13,14 @@ public final class ClientMo extends ForwardWork {
         callbackFormat = format;
     }
 
+    public String callbackUrl() {
+        return callbackUrl;
+    }
+
+    public ForwardMoService.ForwardFormat callbackFormat() {
+        return callbackFormat;
+    }
+
     @Override
     public String routingWorkKind() {
         return "provider_mo";
