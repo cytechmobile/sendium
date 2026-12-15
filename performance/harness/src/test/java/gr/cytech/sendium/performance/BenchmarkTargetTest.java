@@ -32,9 +32,9 @@ class BenchmarkTargetTest {
     }
 
     @Test
-    void readinessRequiresTheSelectedDlrBackend() throws Exception {
+    void readinessRequiresTheSelectedCorrelationBackend() throws Exception {
         String health = """
-                {"status":"UP","checks":[{"name":"sendium-dlr-storage","status":"UP","data":{"backend":"%s"}}]}
+                {"status":"UP","checks":[{"name":"standalone-outbound","status":"UP","data":{"correlationBackend":"%s"}}]}
                 """;
         assertFalse(BenchmarkTarget.SENDIUM.ready(200, health.formatted("postgresql"), mapper, "file"));
         assertTrue(BenchmarkTarget.SENDIUM.ready(200, health.formatted("file"), mapper, "file"));

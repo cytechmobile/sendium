@@ -5,8 +5,6 @@ import gr.cytech.sendium.conf.SendiumConfigurationHandler;
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.InMemoryQueueProvider;
-import gr.cytech.sendium.core.storage.OutboundStage;
-import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.external.filter.FilterException;
 import gr.cytech.sendium.util.MessageTrace;
 import gr.cytech.sendium.util.TimeUtils;
@@ -197,11 +195,10 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
         }
     }
 
-    /** Resolves a lifecycle destination without interpreting copied routing as a single assignment. */
+    /** Resolves one Accepted destination and rejects copied routes. */
     public RoutingLookupResult lookupForLifecycle(StandardMessage message) throws IOException {
         if (targets == null) {
-            throw new OutboundStorageException(OutboundStage.Role.ROUTER_QUEUE,
-                    OutboundStorageException.Reason.UNAVAILABLE, "Routing targets are not initialized");
+            throw new IllegalStateException("outboundDispatch|error|reason:routingTargetsUnavailable");
         }
         return lookupRoutingForMessage(message, targets.defaultTable, true);
     }
@@ -227,8 +224,7 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
                 continue;
             }
             if (rejectCopied && route.isCopied()) {
-                throw new OutboundStorageException(OutboundStage.Role.ROUTER_QUEUE,
-                        OutboundStorageException.Reason.UNSUPPORTED, "Copied routes are not supported by lifecycle dispatch");
+                throw new UnsupportedOperationException("outboundDispatch|error|reason:copiedRouteUnsupported");
             }
             if (debugRouting) {
                 logger.info("Message: ({})   matches route: ({})", pMsg, route);

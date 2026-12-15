@@ -14,17 +14,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The PostgreSQL datasource activation is derived from the subsystem flag and backend selector with plain property
- * expressions. Only the enabled postgresql default activates it; nothing falls back to an active datasource.
+ * expressions. Only explicitly enabling the legacy subsystem can activate its PostgreSQL datasource.
  */
 class DlrProfileValidationTest {
     private static final Path APP = Path.of("src/main/resources/application.properties");
     private static final Path CORE = Path.of("../sendium-core/src/main/resources/application.properties");
 
-    @ParameterizedTest(name = "app backend={0}")
+    @ParameterizedTest(name = "app enabled={0} backend={1}")
     @CsvSource(nullValues = "-", value = {
-        "-, true", "postgresql, true", "file, false", "memory, false", "disabled, false", "unknown, false", "FILE, false"})
-    void standaloneDatasourceFollowsBackend(String backend, boolean active) throws Exception {
+        "-, -, false", "-, postgresql, false", "false, postgresql, false",
+        "true, -, true", "true, postgresql, true", "true, file, false", "true, memory, false",
+        "true, disabled, false", "true, unknown, false", "true, FILE, false"})
+    void legacyDatasourceRequiresExplicitEnablement(String enabled, String backend, boolean active) throws Exception {
         Map<String, String> overrides = new HashMap<>();
+        if (enabled != null) {
+            overrides.put("sendium.dlr.persistence.enabled", enabled);
+        }
         if (backend != null) {
             overrides.put("sendium.dlr.storage.backend", backend);
         }

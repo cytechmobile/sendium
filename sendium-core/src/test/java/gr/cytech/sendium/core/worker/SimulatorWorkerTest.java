@@ -2,26 +2,19 @@ package gr.cytech.sendium.core.worker;
 
 import gr.cytech.sendium.conf.SendiumConfigurationProvider;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
+import gr.cytech.sendium.core.message.SourceId;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
-import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.smpp.client.ProviderRequestMetrics;
 import gr.cytech.sendium.external.WorkerResourceProvider;
-import gr.cytech.sendium.routing.RoutingLookupResult;
-import gr.cytech.sendium.routing.StandardOutboundDispatch;
-import gr.cytech.sendium.routing.StandardRoutingManager;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import utils.OutboundIngressFixture;
 
 import java.nio.file.Path;
-import java.time.Duration;
-import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -38,7 +31,6 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -98,35 +90,17 @@ class SimulatorWorkerTest {
     }
 
     @Test
-    void coordinatedDispatchRetainsSourceUntilReceiptHandoffFinishes() throws Exception {
+    void submissionWaitsForReceiptHandoff() throws Exception {
         var tracker = tracker();
         var receipt = new CompletableFuture<Void>();
         when(tracker.createAndEnqueueDlrAsync(anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any()))
                 .thenReturn(receipt);
         var worker = worker("delivered", "true", tracker);
-        try (var fixture = new OutboundIngressFixture(2)) {
-            var routing = mock(StandardRoutingManager.class);
-            when(routing.lookupForLifecycle(any())).thenReturn(new RoutingLookupResult(List.of(worker), true));
-            try (var dispatch = new StandardOutboundDispatch(fixture.coordinator, routing)) {
-                var message = message();
-                var source = new gr.cytech.sendium.core.outbound.OutboundWork.SourceId(UUID.fromString(message.serial));
-                fixture.coordinator.accept(source, message);
-                fixture.coordinator.selectToRouter(1);
-                dispatch.routeSelected(fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow());
-                var execution = dispatch.submitToProvider(
-                        dispatch.takeForProvider(worker.getFullName(), Duration.ZERO).orElseThrow(), worker);
-                try {
-                    verify(tracker, timeout(5000)).createAndEnqueueDlrAsync(
-                            anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any());
-                    assertThat(fixture.pending.find(source)).isPresent();
-                    assertThat(execution.isCompletedSuccessfully()).isFalse();
-                } finally {
-                    receipt.complete(null);
-                    execution.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
-                }
-                assertThat(fixture.pending.find(source)).isEmpty();
-            }
-        }
+        var execution = worker.submitPrepared(message(), (payload, router) -> null, false);
+        verify(tracker).createAndEnqueueDlrAsync(anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any());
+        assertThat(execution.completion().toCompletableFuture()).isNotDone();
+        receipt.complete(null);
+        execution.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
     @ParameterizedTest
     @ValueSource(strings = {"delivered", "failed", "expired"})
@@ -201,6 +175,25 @@ class SimulatorWorkerTest {
         var worker = worker("delivered", "true", tracker);
         message.dlrReturnMetadata = null;
         worker.submitPrepared(message, (payload, router) -> null, false);
+        verify(tracker, never()).handoffProviderAccepted(any(), any(), any());
+        verify(tracker, never()).createAndEnqueueDlrAsync(anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any());
+    }
+
+    @Test
+    void acceptedSubmissionProducesAClientReceiptWithoutLegacyTracking() throws Exception {
+        var tracker = tracker();
+        var worker = worker("delivered", "true", tracker);
+        var accepted = new Queue<StandardMessage>();
+        worker.setAcceptedQueue(accepted);
+        var sent = message();
+
+        worker.submitFromAccepted(sent, accepted).completion().toCompletableFuture().join();
+
+        assertThat(accepted.poll()).isInstanceOfSatisfying(ClientDlr.class, receipt -> {
+            assertThat(receipt.serial).isEqualTo(sent.serial);
+            assertThat(receipt.state).isEqualTo(StandardMessage.DLR_STAT_DELIVRD);
+            assertThat(receipt.dlrReturnMetadata).isEqualTo(sent.dlrReturnMetadata);
+        });
         verify(tracker, never()).handoffProviderAccepted(any(), any(), any());
         verify(tracker, never()).createAndEnqueueDlrAsync(anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any());
     }

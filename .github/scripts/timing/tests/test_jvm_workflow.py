@@ -37,15 +37,15 @@ class JvmWorkflowTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "Execute Actions bash on POSIX")
     def test_isolated_smoke_failure_stops_later_modes(self):
-        for backend in ("postgresql", "file", "memory", "disabled"):
+        for backend in ("memory", "file", "postgresql"):
             self.check_smoke_scripts(backend)
 
     def check_smoke_scripts(self, failed_backend):
         workflows = (
-            (WORKFLOW, "Test packaged DLR modes and default memory capacity on JVM", 4),
+            (WORKFLOW, "Test packaged Accepted storage on JVM", 3),
             (ROOT / ".github/workflows/native_e2e.yml", "Run native E2E smoke tests", 3),
         )
-        modes = ["postgresql", "file", "memory", "disabled"]
+        modes = ["memory", "file", "postgresql"]
         for workflow, name, compile_count in workflows:
             with self.subTest(workflow=workflow.name, failed_backend=failed_backend), tempfile.TemporaryDirectory() as work:
                 root = Path(work)
@@ -56,7 +56,7 @@ class JvmWorkflowTests(unittest.TestCase):
                 executable.write_text(
                     "#!/usr/bin/env python3\n"
                     "import json, os, sys\n"
-                    "backend = os.environ.get('SENDIUM_E2E_DLR_BACKEND', 'postgresql')\n"
+                     "backend = os.environ['SENDIUM_E2E_ACCEPTED_STORAGE']\n"
                     "with open(os.environ['COMMAND_LOG'], 'a') as stream:\n"
                     "    stream.write(json.dumps({'backend': backend, 'args': sys.argv[1:]}) + '\\n')\n"
                     "raise SystemExit(37 if backend == os.environ.get('FAIL_BACKEND') else 0)\n")
@@ -64,8 +64,7 @@ class JvmWorkflowTests(unittest.TestCase):
                 log = root / "commands.jsonl"
                 result = subprocess.run(["bash", "-e", "-c", script], cwd=root,
                                         env={**os.environ, "JAVA_HOME": "/selected java 25",
-                                             "COMMAND_LOG": str(log), "FAIL_BACKEND": failed_backend or "",
-                                             "SENDIUM_E2E_DLR_BACKEND": "postgresql"},
+                                              "COMMAND_LOG": str(log), "FAIL_BACKEND": failed_backend or ""},
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 37 if failed_backend else 0, result.stdout + result.stderr)
                 commands = [json.loads(line) for line in log.read_text().splitlines()]
@@ -131,10 +130,9 @@ class JvmWorkflowTests(unittest.TestCase):
         startup = step("Test generated container startup")
         self.assertIn("SENDIUM_TEST_IMAGE: sendium:quick-start-test", startup)
         self.assertIn("run: sh tests/quick-start-test.sh", startup)
-        smoke = step("Test packaged DLR modes and default memory capacity on JVM")
-        self.assertIn("for backend in memory disabled; do", smoke)
-        self.assertIn("SENDIUM_E2E_DLR_BACKEND=file", smoke)
-        self.assertIn("100,000-entry", smoke)
+        smoke = step("Test packaged Accepted storage on JVM")
+        self.assertIn("for backend in memory file postgresql; do", smoke)
+        self.assertIn('SENDIUM_E2E_ACCEPTED_STORAGE="$backend"', smoke)
 
     def test_quick_start_jobs_keep_linux_and_gate_macos(self):
         classify = job("classify")
@@ -289,7 +287,7 @@ class JvmWorkflowTests(unittest.TestCase):
                     self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_scenario_reporting_is_advisory_and_uses_existing_artifact(self):
-        smoke = step("Test packaged DLR modes and default memory capacity on JVM")
+        smoke = step("Test packaged Accepted storage on JVM")
         self.assertIn("SENDIUM_E2E_TIMING_FILE: ${{ runner.temp }}/jvm-scenarios.tsv", smoke)
         self.assertIn("SENDIUM_E2E_TIMING_RUNTIME: jvm", smoke)
         publish = step("Publish packaged JVM scenario timings")
@@ -297,7 +295,7 @@ class JvmWorkflowTests(unittest.TestCase):
         self.assertIn("continue-on-error: true", publish)
         self.assertIn('--input "$RUNNER_TEMP/jvm-scenarios.tsv"', publish)
         self.assertIn('--output "$RUNNER_TEMP/jvm-timing"', publish)
-        for backend in ("postgresql", "file", "memory", "disabled"):
+        for backend in ("postgresql", "file", "memory"):
             self.assertIn(f"--expected-backend {backend}", publish)
         self.assertLess(WORKFLOW.read_text().index("Publish packaged JVM scenario timings"),
                         WORKFLOW.read_text().index("Upload JVM timing artifacts"))

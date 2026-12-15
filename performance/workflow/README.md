@@ -28,7 +28,7 @@ allows 25 top-level dispatch inputs (checked 2026-10-16). The form exposes 14 in
 | `benchmark_target` | `sendium` | `sendium` or `kannel`; one target per dispatch |
 | `application_runtime` | `jvm` | Sendium: `jvm` or `native`; leave `jvm` for Kannel, which uses its C runtime |
 | `application_branch` | blank | Sendium branch to resolve to an exact application SHA; blank uses the dispatch branch. Controller remains on the default branch. |
-| `storage_profile` | `memory/memory/memory` | Sendium pending/selected/routed: `memory/memory/memory`, `file/memory/memory`, `file/file/memory`, `file/memory/file`, or `file/file/file`. Leave the default for Kannel. |
+| `storage_profile` | `memory/memory/memory` | Sendium Accepted/destination worker/receipt worker queues: `memory/memory/memory`, `file/memory/memory`, `file/file/memory`, `file/memory/file`, or `file/file/file`. Provider correlation is selected independently by `dlr_storage`. Leave the default for Kannel. |
 | `dlr_storage` | `postgresql` | Sendium DLR storage: `postgresql`, `file` or `memory`. Leave the default for Kannel. |
 | `ingress_mode` | `http` | Sendium: `http` or `smpp`; Kannel: HTTP only |
 | `sendium_instance_type` | `t4g.small` | Gateway instance type for either target; actual regional/type compatibility is preflight work |
@@ -137,7 +137,7 @@ application revision must implement the requested profile; choosing `file` does 
 and defaults to `postgresql`. With `file`, the gateway node creates a private `dlr/` directory beside
 `pending/` under its per-run root and sets `SENDIUM_DLR_STORAGE_BACKEND=file` and
 `SENDIUM_DLR_STORAGE_FILE_PATH` for the application process. Traffic starts only after the
-`sendium-dlr-storage` readiness check reports `backend=file`. The effective configuration,
+`standalone-outbound` readiness check reports `correlationBackend=file`. The effective configuration,
 `results.json` application metadata and Markdown summary record `dlrStorage`, and publication rejects
 results labelled with a different storage from the request. Compare runs using otherwise identical
 inputs. Kannel rejects Sendium's `file` and `memory` choices. The selected

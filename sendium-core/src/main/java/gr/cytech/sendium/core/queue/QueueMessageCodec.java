@@ -1,7 +1,6 @@
 package gr.cytech.sendium.core.queue;
 
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.storage.pending.PendingMessageData;
 import gr.cytech.sendium.core.worker.ClientDlr;
 import gr.cytech.sendium.core.worker.ClientMo;
 import gr.cytech.sendium.core.worker.ForwardMoService.ForwardFormat;
@@ -36,7 +35,7 @@ final class QueueMessageCodec {
             payload.put("forwardingAttempts", forward.forwardingAttempts());
         }
         payload.put("workKind", message.getClass() == StandardMessage.class ? "sms" : message.routingWorkKind());
-        payload.set("message", PendingMessageData.captureQueueFields(message).toNode());
+        payload.set("message", QueueMessageData.encode(message));
         return MAPPER.writeValueAsString(payload);
     }
 
@@ -45,7 +44,7 @@ final class QueueMessageCodec {
         if (payload.path("schemaVersion").asInt(-1) != 1) {
             throw new IllegalArgumentException("queuePayload|error|reason:unsupportedVersion");
         }
-        var data = PendingMessageData.fromNode(payload.path("message"));
+        var data = QueueMessageData.fromNode(payload.path("message"));
         var base = data.restore();
         StandardMessage message = switch (payload.path("workKind").asString()) {
             case "sms" -> base;

@@ -16,12 +16,10 @@ import gr.cytech.sendium.external.filter.FilterStatusCodes;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import utils.OutboundIngressFixture;
 
 import java.sql.Timestamp;
-import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 
@@ -94,40 +92,31 @@ class SmppSubmissionMetricsTest {
 
     @Test
     void countsAcceptedAndCapacityRejectedSubmissionsWithoutCountingCleanup() throws Exception {
-        try (var lifecycle = new OutboundIngressFixture(1)) {
-            worker.setIngressCoordinator(lifecycle.coordinator);
-            worker.enqueueIn(event(null));
-            worker.enqueueIn(event(null));
-            assertThat(count("accepted")).isEqualTo(1);
-            assertThat(count("rejected")).isEqualTo(1);
-            assertThat(metrics.get("sendium.sms.account.submissions").tag("accountId", "account").counter().count()).isEqualTo(1);
-            assertThat(lifecycle.coordinator.selectToRouter(1)).isEqualTo(1);
-            var selected = lifecycle.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-            lifecycle.coordinator.discard(selected.id(), CompletableFuture.completedStage(null)).toCompletableFuture().join();
-            assertThat(count("accepted")).isEqualTo(1);
-            assertThat(count("rejected")).isEqualTo(1);
-        }
+        var accepted = new Queue<>(new ArrayBlockingQueue<StandardMessage>(1));
+        worker.setAcceptedQueue(accepted);
+        worker.enqueueIn(event(null));
+        worker.enqueueIn(event(null));
+        assertThat(count("accepted")).isEqualTo(1);
+        assertThat(count("rejected")).isEqualTo(1);
+        assertThat(metrics.get("sendium.sms.account.submissions").tag("accountId", "account").counter().count()).isEqualTo(1);
+        assertThat(accepted.poll()).isNotNull();
+        assertThat(count("accepted")).isEqualTo(1);
+        assertThat(count("rejected")).isEqualTo(1);
     }
 
     @Test
-    void duplicateMultipartAdmissionsCountButAssemblyAndRepeatedProcessingDoNot() throws Exception {
-        try (var lifecycle = new OutboundIngressFixture(3)) {
-            worker.setIngressCoordinator(lifecycle.coordinator);
-            worker.reconstructPendingParts(lifecycle.pending, 1);
-            worker.enqueueIn(event("0500037F0201"));
-            worker.enqueueIn(event("0500037F0201"));
-            worker.enqueueIn(event("0500037F0202"));
-            assertThat(count("accepted")).isEqualTo(3);
-            var events = List.copyOf(worker.getInEventQueue());
-            worker.getInEventQueue().clear();
-            worker.handleIngressMessages(events);
-            worker.handleIngressMessages(events);
-            assertThat(count("accepted")).isEqualTo(3);
-            assertThat(count("rejected")).isZero();
-            assertThat(metrics.get("sendium.sms.account.submissions").tag("accountId", "account").counter().count()).isEqualTo(3);
-            assertThat(lifecycle.pending.sourcesAfter(null, 4)).hasSize(3);
-            assertThat(lifecycle.coordinator.selectToRouter(3)).isEqualTo(1);
-        }
+    void duplicateMultipartAdmissionsCountButAssemblyDoesNot() {
+        worker.enqueueIn(event("0500037F0201"));
+        worker.enqueueIn(event("0500037F0201"));
+        worker.enqueueIn(event("0500037F0202"));
+        assertThat(count("accepted")).isEqualTo(3);
+        var events = List.copyOf(worker.getInEventQueue());
+        worker.getInEventQueue().clear();
+        worker.handleIngressMessages(events);
+        worker.handleIngressMessages(List.of(worker.getInEventQueue().remove()));
+        assertThat(count("accepted")).isEqualTo(3);
+        assertThat(count("rejected")).isZero();
+        assertThat(metrics.get("sendium.sms.account.submissions").tag("accountId", "account").counter().count()).isEqualTo(3);
     }
 
     @Test
@@ -151,17 +140,16 @@ class SmppSubmissionMetricsTest {
 
     @Test
     void countsBeforeInsertFilterDropWithoutAdmission() throws Exception {
-        try (var lifecycle = new OutboundIngressFixture(1)) {
-            worker.setIngressCoordinator(lifecycle.coordinator);
-            var filter = mock(AbstractOutWorker.class);
-            doThrow(new FilterException(filter, FilterStatusCodes.DROP, null, "blocked"))
-                    .when(filter).doFilter(any(), any());
-            worker.setBeforeInsertMessageFilters(List.of(filter));
-            worker.enqueueIn(event(null));
-            assertThat(count("accepted")).isZero();
-            assertThat(count("rejected")).isEqualTo(1);
-            assertThat(lifecycle.pending.sourcesAfter(null, 1)).isEmpty();
-        }
+        var accepted = new Queue<StandardMessage>();
+        worker.setAcceptedQueue(accepted);
+        var filter = mock(AbstractOutWorker.class);
+        doThrow(new FilterException(filter, FilterStatusCodes.DROP, null, "blocked"))
+                .when(filter).doFilter(any(), any());
+        worker.setBeforeInsertMessageFilters(List.of(filter));
+        worker.enqueueIn(event(null));
+        assertThat(count("accepted")).isZero();
+        assertThat(count("rejected")).isEqualTo(1);
+        assertThat(accepted.isEmpty()).isTrue();
     }
 
     @Test

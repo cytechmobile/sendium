@@ -3,8 +3,6 @@ package gr.cytech.sendium.core.worker;
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
-import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.external.WorkerResourceProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,9 +12,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
-import utils.OutboundIngressFixture;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -78,29 +74,18 @@ class StandardMessageTrackerTest {
     }
 
     @Test
-    void coordinatedAcceptanceRetainsSourceUntilProviderBatchCommits() throws Exception {
+    void providerHandoffWaitsForBatchCommit() {
         var commit = new CompletableFuture<Optional<MessageState>>();
         when(dlrService.recordProviderAcceptedAsync(any(), eq("provider-1"), eq("provider-message"))).thenReturn(commit);
-        try (var fixture = new OutboundIngressFixture(1)) {
-            var message = new StandardMessage();
-            message.serial = UUID.randomUUID().toString();
-            message.dlrReturnMetadata = DlrReturnMetadata.http("account", "from", "to", "https://example.test/dlr");
-            var source = new SourceId(UUID.randomUUID());
-            fixture.coordinator.accept(source, message);
-            fixture.coordinator.selectToRouter(1);
-            var selected = fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-            fixture.coordinator.recordToRouted(selected, new Destination<>("provider-1", selected.message()));
-            var work = fixture.coordinator.takeFromRouted("provider-1", Duration.ZERO).orElseThrow();
+        var message = new StandardMessage();
+        message.serial = UUID.randomUUID().toString();
+        message.dlrReturnMetadata = DlrReturnMetadata.http("account", "from", "to", "https://example.test/dlr");
 
-            var completion = fixture.coordinator.complete(work.id(),
-                    tracker.handoffProviderAccepted("hash", work.message(), "provider-message")).toCompletableFuture();
-            assertFalse(completion.isDone());
-            assertTrue(fixture.pending.find(source).isPresent());
-            commit.complete(Optional.empty());
-            completion.join();
-            assertTrue(fixture.pending.find(source).isEmpty());
-            verify(dlrService, never()).recordProviderAccepted(any(), any(), any());
-        }
+        var completion = tracker.handoffProviderAccepted("hash", message, "provider-message").toCompletableFuture();
+        assertFalse(completion.isDone());
+        commit.complete(Optional.empty());
+        completion.join();
+        verify(dlrService, never()).recordProviderAccepted(any(), any(), any());
     }
 
     @Test

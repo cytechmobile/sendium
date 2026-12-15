@@ -12,6 +12,7 @@ import jakarta.enterprise.context.Dependent;
 import jakarta.inject.Inject;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
@@ -144,13 +145,18 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
         var resolved = new AtomicBoolean();
         boolean dlr = current.generateDlrs() && message.dlrReturnMetadata != null;
         return new PendingHandoff(message.serial, () -> {
-            CompletionStage<Void> acceptance = !dlr || accepted.get() ? CompletableFuture.completedStage(null) :
+            CompletionStage<Void> acceptance = !dlr || accepted.get() || acceptedQueue() != null ? CompletableFuture.completedStage(null) :
                     messageTracker.handoffProviderAccepted(hashed, message, providerId).thenRun(() -> accepted.set(true));
             return acceptance.thenCompose(ignored -> {
                 if (!dlr || resolved.get()) {
                     return CompletableFuture.completedStage(null);
                 }
                 Outcome outcome = current.outcome();
+                if (acceptedQueue() != null) {
+                    offerSimulatedReceipt(message, providerId, outcome);
+                    resolved.set(true);
+                    return CompletableFuture.completedStage(null);
+                }
                 return messageTracker.createAndEnqueueDlrAsync(message.msgId, providerId, hashed,
                         message.from, message.to, "", outcome.state, outcome.error, null)
                         .thenRun(() -> resolved.set(true));
@@ -164,6 +170,22 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
                 }
             });
         });
+    }
+
+    private void offerSimulatedReceipt(StandardMessage message, String providerId, Outcome outcome) {
+        var key = new ProviderCorrelationMap.Key(getDlrProviderName(), providerId);
+        var raw = new RawProviderDlr(key, message.from, message.to, "", outcome.state, outcome.error, null);
+        var correlation = new ProviderCorrelationMap.Correlation(message.serial, message.dlrReturnMetadata, Instant.now());
+        try {
+            if (acceptedQueue().offer(new ClientDlr(raw, correlation))) {
+                return;
+            }
+        } catch (RuntimeException failure) {
+            logger.warn("simulatorReceipt|error|sourceId:{}|reason:acceptedQueueUnavailable|failureType:{}",
+                    MessageTrace.value(message.serial), failure.getClass().getSimpleName());
+            return;
+        }
+        logger.warn("simulatorReceipt|error|sourceId:{}|reason:acceptedQueueRejected", MessageTrace.value(message.serial));
     }
 
     private record Settings(Outcome outcome, boolean generateDlrs) { }

@@ -2,9 +2,7 @@ package gr.cytech.sendium.core.worker;
 
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
-import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.storage.OutboundStorageException;
+import gr.cytech.sendium.core.message.SourceId;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.arc.InjectableInstance;
 import org.junit.jupiter.api.Test;
@@ -69,8 +67,8 @@ public class DisabledDlrProcessingTest {
             var message = new StandardMessage();
             message.dlrReturnMetadata = DlrReturnMetadata.smpp("account", "system", "sender", "recipient");
             assertThatThrownBy(() -> policy.reserveAdmission(source, message))
-                    .isInstanceOfSatisfying(OutboundStorageException.class, failure ->
-                            assertThat(failure.reason()).isEqualTo(OutboundStorageException.Reason.UNSUPPORTED));
+                    .isInstanceOfSatisfying(DlrAdmissionException.class, failure ->
+                            assertThat(failure.reason()).isEqualTo(DlrAdmissionException.Reason.UNSUPPORTED));
             assertThatThrownBy(() -> policy.prepareProvider(source.value().toString(), Set.of(source)))
                     .isInstanceOfSatisfying(OutboundDlrPolicy.Blocked.class, failure ->
                             assertThat(failure.blockReason()).isEqualTo(OutboundDlrPolicy.BlockReason.DISABLED));

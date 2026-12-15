@@ -1,10 +1,21 @@
 # DLR Persistence
 
-## Standalone Accepted memory flow
+## Standalone Accepted flow
 
-To try the new memory flow on fresh standalone storage, enable `sendium.message.accepted.enabled=true` and configure the [Accepted DLR workers and routing rules](05-routing-engine.md). Accepted uses `sendium.message.pending.capacity` as its memory capacity. Leave the legacy DLR persistence subsystem disabled (`sendium.dlr.persistence.enabled=false`) for an Accepted-only deployment.
+Configure the [Accepted DLR workers and routing rules](05-routing-engine.md). The provider
+correlation map defaults to memory and can use file or PostgreSQL storage independently of the
+queues. See [Standalone Outbound Storage](14-outbound-storage.md).
 
-Provider correlations and queued work are held in memory. Separate instances of the `forward` worker handle enriched DLRs and provider MOs. HTTP retries re-enter Accepted immediately. Each forwarder reads `outSms.instance.<name>.http.max-attempts` at worker setup (default `10`). Set it to a positive integer; `1` sends once without retrying. DLRs addressed to SMPP are dropped if their client is unbound, with no replay on bind. MOs require an HTTP callback. The documented persistent profiles below belong to the legacy path; this opt-in memory setting does not migrate their data.
+Separate instances of the `forward` worker handle enriched DLRs and provider MOs. HTTP retries
+re-enter Accepted immediately. Each forwarder reads `outSms.instance.<name>.http.max-attempts` at
+worker setup (default `10`). Set it to a positive integer; `1` sends once without retrying. DLRs
+addressed to SMPP are dropped if their client is unbound, with no replay on bind. MOs require an
+HTTP callback.
+
+## Legacy DLR storage reference
+
+The remainder documents the older DLR persistence subsystem for existing deployments and embedded
+applications that opt in at build time. It is not part of standalone Accepted processing.
 
 Sendium stores the state needed to correlate upstream delivery receipts (DLRs) and track terminal HTTP/SMPP delivery after an upstream provider outcome. PostgreSQL is the durable default. A single instance can instead use [local file storage](#local-file-storage), [process-local memory](#memory-and-disabled-handling), or explicit disabled handling.
 
@@ -12,7 +23,7 @@ This storage boundary does not make Sendium's message queues or all delivery pro
 
 ## Application Boundary
 
-The standalone `sendium-app` enables the DLR subsystem and requires its startup-selected handling policy to initialize successfully. `sendium.dlr.storage.backend` defaults to `postgresql`; `file`, `memory` and `disabled` are explicit alternatives. There is no automatic fallback. Applications that embed `sendium-core` default to no Sendium-owned DLR subsystem and can run without a DLR database.
+When the legacy subsystem is included in a build, its startup-selected policy must initialize successfully. `sendium.dlr.storage.backend` defaults to `postgresql`; `file`, `memory` and `disabled` are explicit alternatives. There is no automatic fallback.
 
 The `sendium.dlr.persistence.enabled` build-time property controls this boundary. `sendium-core` leaves it undefined and an undefined property means disabled, so an embedding application opts in by declaring it as `true` itself before Quarkus augmentation. When it is not enabled, the DLR services, PostgreSQL datasource, Flyway migration, and storage readiness check are absent; partial or no-op persistence is not provided.
 
@@ -20,7 +31,7 @@ Message paths degrade rather than fail when the subsystem is absent. HTTP and do
 
 ## Storage Model
 
-The SQL rows below describe the durable backends. Memory mode uses bounded process-local ownership instead; it reserves capacity at ingress, before acceptance, rather than waiting for a provider response.
+The SQL rows below describe the durable backends. The memory backend uses bounded process-local ownership and requires the host to reserve and associate source capacity before handing off provider results.
 
 `sendium_dlr.dlr_message` contains one row per tracked gateway UUID. A row is created only when the upstream provider accepts or rejects the submission, never at HTTP or downstream SMPP ingress. It holds body-free return metadata, the provider outcome, the downstream delivery channel and status, the retry schedule, and the monotonically increasing attempt number used for fencing. SMS message bodies are never stored in this schema.
 
@@ -44,24 +55,7 @@ The usual environment-variable mapping applies, for example `SENDIUM_DLR_STORAGE
 
 In file mode the PostgreSQL datasource and Flyway migration stay inactive and need no connection settings. Explicitly activating the PostgreSQL datasource while selecting `file` fails startup. Sendium opens one database connection itself and does not create a second datasource or pool.
 
-### Deploying without a database service
-
-This example runs the durable `file/file/file` outbound profile with file DLR storage and no PostgreSQL service. Each store owns its own directory on one retained volume. Add the arguments to your normal JVM or native deployment, keeping its configuration mounts and ports, and omit every `SENDIUM_DLR_POSTGRESQL_*` setting:
-
-```sh
-docker volume create sendium-data
-docker run -d --name sendium \
-  --mount type=volume,source=sendium-data,target=/work/data \
-  -e SENDIUM_MESSAGE_PENDING_BACKEND=file \
-  -e SENDIUM_MESSAGE_PENDING_PATH=/work/data/spool \
-  -e SENDIUM_MESSAGE_ROUTER_QUEUE_BACKEND=file \
-  -e SENDIUM_MESSAGE_ROUTED_WORK_BACKEND=file \
-  -e SENDIUM_DLR_STORAGE_BACKEND=file \
-  -e SENDIUM_DLR_STORAGE_FILE_PATH=/work/data/dlr \
-  ...your configuration mounts, ports and image...
-```
-
-The two paths must be siblings; nesting one inside the other fails startup. File DLR storage works with every supported outbound profile, including the memory default, and does not make volatile outbound stages durable. Keep the volume across container replacements; a new empty volume starts with no receipt state. Wait for readiness to report `backend=file` before sending traffic.
+Keep the DLR directory across container replacements. A new empty volume starts with no receipt state. When an outbound file directory is also configured, use separate directories, for example `/work/data/dlr` and `/work/data/outbound`. Wait for managed DLR readiness to report `backend=file` before sending traffic.
 
 The SQLite driver extracts its native library into the Java temporary directory and loads it from there. If `/tmp` is mounted `noexec`, for example a Docker `--tmpfs` with default options, startup fails with a native-library error. Use an executable temporary directory, or point the driver at one with `-Dorg.sqlite.tmpdir=<directory>`.
 
@@ -71,7 +65,7 @@ The directory contains `dlr.db`, `owner.lock` and, while a transaction is open o
 
 Startup fails without changing existing data when:
 
-- the path is missing or overlaps (equals, contains or lies inside) the `file` pending SMS path, `sendium.message.pending.path`;
+- the path is missing or overlaps the configured outbound file directory (`sendium.message.file.path`);
 - another process owns the directory;
 - the directory is read-only;
 - the database is empty, belongs to another application, has an unsupported schema version or is missing required tables or indexes;
@@ -99,7 +93,7 @@ Health data and metric labels contain only the backend and a sanitized reason. D
 | :--- | :--- |
 | `dlrStorage\|selected\|backend:file\|path:...\|failedRetention:...` | File storage opened at startup. |
 | `dlrStorage\|error\|backend:file\|reason:missingPath` | No `sendium.dlr.storage.file.path` is configured. |
-| `dlrStorage\|error\|backend:file\|reason:overlapsPendingPath` | The DLR directory equals, contains or lies inside the pending SMS path. |
+| `dlrStorage\|error\|backend:file\|reason:overlapsOutboundPath` | The DLR directory equals, contains or lies inside the outbound file directory. |
 | `dlrStorage\|error\|backend:file\|reason:postgresqlDatasourceActive` | The PostgreSQL datasource was explicitly activated while selecting `file`. |
 | `dlrStorage\|error\|backend:...\|reason:unknownBackend` or `unsupported` | The selector is not a supported backend. |
 | `fileDlrOpen\|error\|reason:ownershipConflict` | Another process owns the directory. |
@@ -115,7 +109,7 @@ Only a stopped store can be backed up; copying files from a running process can 
 
 1. Fence new HTTP and SMPP submissions, stop the Sendium process or container, and verify it has exited.
 2. Copy the whole DLR directory, including `dlr.db-journal` if present, to storage outside the volume. Preserve permissions, protect the copy, and record the application version and configuration.
-3. If you also use a file outbound spool, back it up in the same stopped window; see [stopped-instance backup](16-filesystem-pending-storage.md#stopped-instance-backup-and-restore). There is no joint snapshot with a PostgreSQL database.
+3. If you also configure outbound file storage, back up its directory in the same stopped window; see [outbound storage](14-outbound-storage.md#processing-and-recovery). There is no joint snapshot with a PostgreSQL database.
 4. To restore, stop every potential owner and copy the backup into a new, empty directory. Never merge it into an existing DLR directory or edit its files.
 5. Start one instance with a binary that supports the backup's schema, pointing `sendium.dlr.storage.file.path` at the restored directory. Wait for readiness to report `backend=file` before reopening traffic.
 
@@ -133,9 +127,9 @@ These are startup selections of the enabled DLR subsystem, not aliases for build
 | :--- | :--- | :--- | :--- |
 | `postgresql` (default) | Accepted subject to ordinary admission | Committed correlations and deliveries retained | DOWN on storage failure |
 | `file` | Accepted subject to ordinary admission | Committed state retained on the same volume | DOWN on storage failure |
-| `memory` | Reserve capacity before acceptance; full/recovering requests receive HTTP 503 or SMPP `STATUS_THROTTLED` | All DLR state lost | UP when operational, including full/recovering capacity |
-| `disabled` | Native/Kannel HTTP 400; SMPP `STATUS_SUBMITFAIL` | No DLR state maintained | UP when intentionally disabled |
-| Build-time subsystem excluded | Legacy paths without gateway DLR tracking; not disabled-mode rejection | No Sendium-owned DLR state | No DLR storage check |
+| `memory` | The embedding host supplies reservations; capacity failures are reported to the host | All DLR state lost | UP when operational |
+| `disabled` | The managed subsystem does not track delivery receipts | No DLR state maintained | UP when intentionally disabled |
+| Build-time subsystem excluded | The embedding host handles any receipt tracking | No managed DLR state | No managed DLR storage check |
 
 Initialization or internal storage failure is not an intentional disabled state: it fails startup/readiness without selecting another backend. Memory/disabled require no `SENDIUM_DLR_POSTGRESQL_*` settings and no DLR file volume. Explicitly activating the PostgreSQL datasource with a non-PostgreSQL selection is an error. Outbound SMS storage is configured independently.
 
@@ -149,7 +143,7 @@ Initialization or internal storage failure is not an intentional disabled state:
 | `sendium.dlr.storage.memory.pending-delivery-ttl` | `SENDIUM_DLR_STORAGE_MEMORY_PENDING_DELIVERY_TTL` | `7D` |
 | `sendium.dlr.storage.memory.cleanup-interval` | `SENDIUM_DLR_STORAGE_MEMORY_CLEANUP_INTERVAL` | `1M` |
 
-Run one process; replicas cannot share or recover this DLR state. Each accepted DLR-requesting ingress submission reserves one slot, including **each SMPP multipart part** and each separately accepted duplicate. Provider-side splits, submission retries and callback attempts add no slots. The entry limit is not a hard heap/RSS bound: provider fan-out, metadata, the SMS pipeline and JVM/native overhead also consume memory.
+Run one process; replicas cannot share or recover this DLR state. Reservations are keyed by original source. Provider-side splits, submission retries and callback attempts do not require new source reservations. The entry limit is not a heap or RSS bound.
 
 Reservations remain held while provider work, required receipt delivery/retries, or uncertain cleanup still require ownership. Successful downstream acknowledgement releases completed state once outbound ownership is also finished. A disconnected SMPP recipient can reconnect within the pending-delivery lifetime; a live HTTP receiver is retried using the [configured interval](#http-callback-retry-interval).
 
@@ -157,7 +151,7 @@ Correlation lifetime starts at its original provider acceptance; repeated accept
 
 `sendium_dlr_storage_capacity_used{backend="memory"}` and `sendium_dlr_storage_capacity_maximum{backend="memory"}` show reserved ingress submissions and the configured limit. Observe these together with provider work, receipt state and storage errors, not just ingress queue depth. See the [measured capacity evidence](#measured-capacity-evidence); configured entries are not a heap/RSS or AWS-host-fit guarantee.
 
-### Measured capacity evidence
+### Historical capacity evidence for the staged pipeline
 
 The packaged JVM application reached the **100,000-submission default** within `-Xms512m -Xmx512m -XX:+UseG1GC` on Linux/amd64, Eclipse Adoptium OpenJDK `25.0.5+8-LTS` (2026-11-24, application source `7fbfbf5`). The fixture retained 99,000 unresolved provider correlations, 500 HTTP retry obligations and 500 disconnected SMPP receipts. SMS stages drained between bounded ingress batches; they did not need to hold 100,000 ordinary SMS bodies simultaneously.
 
@@ -171,7 +165,7 @@ HTTP/SMPP overload was rejected, non-DLR traffic reached the provider while full
 
 The separate isolated DLR fixture measured approximately 141 MiB incremental retained heap at 100,000 sources, using longer metadata and provider fan-out; it is not a substitute for the packaged result. Neither fixture is a worst-case workload bound. In particular, application RSS exceeds the Java heap, and this Docker/amd64 measurement does **not** qualify total host fit on the ARM/2 GiB AWS `t4g.small`.
 
-Reproduce the full application proof with the [existing packaged smoke runner](../sendium-core/src/test/java/utils/NativeE2eSmoke.java), setting `SENDIUM_E2E_IMAGE` to a built JVM image and `SENDIUM_E2E_DLR_BACKEND=memory`, then running:
+Reproduce the historical application proof using a compatible pre-cutover JVM image with the [packaged smoke runner](../sendium-core/src/test/java/utils/NativeE2eSmoke.java). Set `SENDIUM_E2E_IMAGE` to that image and `SENDIUM_E2E_DLR_BACKEND=memory`, then run:
 
 ```sh
 ./mvnw -B -pl sendium-core -DskipTests test-compile \
@@ -181,12 +175,6 @@ Reproduce the full application proof with the [existing packaged smoke runner](.
 
 The `memoryCapacityAtDefault` scenario requires actual occupancy, overload rejection, non-DLR progress, network acknowledgements and final cleanup, not merely a successful process exit. Missing evidence or a failed assertion leaves the default unqualified for that run; do not silently raise the heap or lower capacity to obtain a pass.
 
-### Accepted SMS recovery and disabled backlog
-
-With file-backed outbound SMS, startup restores accepted DLR reservations before opening ingress when they all fit. With a reduced limit, accepted but unprotected obligations take priority over new DLR requests. Recovered groups acquire capacity atomically; an oversized group stays retained and requires an operator to restore sufficient capacity. Priority protects reservations; it does **not** require draining all old receipts before spare capacity can admit new work.
-
-Disabled handling retains previously accepted durable DLR-requesting SMS without provider submission. Re-enable handling to resume it; do not delete it to unblock the queue. Eligible non-DLR SMS remains dispatchable, including beyond a blocked file prefetch window. Memory-full and disabled rejection do not by themselves reject non-DLR ingress.
-
 ### Changing handling or storage modes
 
 No mode switch migrates or deletes durable backend data. There is no blanket startup prohibition on a retained SMS backlog, but changing modes with pending work can lose receipts or leave accepted SMS blocked.
@@ -194,7 +182,7 @@ No mode switch migrates or deletes durable backend data. There is no blanket sta
 Before changing DLR handling, capacity, or outbound storage modes:
 
 1. Pause/fence new HTTP and SMPP ingress.
-2. Drain **all** pending, selected/router-queue and routed SMS stages, including multipart groups.
+2. Drain the queues and any multipart work owned by the embedding host.
 3. Wait for in-flight provider submissions and their acceptance/correlation handoffs to finish.
 4. Resolve or explicitly account for unresolved provider correlations and pending HTTP/SMPP deliveries, retries and active claims. Restore disconnected recipients where necessary.
 5. Verify these states are empty, then stop, preserve durable stores, change configuration and restart. Verify the selected backend/readiness before reopening ingress.

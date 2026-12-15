@@ -142,11 +142,10 @@ class ManagedDlrStorageTest {
         Path marker = Files.writeString(Files.createDirectories(root.resolve("sms")).resolve("marker"), "sms");
         storage.selectedBackend = "file";
         storage.filePath = Optional.of(root.resolve(dlr).toString());
-        storage.pendingBackend = "file";
-        storage.pendingPath = Optional.of(root.resolve(sms).toString());
+        storage.outboundFilePath = Optional.of(root.resolve(sms).toString());
 
         assertThatThrownBy(storage::initialize).isInstanceOf(IllegalStateException.class)
-                .hasMessage("dlrStorage|error|backend:file|reason:overlapsPendingPath");
+                .hasMessage("dlrStorage|error|backend:file|reason:overlapsOutboundPath");
         assertThat(Files.readString(marker)).isEqualTo("sms");
         try (var files = Files.list(root.resolve("sms"))) {
             assertThat(files).containsExactly(marker);
@@ -163,11 +162,10 @@ class ManagedDlrStorageTest {
         }
         storage.selectedBackend = "file";
         storage.filePath = Optional.of(root.resolve("alias/sms/dlr").toString());
-        storage.pendingBackend = "file";
-        storage.pendingPath = Optional.of(sms.toString());
+        storage.outboundFilePath = Optional.of(sms.toString());
 
         assertThatThrownBy(storage::initialize).isInstanceOf(IllegalStateException.class)
-                .hasMessage("dlrStorage|error|backend:file|reason:overlapsPendingPath");
+                .hasMessage("dlrStorage|error|backend:file|reason:overlapsOutboundPath");
         assertThat(sms.resolve("dlr")).doesNotExist();
     }
 
@@ -186,8 +184,7 @@ class ManagedDlrStorageTest {
     void opensIndependentFileNamespaceBesideFilePendingSpool(@TempDir Path root) {
         storage.selectedBackend = "file";
         storage.filePath = Optional.of(root.resolve("dlr").toString());
-        storage.pendingBackend = "file";
-        storage.pendingPath = Optional.of(root.resolve("sms").toString());
+        storage.outboundFilePath = Optional.of(root.resolve("sms").toString());
         try {
             storage.initialize();
             assertThat(storage.backend()).isEqualTo("file");

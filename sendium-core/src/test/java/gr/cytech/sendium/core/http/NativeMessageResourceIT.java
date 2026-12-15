@@ -4,8 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import gr.cytech.sendium.auth.CredentialFileWatcher;
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.outbound.OutboundCoordinator;
-import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
+import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.worker.DlrService;
 import gr.cytech.sendium.core.worker.DlrStorage;
 import gr.cytech.sendium.core.worker.MessageState;
@@ -17,16 +16,15 @@ import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
-import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
+import jakarta.inject.Named;
 import jakarta.inject.Singleton;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
-import utils.OutboundIngressFixture;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -34,7 +32,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -87,7 +85,7 @@ class NativeMessageResourceIT {
     }
 
     @Inject CredentialFileWatcher credentials;
-    @Inject OutboundCoordinator<StandardMessage> coordinator;
+    @Inject @Named("accepted") Queue<StandardMessage> acceptedQueue;
     @Inject DlrService dlrs;
     @Inject DlrStorage storage;
     @Inject ObjectMapper mapper;
@@ -101,12 +99,8 @@ class NativeMessageResourceIT {
     }
 
     @AfterEach
-    void discardRemainingAdmissions() throws Exception {
-        coordinator.selectToRouter(10);
-        for (var selected = coordinator.takeForRouting(Duration.ZERO); selected.isPresent();
-             selected = coordinator.takeForRouting(Duration.ZERO)) {
-            coordinator.discard(selected.orElseThrow().id(), CompletableFuture.completedStage(null)).toCompletableFuture().join();
-        }
+    void discardRemainingAdmissions() {
+        acceptedQueue.drainTo(new ArrayList<>(), Integer.MAX_VALUE);
     }
 
     @Test
@@ -122,13 +116,8 @@ class NativeMessageResourceIT {
         given().auth().oauth2(key).contentType("application/json")
                 .body("{\"from\":\"Brand\",\"to\":\"123\",\"text\":\"Hello\"}")
                 .post("/api/v1/messages").then().statusCode(202);
-        coordinator.selectToRouter(10);
-        var first = coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-        var second = coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-        assertThat(first.message().owner_id).isEqualTo("account-one");
-        assertThat(second.message().owner_id).isEqualTo("account-two");
-        coordinator.discard(first.id(), CompletableFuture.completedStage(null)).toCompletableFuture().join();
-        coordinator.discard(second.id(), CompletableFuture.completedStage(null)).toCompletableFuture().join();
+        assertThat(acceptedQueue.poll()).isNotNull().extracting(message -> message.owner_id).isEqualTo("account-one");
+        assertThat(acceptedQueue.poll()).isNotNull().extracting(message -> message.owner_id).isEqualTo("account-two");
 
         TimeUnit.MILLISECONDS.sleep(250); // Space file updates beyond the watcher's existing debounce interval.
         Files.writeString(Path.of(credentialsPath), "credentials: []\n");
@@ -156,10 +145,8 @@ class NativeMessageResourceIT {
             String id = given().auth().oauth2(key).contentType("application/json")
                     .body(mapper.writeValueAsString(Map.of("from", "Brand", "to", "123", "text", "Hello", "callbackUrl", url)))
                     .post("/api/v1/messages").then().statusCode(202).extract().path("messageId");
-            coordinator.selectToRouter(1);
-            var selected = coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-            coordinator.recordToRouted(selected, new Destination<>("native-provider", selected.message()));
-            var work = coordinator.takeFromRouted("native-provider", Duration.ZERO).orElseThrow();
+            var message = acceptedQueue.poll();
+            assertThat(message).isNotNull();
             var worker = (AbstractOutWorker<StandardMessage>) mock(AbstractOutWorker.class);
             var resources = mock(WorkerResourceProvider.class);
             when(worker.getWorkerResources()).thenReturn(resources);
@@ -167,7 +154,7 @@ class NativeMessageResourceIT {
             when(resources.isDlrPersistenceEnabled()).thenReturn(true);
             when(resources.getDlrService()).thenReturn(dlrs);
             var tracker = new StandardMessageTracker(worker);
-            coordinator.complete(work.id(), tracker.handoffProviderAccepted("hash", work.message(), "provider-id"))
+            tracker.handoffProviderAccepted("hash", message, "provider-id")
                     .toCompletableFuture().get(10, TimeUnit.SECONDS);
             assertThat(storage.getState(id)).get()
                     .extracting(MessageState::getDeliveryStatus).isEqualTo(MessageState.DeliveryStatus.WAITING_PROVIDER);
@@ -212,12 +199,9 @@ class NativeMessageResourceIT {
     public static class Beans {
         @Produces
         @Singleton
-        OutboundCoordinator<StandardMessage> coordinator() {
-            return new OutboundIngressFixture(10).coordinator;
-        }
-
-        void close(@Disposes OutboundCoordinator<StandardMessage> coordinator) {
-            coordinator.close();
+        @Named("accepted")
+        Queue<StandardMessage> acceptedQueue() {
+            return new Queue<>();
         }
     }
 

@@ -113,7 +113,7 @@ public class MessageUtil {
     }
 
     public static String getMessageReference(StandardMessage message) {
-        // Legacy runtime reference only; pending admission uses the complete MultipartKey and a group-instance UUID.
+        // The shared SMPP reassembler uses this reference to group received parts.
         return concatenation(message).map(part -> String.valueOf(message.owner_id) + ":" +
                 (part.referenceBits() == 8 ? HexFormat.of().withUpperCase().toHexDigits((byte) part.reference()) :
                         HexFormat.of().withUpperCase().toHexDigits((short) part.reference()))).orElse(null);

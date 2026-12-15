@@ -1,5 +1,8 @@
 # Filesystem outbound records — CBOR schemas
 
+> Historical reference for the superseded Pending/Selected/Routed spool.
+> See [Standalone Outbound Storage](14-outbound-storage.md) for the current pipeline.
+
 [Outbound storage lifecycle](14-outbound-storage.md) · [Documentation map](DocumentationMap.md)
 
 This documents the explicit accepted-source and selected/routed stage representations.

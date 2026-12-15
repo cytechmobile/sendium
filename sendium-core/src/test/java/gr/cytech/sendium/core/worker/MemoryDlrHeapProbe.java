@@ -2,8 +2,7 @@ package gr.cytech.sendium.core.worker;
 
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.storage.OutboundStorageException;
+import gr.cytech.sendium.core.message.SourceId;
 import gr.cytech.sendium.core.worker.MessageState.DeliveryChannel;
 
 import java.lang.management.ManagementFactory;
@@ -203,8 +202,8 @@ public final class MemoryDlrHeapProbe {
             try {
                 reserve(capacity);
                 throw new IllegalStateException("memoryDlrProbe|error|reason:overloadAccepted");
-            } catch (OutboundStorageException failure) {
-                check(failure.reason() == OutboundStorageException.Reason.CAPACITY_EXCEEDED, "overloadReason");
+            } catch (DlrAdmissionException failure) {
+                check(failure.reason() == DlrAdmissionException.Reason.CAPACITY_EXCEEDED, "overloadReason");
             }
             int first = quarter;
             var sources = sources(first, 1);

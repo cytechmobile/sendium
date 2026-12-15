@@ -2,31 +2,10 @@
 
 This guide explains how to run Sendium with Docker for local testing or simple deployments.
 
-Outbound message storage defaults to non-durable memory. For opt-in accepted-source recovery across
-container replacement, use the [filesystem pending deployment guide](16-filesystem-pending-storage.md#deployment)
-and retain a separate writable spool volume. That same spool also holds selected/routed snapshots when
-those stages use file storage. The DLR store, whether its PostgreSQL volume or a local file directory,
-does not retain outbound messages.
-
-For `file/file/file`, set `SENDIUM_MESSAGE_PENDING_BACKEND=file`,
-`SENDIUM_MESSAGE_ROUTER_QUEUE_BACKEND=file`, `SENDIUM_MESSAGE_ROUTED_WORK_BACKEND=file`, and
-`SENDIUM_MESSAGE_PENDING_PATH` to the mounted spool path. Provision one private writable local volume
-for one process, with permissions for the container's runtime UID. All authoritative namespaces contain
-sensitive message content or ownership metadata; CBOR does not encrypt them. Protect disk and backups.
-See the [file deployment example](16-filesystem-pending-storage.md#deployment) rather than mounting
-different roots for each stage.
-
-Preserve the entire spool across replacements. Drain it with a compatible binary before downgrading,
-or stop the instance and preserve both binary/configuration and spool for later recovery. Do not edit
-the format marker, selectively remove stage files, or run an older image against incompatible state.
-Back up only a stopped spool; PostgreSQL DLR backup remains a separate, coordinated recovery concern.
-
-A single instance can run without any database service by also selecting file DLR storage in its own
-sibling directory on the retained volume; see the
-[database-free example](13-dlr-persistence.md#deploying-without-a-database-service). Back up that
-directory in the same stopped window as the spool. PostgreSQL remains the recommended DLR backend for
-critical or high-volume production because of the file store's
-[durability limits](13-dlr-persistence.md#durability-and-recovery).
+Outbound storage defaults to memory. For a file-backed deployment, mount a private writable
+local volume at `SENDIUM_MESSAGE_FILE_PATH` and select `file` for Accepted, the worker queues
+and the correlation map as needed. Retain the volume across replacements. See
+[Standalone Outbound Storage](14-outbound-storage.md) for all backend settings and recovery behavior.
 
 ## Generated Quick Start
 
@@ -211,16 +190,18 @@ Sendium publishes two Docker image variants:
 
 ### Run Command
 
-This example expects PostgreSQL to be reachable on port `5432` of the Docker host. Export the database password from an access-controlled secret source before starting Sendium:
+This example uses PostgreSQL provider correlation and expects PostgreSQL on port `5432` of the Docker host. Export the database password from an access-controlled secret source before starting Sendium:
 
 ```bash
-export SENDIUM_DLR_POSTGRESQL_PASSWORD='replace-with-a-secret'
+export SENDIUM_OUTBOUND_POSTGRESQL_PASSWORD='replace-with-a-secret'
 
 docker run -d --name sendium \
   --add-host host.docker.internal:host-gateway \
-  -e SENDIUM_DLR_POSTGRESQL_JDBC_URL=jdbc:postgresql://host.docker.internal:5432/sendium \
-  -e SENDIUM_DLR_POSTGRESQL_USERNAME=sendium \
-  -e SENDIUM_DLR_POSTGRESQL_PASSWORD \
+  -e SENDIUM_MESSAGE_POSTGRESQL_ENABLED=true \
+  -e SENDIUM_MESSAGE_PROVIDER_CORRELATION_BACKEND=postgresql \
+  -e SENDIUM_OUTBOUND_POSTGRESQL_JDBC_URL=jdbc:postgresql://host.docker.internal:5432/sendium \
+  -e SENDIUM_OUTBOUND_POSTGRESQL_USERNAME=sendium \
+  -e SENDIUM_OUTBOUND_POSTGRESQL_PASSWORD \
   -e QUARKUS_LOG_FILE_ENABLE=true \
   -e QUARKUS_LOG_CONSOLE_ENABLE=false \
   -e QUARKUS_LOG_FILE_PATH=/work/logs/smsg.log \
@@ -233,7 +214,7 @@ docker run -d --name sendium \
   -v ./logs:/work/logs \
   cytechmobile/sendium:latest
 
-unset SENDIUM_DLR_POSTGRESQL_PASSWORD
+unset SENDIUM_OUTBOUND_POSTGRESQL_PASSWORD
 ```
 
 To run the native image instead, use `cytechmobile/sendium:latest-native`.
@@ -244,8 +225,8 @@ After starting the container:
 
 1. Check container status with `docker ps`.
 2. Open `http://localhost:8080/swagger-ui` to confirm the HTTP API is available.
-3. Check `http://localhost:8080/q/health/ready` and confirm `sendium-sms-storage` and, when enabled,
-   `sendium-dlr-storage` are `UP` before sending traffic.
+3. Check `http://localhost:8080/q/health/ready` and confirm `standalone-outbound` is `UP` before
+   sending traffic. It reports the selected `correlationBackend`.
 4. Inspect `logs/smsg.log`, `logs/smppclient.log`, and `logs/smppserver.log` if startup fails.
 
 ## Configuration Files

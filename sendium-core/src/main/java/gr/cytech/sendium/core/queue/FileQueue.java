@@ -1,6 +1,6 @@
 package gr.cytech.sendium.core.queue;
 
-import gr.cytech.sendium.core.storage.file.OutboundDatabaseFile;
+import gr.cytech.sendium.core.storage.OutboundDatabaseFile;
 
 import java.nio.file.Path;
 import java.util.regex.Pattern;

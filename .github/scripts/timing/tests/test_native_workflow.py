@@ -37,7 +37,7 @@ class NativeWorkflowTests(unittest.TestCase):
         self.assertIn("not isolated compiler time", build)
         scenarios = step("Publish native scenario timings")
         self.assertIn("scenario_reports.py", scenarios)
-        for backend in ("postgresql", "file", "memory", "disabled"):
+        for backend in ("postgresql", "file", "memory"):
             self.assertIn(f"--expected-backend {backend}", scenarios)
         smoke = step("Run native E2E smoke tests")
         self.assertIn("SENDIUM_E2E_TIMING_RUNTIME: native", smoke)
@@ -62,9 +62,9 @@ class NativeWorkflowTests(unittest.TestCase):
         self.assertIn("./mvnw -B package -pl sendium-app -am -Pnative -DskipTests -Dmaven.test.skip=true",
                       step("Build native application"))
         smoke = step("Run native E2E smoke tests")
-        self.assertIn("for backend in memory disabled; do", smoke)
-        self.assertIn("SENDIUM_E2E_DLR_BACKEND=file", smoke)
-        self.assertEqual(smoke.count("-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"), 3)
+        self.assertIn("for backend in memory file postgresql; do", smoke)
+        self.assertIn('SENDIUM_E2E_ACCEPTED_STORAGE="$backend"', smoke)
+        self.assertEqual(smoke.count("-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"), 1)
         self.assertNotIn("max-parallel", workflow)
 
     @unittest.skipUnless(os.name == "posix", "Execute Actions bash on POSIX")
