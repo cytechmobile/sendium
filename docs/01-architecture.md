@@ -2,6 +2,48 @@
 
 Sendium is a Quarkus-based SMS gateway that accepts outbound messages from HTTP or downstream SMPP clients, normalizes them into internal messages, routes them through configurable routing tables, and delivers them through SMPP client workers to upstream SMSCs or carriers.
 
+## One HTTP Client, One SMPP Provider
+
+![An HTTP client sends a message to Sendium. credentials.yml authenticates the caller, routingTable.conf selects the provider-a worker, and smsg.properties supplies the outbound SMPP endpoint and bind credentials.](diagrams/sendium-configuration-flow.svg)
+
+The HTTP client authenticates **to Sendium** with its API key. Sendium authenticates **to the SMPP provider** with the system ID and password issued by that provider. The three files below configure one standard-text route end to end.
+
+**1. [`conf/credentials.yml`](03-auth-security.md) — authenticate the HTTP client**
+
+```yaml
+credentials:
+  - type: HTTP
+    accountId: "example-client"
+    apiKey: "<long-random-api-key>"
+```
+
+Send this key as `Authorization: Bearer <apiKey>` when calling the [native `POST /api/v1/messages` endpoint](06-http-api.md#native-json-api).
+
+**2. [`conf/routingTable.conf`](05-routing-engine.md) — select the outbound worker**
+
+```ini
+[default]
+provider-a:type:==:0
+```
+
+The rule matches standard text SMS (`type` 0) and selects `provider-a`, the worker name defined below. It does not match Unicode or binary SMS.
+
+**3. [`conf/smsg.properties`](04-smpp-configuration.md#smpp-client-configuration) — configure the provider bind**
+
+```properties
+outSms.instance.provider-a.enable = true
+outSms.instance.provider-a.type = smppclient
+outSms.instance.provider-a.host = <provider-host>
+outSms.instance.provider-a.port = <provider-port>
+outSms.instance.provider-a.username = <provider-system-id>
+outSms.instance.provider-a.password = <provider-bind-password>
+outSms.instance.provider-a.connections.transceivers = 1
+```
+
+Use the provider’s actual endpoint and bind settings, including `outSms.instance.provider-a.ssl = true` when the endpoint requires TLS. After starting Sendium, follow [Send Your First SMS](../README.md#send-your-first-sms), using the API key defined above and a sender and recipient accepted by your provider.
+
+## Application Modules
+
 The runtime is split into two Maven modules:
 
 | Module | Purpose |

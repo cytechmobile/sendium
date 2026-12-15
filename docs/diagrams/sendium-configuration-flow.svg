@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="sendium-configuration-flow-root" viewBox="0 0 1200 516" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="sendium-configuration-flow-title sendium-configuration-flow-desc">
+      <title id="sendium-configuration-flow-title">Sendium configuration flow</title>
+      <desc id="sendium-configuration-flow-desc">An HTTP client sends a message to Sendium, which checks the API key in credentials.yml, selects the provider-a worker using routingTable.conf, and binds to the SMPP provider using connection settings and bind credentials from smsg.properties.</desc>
+      <defs>
+      <style>#sendium-configuration-flow-root { font-family: Arial, sans-serif; }
+      #sendium-configuration-flow-root text { font-family: Arial, sans-serif; fill: #000050; }
+      #sendium-configuration-flow-root .tag { font-size: 12px; font-weight: 700; letter-spacing: 1.4px; }
+      #sendium-configuration-flow-root .heading { font-size: 38px; font-weight: 700; }
+      #sendium-configuration-flow-root .intro { font-size: 19px; fill: #47516a; }
+      #sendium-configuration-flow-root .name { font-size: 20px; font-weight: 700; }
+      #sendium-configuration-flow-root .detail { font-size: 14px; fill: #47516a; }
+      #sendium-configuration-flow-root .endpoint { font-size: 12px; fill: #47516a; }
+      #sendium-configuration-flow-root .file { font-family: Consolas, monospace; font-size: 16px; font-weight: 700; }
+      #sendium-configuration-flow-root .flow { fill: none; stroke: #000050; stroke-width: 2; marker-end: url(#sendium-configuration-flow-flow-arrow); }
+      #sendium-configuration-flow-root .config { fill: none; stroke: #586681; stroke-width: 1.5; stroke-dasharray: 4 4; marker-end: url(#sendium-configuration-flow-config-arrow); }</style>
+        <marker id="sendium-configuration-flow-flow-arrow" markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto" viewBox="0 0 7 7">
+          <path d="M 0 0 L 7 3.5 L 0 7 Z" fill="#000050"/>
+        </marker>
+        <marker id="sendium-configuration-flow-config-arrow" markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto" viewBox="0 0 7 7">
+          <path d="M 0 0 L 7 3.5 L 0 7 Z" fill="#586681"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="1200" height="516" fill="#fff"/>
+      <text x="40" y="40" class="tag">SENDIUM  /  CONFIGURATION GUIDE</text>
+      <text x="40" y="88" class="heading">One HTTP client, one SMPP provider</text>
+      <text x="40" y="124" class="intro">The client authenticates to Sendium. Sendium binds to the provider with separate credentials.</text>
+
+      <rect x="220" y="160" width="760" height="296" rx="12" fill="#f3f5fa" stroke="#9ca7bd" stroke-width="1.5" stroke-dasharray="6 4"/>
+      <text x="244" y="188" class="tag">SENDIUM GATEWAY</text>
+
+      <path d="M 192 256 H 244" class="flow"/>
+      <path d="M 440 256 H 488" class="flow"/>
+      <path d="M 684 256 H 732" class="flow"/>
+      <path d="M 956 256 H 1008" class="flow"/>
+      <path d="M 342 348 V 300" class="config"/>
+      <path d="M 586 348 V 300" class="config"/>
+      <path d="M 844 348 V 300" class="config"/>
+
+      <g>
+        <rect x="40" y="212" width="152" height="88" rx="8" fill="#fff" stroke="#9ca7bd"/>
+        <text x="54" y="242" class="name">HTTP client</text>
+        <text x="54" y="266" class="endpoint">POST /api/v1/messages</text>
+        <text x="54" y="285" class="detail">Sends its bearer key</text>
+      </g>
+      <g>
+        <rect x="244" y="212" width="196" height="88" rx="8" fill="#fff" stroke="#9ca7bd"/>
+        <text x="260" y="242" class="name">1. Authenticate</text>
+        <text x="260" y="266" class="detail">Check the caller’s API key</text>
+        <text x="260" y="285" class="detail">and resolve its account</text>
+      </g>
+      <g>
+        <rect x="488" y="212" width="196" height="88" rx="8" fill="#fff" stroke="#9ca7bd"/>
+        <text x="504" y="242" class="name">2. Select a route</text>
+        <text x="504" y="266" class="detail">Match standard text SMS</text>
+        <text x="504" y="285" class="detail">to the provider-a worker</text>
+      </g>
+      <g>
+        <rect x="732" y="212" width="224" height="88" rx="8" fill="#fff3c6" stroke="#000050" stroke-width="1.5"/>
+        <text x="748" y="242" class="name">3. Submit over SMPP</text>
+        <text x="748" y="266" class="detail">provider-a uses its SMPP bind</text>
+        <text x="748" y="285" class="detail">to send the message</text>
+      </g>
+      <g>
+        <rect x="1008" y="212" width="152" height="88" rx="8" fill="#fff" stroke="#9ca7bd"/>
+        <text x="1022" y="242" class="name">Provider</text>
+        <text x="1022" y="266" class="detail">Issues SMPP login</text>
+        <text x="1022" y="285" class="detail">and receives SMS</text>
+      </g>
+
+      <g>
+        <rect x="244" y="348" width="196" height="84" rx="8" fill="#e5eaf4" stroke="#9ca7bd"/>
+        <text x="260" y="379" class="file">credentials.yml</text>
+        <text x="260" y="406" class="detail">API key + account ID</text>
+      </g>
+      <g>
+        <rect x="488" y="348" width="196" height="84" rx="8" fill="#e5eaf4" stroke="#9ca7bd"/>
+        <text x="504" y="379" class="file">routingTable.conf</text>
+        <text x="504" y="406" class="detail">Match rule + worker name</text>
+      </g>
+      <g>
+        <rect x="732" y="348" width="224" height="84" rx="8" fill="#e5eaf4" stroke="#9ca7bd"/>
+        <text x="748" y="379" class="file">smsg.properties</text>
+        <text x="748" y="406" class="detail">Provider endpoint + bind details</text>
+      </g>
+      <path d="M 40 484 H 72" class="flow"/>
+      <text x="84" y="489" class="detail">Message flow</text>
+      <path d="M 224 484 H 256" class="config"/>
+      <text x="268" y="489" class="detail">Configuration input</text>
+      <text x="984" y="489" class="detail">All three files live under conf/</text>
+    </svg>

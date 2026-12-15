@@ -77,6 +77,8 @@ It asks you to choose one upstream option:
 
 HTTP and SMPP ports are bound to `127.0.0.1` by default. Use the [Docker deployment guide](docs/02-docker-deployment.md) for generated-file details, manual setup, native images, and non-local deployments. Review [DLR persistence](docs/13-dlr-persistence.md) before changing database backends or volume handling.
 
+See [One HTTP Client, One SMPP Provider](docs/01-architecture.md#one-http-client-one-smpp-provider) for a diagram showing which configuration file handles the client API key, routing rule, and upstream SMPP bind credentials.
+
 When startup completes, the script prints the Swagger URL and an exact command for following live logs
 
 ### Send Your First SMS
