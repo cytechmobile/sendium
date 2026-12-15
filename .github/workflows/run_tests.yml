@@ -19,27 +19,46 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release-only: ${{ steps.classify.outputs.release-only }}
+      macos-required: ${{ steps.classify.outputs.macos-required }}
     steps:
-      - name: Identify version-only release PR
+      - name: Classify pull request changes
         id: classify
         uses: actions/github-script@v9
         with:
           script: |
             const pr = context.payload.pull_request;
+            let files = [];
+            if (pr) {
+              try {
+                files = await github.paginate(github.rest.pulls.listFiles, {
+                  ...context.repo,
+                  pull_number: pr.number,
+                  per_page: 100,
+                });
+              } catch {
+                core.warning('Could not list pull request files; running full validation.');
+              }
+            }
+            // The API caps the file list. Only skip checks with a complete list.
+            const complete = files.length > 0 && files.length === pr?.changed_files;
+            const quickStartPaths = new Set([
+              'quick-start.sh', 'tests/quick-start-test.sh', '.github/workflows/run_tests.yml',
+            ]);
+            const affectsQuickStart = path => quickStartPaths.has(path) || path?.startsWith('monitoring/');
+            const needsMacosOnPr = !complete || files.some(file =>
+              affectsQuickStart(file.filename) || affectsQuickStart(file.previous_filename));
+            const macosRequired = context.eventName === 'workflow_dispatch' ||
+              (context.eventName === 'pull_request' && needsMacosOnPr);
+
             let releaseOnly = false;
-            if (pr && pr.user.login === 'cytech-release-bot[bot]' &&
+            if (complete && pr.user.login === 'cytech-release-bot[bot]' &&
                 pr.head.repo?.full_name === context.payload.repository.full_name &&
                 pr.head.ref.startsWith('release-please--') && pr.base.ref === 'main') {
-              const files = await github.paginate(github.rest.pulls.listFiles, {
-                ...context.repo,
-                pull_number: pr.number,
-                per_page: 100,
-              });
               const poms = new Set([
                 'pom.xml', 'sendium-core/pom.xml', 'sendium-app/pom.xml',
                 'performance/harness/pom.xml',
               ]);
-              releaseOnly = files.length > 0 && files.length === pr.changed_files && files.every(file => {
+              releaseOnly = files.every(file => {
                 if (file.status !== 'modified' || !file.patch) return false;
                 if (file.filename === 'CHANGELOG.md') return true;
                 const changes = file.patch.split('\n').filter(line => /^[+-]/.test(line));
@@ -52,16 +71,26 @@ jobs:
               });
             }
             core.setOutput('release-only', String(releaseOnly));
+            core.setOutput('macos-required', String(macosRequired));
 
   quick-start:
     needs: classify
     if: needs.classify.outputs.release-only != 'true'
     permissions:
       contents: read
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Test quick-start generator
+        run: sh tests/quick-start-test.sh
+
+  quick-start-macos:
+    needs: classify
+    if: needs.classify.outputs.macos-required != 'false'
+    permissions:
+      contents: read
+    runs-on: macos-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -221,8 +250,12 @@ jobs:
         if: always()
         continue-on-error: true
   automerge-dependabot:
-    needs: [quick-start, tests]
-    if: success() && github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'
+    needs: [classify, quick-start, quick-start-macos, tests]
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' &&
+      needs.quick-start.result == 'success' && needs.tests.result == 'success' &&
+      (needs.quick-start-macos.result == 'success' ||
+       (needs.quick-start-macos.result == 'skipped' && needs.classify.outputs.macos-required == 'false'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
