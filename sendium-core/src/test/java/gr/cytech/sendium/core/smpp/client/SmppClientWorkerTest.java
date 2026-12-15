@@ -161,9 +161,9 @@ class SmppClientWorkerTest {
             worker.keepOnRunning = true;
 
             for (int i = 0; i < 2; i++) {
-                worker.submitPreparedCoordinated(messageWithNetwork(), (payload, policy) -> {
+                worker.submitPrepared(messageWithNetwork(), (payload, router) -> {
                     throw new AssertionError("Successful submission must not schedule a retry");
-                });
+                }, false);
             }
 
             // Verify shared gating directly: a real burst-permitting limiter cannot promise a fixed send interval.
@@ -181,13 +181,13 @@ class SmppClientWorkerTest {
         worker.mapCharacters = true;
         var message = messageWithNetwork();
         message.body = "aaa";
-        var submission = worker.submitPreparedCoordinated(message, (payload, policy) -> {
+        var completion = worker.submitPrepared(message, (payload, router) -> {
             throw new AssertionError("No retry expected");
-        });
+        }, false);
         assertThat(CharsetUtil.decode(worker.coordinatedRequests.getFirst().getShortMessage(), CharsetUtil.NAME_GSM))
                 .isEqualTo("bbb");
         respond(handler(worker), worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
-        submission.completion().toCompletableFuture().join();
+        completion.toCompletableFuture().join();
     }
 
     @Test
@@ -195,10 +195,10 @@ class SmppClientWorkerTest {
         var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
         worker.bindProviderMetrics(providerMetrics);
         worker.preparationStatus = gr.cytech.sendium.external.filter.FilterStatusCodes.DROP;
-        var submission = worker.submitPreparedCoordinated(messageWithNetwork(), (payload, policy) -> {
+        var completion = worker.submitPrepared(messageWithNetwork(), (payload, router) -> {
             throw new AssertionError("Dropped message must not retry");
-        });
-        submission.completion().toCompletableFuture().join();
+        }, false);
+        completion.toCompletableFuture().join();
         assertThat(worker.coordinatedRequests).isEmpty();
         assertThat(worker.coordinatedHandoffs).isZero();
         assertThat(metricRegistry.getMeters()).isEmpty();
@@ -211,16 +211,16 @@ class SmppClientWorkerTest {
         var replacement = new CompletableFuture<Void>();
         var retried = new java.util.ArrayList<StandardMessage>();
         var original = messageWithNetwork();
-        var submission = worker.submitPreparedCoordinated(original, (payload, policy) -> {
-            assertThat(policy).isEqualTo(SmppClientWorker.NackHandlePolicy.RETRY_WORKER);
+        var completion = worker.submitPrepared(original, (payload, router) -> {
+            assertThat(router).isFalse();
             retried.add(payload);
             return replacement;
-        });
+        }, false);
         assertThat(retried).containsExactly(original);
         assertThat(worker.coordinatedRequests).isEmpty();
-        assertThat(submission.completion().toCompletableFuture()).isNotDone();
+        assertThat(completion.toCompletableFuture()).isNotDone();
         replacement.complete(null);
-        submission.completion().toCompletableFuture().join();
+        completion.toCompletableFuture().join();
     }
 
     @Test
@@ -235,7 +235,7 @@ class SmppClientWorkerTest {
         var submission = worker.submitCoordinated(message, (payload, policy) -> {
             retries.add(payload);
             return replacement;
-        });
+        }, false);
         assertThat(worker.coordinatedRequests).hasSize(1);
         assertThat(attempts(worker, "initial")).isEqualTo(1);
         assertThat(inFlight(worker)).isZero();
@@ -262,7 +262,7 @@ class SmppClientWorkerTest {
         message.body = "hello";
         var submission = worker.submitCoordinated(message, (payload, policy) -> {
             throw new AssertionError("No retry expected");
-        });
+        }, false);
         respond(handler(worker), worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
         assertThat(submission.completion().toCompletableFuture()).isNotDone();
         assertThat(inFlight(worker)).isZero();
@@ -280,7 +280,7 @@ class SmppClientWorkerTest {
         assertThat(replacement.getFullName()).isEqualTo(original.getFullName());
         var message = messageWithNetwork();
         message.body = "hello";
-        original.submitCoordinated(message, (payload, policy) -> CompletableFuture.completedStage(null));
+        original.submitCoordinated(message, (payload, policy) -> CompletableFuture.completedStage(null), false);
         replacement.submitCoordinated(message, (payload, policy) -> CompletableFuture.completedStage(null), true);
         assertThat(inFlight(original)).isEqualTo(2);
         respond(handler(original), original.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
@@ -297,7 +297,7 @@ class SmppClientWorkerTest {
         worker.bindProviderMetrics(providerMetrics);
         var message = messageWithNetwork();
         message.body = "hello";
-        worker.submitCoordinated(message, (payload, policy) -> CompletableFuture.completedStage(null));
+        worker.submitCoordinated(message, (payload, policy) -> CompletableFuture.completedStage(null), false);
         var response = new GenericNack();
         response.setCommandStatus(SmppConstants.STATUS_UNKNOWNERR);
         var async = mock(PduAsyncResponse.class);
@@ -321,7 +321,7 @@ class SmppClientWorkerTest {
         var submission = worker.submitCoordinated(message, (payload, policy) -> {
             retried.add(payload);
             return replacement;
-        });
+        }, false);
         handler(worker).firePduRequestExpired(worker.coordinatedRequests.getFirst());
         assertThat(inFlight(worker)).isZero();
         assertThat(responses(worker, "timeout")).isEqualTo(1);
@@ -351,17 +351,17 @@ class SmppClientWorkerTest {
         message.body = "a".repeat(200);
         var submission = worker.submitCoordinated(message, (payload, policy) -> {
             throw new AssertionError("No retry expected");
-        });
+        }, false);
         assertThat(worker.coordinatedRequests).hasSize(2);
         assertThat(inFlight(worker)).isEqualTo(2);
         Object first = worker.coordinatedRequests.getFirst().getReferenceObject();
         Object last = worker.coordinatedRequests.getLast().getReferenceObject();
-        worker.handleCoordinatedResponse(last, SmppConstants.STATUS_OK, "second");
+        worker.handleCoordinatedResponse(last, SmppConstants.STATUS_OK, "second", ProviderRequestMetrics.Result.ACCEPTED);
         assertThat(submission.completion().toCompletableFuture()).isNotDone();
-        worker.handleCoordinatedResponse(last, SmppConstants.STATUS_OK, "duplicate");
+        worker.handleCoordinatedResponse(last, SmppConstants.STATUS_OK, "duplicate", ProviderRequestMetrics.Result.ACCEPTED);
         assertThat(inFlight(worker)).isEqualTo(1);
         assertThat(responses(worker, "accepted")).isEqualTo(1);
-        worker.handleCoordinatedResponse(first, SmppConstants.STATUS_OK, "first");
+        worker.handleCoordinatedResponse(first, SmppConstants.STATUS_OK, "first", ProviderRequestMetrics.Result.ACCEPTED);
         submission.completion().toCompletableFuture().join();
         assertThat(worker.coordinatedHandoffs).isEqualTo(2);
         assertThat(worker.success).isEmpty();
@@ -382,9 +382,9 @@ class SmppClientWorkerTest {
             assertThat(policy).isEqualTo(SmppClientWorker.NackHandlePolicy.RETRY_ROUTER);
             retries.add(payload);
             return replacement;
-        });
+        }, false);
         worker.coordinatedRequests.forEach(request -> worker.handleCoordinatedResponse(
-                request.getReferenceObject(), SmppConstants.STATUS_INVDSTADR, null));
+                request.getReferenceObject(), SmppConstants.STATUS_INVDSTADR, null, ProviderRequestMetrics.Result.REJECTED));
         assertThat(retries).hasSize(2);
         assertThat(retries.getFirst()).isSameAs(message);
         assertThat(retries.getFirst().body).hasSize(200);
@@ -407,8 +407,8 @@ class SmppClientWorkerTest {
         var beforeResponse = Instant.now();
 
         var reference = worker.coordinatedRequests.getFirst().getReferenceObject();
-        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "provider-id");
-        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "duplicate");
+        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "provider-id", ProviderRequestMetrics.Result.ACCEPTED);
+        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "duplicate", ProviderRequestMetrics.Result.ACCEPTED);
         submission.completion().toCompletableFuture().join();
 
         assertThat(correlations.find(new Key("carrier-a", "provider-id"))).hasValueSatisfying(correlation -> {
@@ -524,7 +524,27 @@ class SmppClientWorkerTest {
                                                                                  StandardMessage message) throws Exception {
         return worker.submitCoordinated(message, (payload, policy) -> {
             throw new AssertionError("Provider acceptance must not retry the SMS");
-        });
+        }, false);
+    }
+
+    @Test
+    void acceptedSubmissionReportsFailedHandoffWithoutResending() throws Exception {
+        var accepted = new Queue<StandardMessage>();
+        var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
+        worker.setAcceptedQueue(accepted);
+        worker.failCoordinatedHandoff = true;
+        var completion = worker.submitFromAccepted(messageWithDlrMetadata("account-a"), accepted).toCompletableFuture();
+        assertThat(completion).isNotDone();
+
+        var reference = worker.coordinatedRequests.getFirst().getReferenceObject();
+        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "accepted", ProviderRequestMetrics.Result.ACCEPTED);
+        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "duplicate", ProviderRequestMetrics.Result.ACCEPTED);
+
+        assertThat(completion).isCompletedExceptionally();
+        assertThatThrownBy(completion::join).hasCauseInstanceOf(DlrStorageException.class);
+        assertThat(worker.coordinatedRequests).hasSize(1);
+        assertThat(worker.coordinatedHandoffs).isEqualTo(1);
+        assertThat(accepted.isEmpty()).isTrue();
     }
 
     @Test
@@ -536,9 +556,9 @@ class SmppClientWorkerTest {
         message.body = "hello";
         var submission = worker.submitCoordinated(message, (payload, policy) -> {
             throw new AssertionError("No provider retry expected");
-        });
+        }, false);
         worker.handleCoordinatedResponse(worker.coordinatedRequests.getFirst().getReferenceObject(),
-                SmppConstants.STATUS_OK, "accepted");
+                SmppConstants.STATUS_OK, "accepted", ProviderRequestMetrics.Result.ACCEPTED);
         assertThat(submission.handoffFailures()).hasSize(1);
         assertThat(submission.completion().toCompletableFuture()).isNotDone();
         worker.failCoordinatedHandoff = false;

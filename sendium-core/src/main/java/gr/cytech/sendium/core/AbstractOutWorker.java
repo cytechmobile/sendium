@@ -1537,8 +1537,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                             msg = null;
                             @SuppressWarnings("unchecked")
                             var typedProvider = (OutboundProvider<M>) acceptedProvider;
-                            var submission = typedProvider.submitFromAccepted(attempt, acceptedQueue);
-                            submission.completion().whenComplete((ignored, failure) -> {
+                            typedProvider.submitFromAccepted(attempt, acceptedQueue).whenComplete((ignored, failure) -> {
                                 if (failure != null) {
                                     logger.warn("outboundWorker|error|sourceId:{}|worker:{}|reason:{}",
                                             MessageTrace.value(attempt.serial), MessageTrace.value(getFullName()),

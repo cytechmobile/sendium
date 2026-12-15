@@ -6,30 +6,14 @@ import gr.cytech.sendium.util.MessageTrace;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.function.Consumer;
 
 /** Transport-neutral execution boundary for lifecycle-owned outbound work. */
 public interface OutboundProvider<M extends StandardMessage> {
-    String getFullName();
-
-    boolean isKeepOnRunning();
-
-    boolean isPause();
-
-    int getThreadCount();
-
-    /** Applies worker preparation and returns ownership of the request plus its required tracking handoffs. */
-    Submission submitPrepared(M message, Retry<M> retry, boolean retryAttempt) throws Exception;
-
-    /** Runs the owning lifecycle's guard after preparation filters and before provider effects. */
-    default Submission submitPrepared(M message, Retry<M> retry, boolean retryAttempt, Consumer<? super M> beforeSend)
-            throws Exception {
-        throw new UnsupportedOperationException(
-                "dlrProvider|error|reason:providerDoesNotProtectPreparation");
-    }
+    /** Applies worker preparation and reports completion of the request and its required handoffs. */
+    CompletionStage<Void> submitPrepared(M message, Retry<M> retry, boolean retryAttempt) throws Exception;
 
     /** Runs a part polled from a worker queue and returns provider retries to Accepted. */
-    default Submission submitFromAccepted(M message, Queue<M> accepted) throws Exception {
+    default CompletionStage<Void> submitFromAccepted(M message, Queue<M> accepted) throws Exception {
         String sourceId = message.serial;
         return submitPrepared(message, (payload, ignored) -> {
             payload.serial = sourceId;
@@ -44,15 +28,5 @@ public interface OutboundProvider<M extends StandardMessage> {
     @FunctionalInterface
     interface Retry<M extends StandardMessage> {
         CompletionStage<Void> retry(M message, boolean router);
-    }
-
-    /**
-     * Completion includes required tracking handoffs. A retryable handoff failure leaves completion pending;
-     * retryPendingHandoffs resumes that handoff, never an already completed provider request.
-     */
-    interface Submission {
-        CompletionStage<Void> completion();
-
-        void retryPendingHandoffs();
     }
 }

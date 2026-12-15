@@ -27,7 +27,7 @@ class ProviderRequestMetricsTest {
 
     @Test
     void firstResponseReleasesOccupancyAndStopsLatencyBeforeRequiredHandoff() {
-        var part = new CoordinatedSmppSubmission.Part<>(new StandardMessage());
+        var part = new CoordinatedSmppSubmission.Part<>(new StandardMessage(), false);
         part.startMetrics(metrics, "provider", false);
         assertThat(inFlight()).isEqualTo(1);
         clock.add(Duration.ofSeconds(2));
@@ -48,8 +48,8 @@ class ProviderRequestMetricsTest {
 
     @Test
     void sharedProviderStateJoinsInitialAndReplacementRequestsWithoutAnotherMessageIndex() {
-        var initial = new CoordinatedSmppSubmission.Part<>(new StandardMessage());
-        var replacement = new CoordinatedSmppSubmission.Part<>(new StandardMessage());
+        var initial = new CoordinatedSmppSubmission.Part<>(new StandardMessage(), false);
+        var replacement = new CoordinatedSmppSubmission.Part<>(new StandardMessage(), false);
         initial.startMetrics(metrics, "provider", false);
         replacement.startMetrics(metrics, "provider", true);
         assertThat(inFlight()).isEqualTo(2);
@@ -69,7 +69,7 @@ class ProviderRequestMetricsTest {
             var message = new StandardMessage();
             message.serial = "message-secret";
             message.to = "+306900000001";
-            var part = new CoordinatedSmppSubmission.Part<>(message);
+            var part = new CoordinatedSmppSubmission.Part<>(message, false);
             part.startMetrics(meters, "smppclient.provider", false);
             part.claimResponse(ProviderRequestMetrics.Result.ACCEPTED);
             assertThat(prometheus.scrape()).contains("sendium_sms_provider_attempts_total",
@@ -83,7 +83,7 @@ class ProviderRequestMetricsTest {
 
     @Test
     void syntheticUnsentPartsDoNotRegisterRequestMetrics() {
-        var part = new CoordinatedSmppSubmission.Part<>(new StandardMessage());
+        var part = new CoordinatedSmppSubmission.Part<>(new StandardMessage(), false);
         assertThat(part.claimResponse()).isTrue();
         part.finish(() -> CompletableFuture.completedStage(null));
         assertThat(registry.getMeters()).isEmpty();

@@ -2,7 +2,6 @@ package gr.cytech.sendium.core.worker;
 
 import gr.cytech.sendium.conf.SendiumConfigurationProvider;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
-import gr.cytech.sendium.core.message.SourceId;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.smpp.client.ProviderRequestMetrics;
@@ -14,12 +13,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.nio.file.Path;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -36,59 +34,6 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SimulatorWorkerTest {
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void postFilterDlrGuardPreventsSimulatorEffects(boolean disabled) throws Exception {
-        var tracker = tracker();
-        var worker = worker("delivered", "true", tracker);
-        var owner = new MemoryDlrReservations(1);
-        var occupied = new SourceId(UUID.randomUUID());
-        owner.reserveAdmission(occupied, message());
-        var candidate = message();
-        candidate.dlrReturnMetadata = null;
-        var source = new SourceId(UUID.fromString(candidate.serial));
-        worker.preparation = prepared -> prepared.dlrReturnMetadata = message().dlrReturnMetadata;
-        OutboundDlrPolicy policy = disabled ? OutboundDlrPolicy.DISABLED : owner;
-
-        assertThatThrownBy(() -> worker.submitPrepared(candidate, (payload, router) -> null, false, prepared -> {
-            assertThat(prepared.dlrReturnMetadata).isNotNull();
-            policy.prepareProvider(prepared.serial, Set.of(source));
-        })).isInstanceOf(OutboundDlrPolicy.Blocked.class);
-        verify(tracker, never()).handoffProviderAccepted(any(), any(), any());
-        verify(tracker, never()).createAndEnqueueDlrAsync(anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any());
-        assertThat(candidate.extrid).isNull();
-        assertThat(owner.usedCapacity()).isEqualTo(1);
-
-        if (!disabled) {
-            owner.releaseOutbound(Set.of(occupied));
-            worker.submitPrepared(candidate, (payload, router) -> null, true,
-                    prepared -> owner.prepareProvider(prepared.serial, Set.of(source)))
-                    .completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            verify(tracker).handoffProviderAccepted(any(), any(), any());
-            assertThat(owner.usedCapacity()).isEqualTo(1);
-        }
-    }
-
-    @Test
-    void providersWithoutPostFilterProtectionFailExplicitly() {
-        OutboundProvider<StandardMessage> unsupported = new OutboundProvider<>() {
-            @Override
-            public String getFullName() { return "unsupported"; }
-            @Override
-            public boolean isKeepOnRunning() { return true; }
-            @Override
-            public boolean isPause() { return false; }
-            @Override
-            public int getThreadCount() { return 1; }
-            @Override
-            public Submission submitPrepared(StandardMessage message, Retry<StandardMessage> retry, boolean retryAttempt) {
-                throw new AssertionError("Unguarded provider submission must not be used");
-            }
-        };
-        assertThatThrownBy(() -> unsupported.submitPrepared(message(), (payload, router) -> null, false, ignored -> { }))
-                .hasMessageContaining("providerDoesNotProtectPreparation");
-    }
-
     @Test
     void submissionWaitsForReceiptHandoff() throws Exception {
         var tracker = tracker();
@@ -98,9 +43,9 @@ class SimulatorWorkerTest {
         var worker = worker("delivered", "true", tracker);
         var execution = worker.submitPrepared(message(), (payload, router) -> null, false);
         verify(tracker).createAndEnqueueDlrAsync(anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any());
-        assertThat(execution.completion().toCompletableFuture()).isNotDone();
+        assertThat(execution.toCompletableFuture()).isNotDone();
         receipt.complete(null);
-        execution.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        execution.toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
     @ParameterizedTest
     @ValueSource(strings = {"delivered", "failed", "expired"})
@@ -112,7 +57,7 @@ class SimulatorWorkerTest {
         var message = message();
         var submission = worker.submitPrepared(message, (payload, router) -> null, false);
         verify(tracker, never()).createAndEnqueueDlrAsync(anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any());
-        assertThat(submission.completion().toCompletableFuture()).isNotDone();
+        assertThat(submission.toCompletableFuture()).isNotDone();
         accepted.complete(null);
         int state = switch (outcome) {
             case "delivered" -> StandardMessage.DLR_STAT_DELIVRD;
@@ -126,27 +71,25 @@ class SimulatorWorkerTest {
         });
         verify(tracker).createAndEnqueueDlrAsync(eq(message.msgId), eq(message.extrid), eq((String) message.field1),
                 eq(message.from), eq(message.to), eq(""), eq(state), eq(error), isNull());
-        assertThat(submission.completion().toCompletableFuture()).isCompleted();
+        assertThat(submission.toCompletableFuture()).isCompleted();
         assertThat(message.extrid).startsWith("sim-");
     }
 
     @Test
-    void retriesOnlyFailedReceiptHandoffWithoutRepeatingAcceptanceOrMetrics() throws Exception {
+    void failedReceiptHandoffCompletesExceptionallyWithoutRepeatingAcceptanceOrMetrics() throws Exception {
         var tracker = tracker();
+        var failure = new IllegalStateException("store unavailable");
         when(tracker.createAndEnqueueDlrAsync(anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any()))
-                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("store unavailable")),
-                        CompletableFuture.completedFuture(null));
+                .thenReturn(CompletableFuture.failedFuture(failure));
         var worker = worker("delivered", "true", tracker);
         var registry = new SimpleMeterRegistry();
         try {
             worker.providerMetrics = new ProviderRequestMetrics(registry);
             var submission = worker.submitPrepared(message(), (payload, router) -> null, false);
-            assertThat(submission.completion().toCompletableFuture()).isNotDone();
-            submission.retryPendingHandoffs();
-            assertThat(submission.completion().toCompletableFuture()).isCompleted();
-            submission.retryPendingHandoffs();
+            assertThat(submission.toCompletableFuture()).isCompletedExceptionally();
+            assertThatThrownBy(() -> submission.toCompletableFuture().join()).hasCause(failure);
             verify(tracker, times(1)).handoffProviderAccepted(anyString(), any(), anyString());
-            verify(tracker, times(2)).createAndEnqueueDlrAsync(anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any());
+            verify(tracker).createAndEnqueueDlrAsync(anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any());
             assertThat(registry.get("sendium.sms.provider.attempts").tag("provider", "simulator.demo")
                     .tag("kind", "initial").counter().count()).isEqualTo(1);
         } finally {
@@ -155,16 +98,13 @@ class SimulatorWorkerTest {
     }
 
     @Test
-    void failedAcceptanceNeverGeneratesReceiptUntilRetried() throws Exception {
+    void failedAcceptanceCompletesExceptionallyWithoutGeneratingReceipt() throws Exception {
         var tracker = tracker();
         when(tracker.handoffProviderAccepted(anyString(), any(), anyString()))
-                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("unavailable")),
-                        CompletableFuture.completedFuture(null));
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("unavailable")));
         var submission = worker("delivered", "true", tracker).submitPrepared(message(), (payload, router) -> null, false);
-        assertThat(submission.completion().toCompletableFuture()).isNotDone();
+        assertThat(submission.toCompletableFuture()).isCompletedExceptionally();
         verify(tracker, never()).createAndEnqueueDlrAsync(anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any());
-        submission.retryPendingHandoffs();
-        assertThat(submission.completion().toCompletableFuture()).isCompleted();
     }
 
     @Test
@@ -187,7 +127,7 @@ class SimulatorWorkerTest {
         worker.setAcceptedQueue(accepted);
         var sent = message();
 
-        worker.submitFromAccepted(sent, accepted).completion().toCompletableFuture().join();
+        worker.submitFromAccepted(sent, accepted).toCompletableFuture().join();
 
         assertThat(accepted.poll()).isInstanceOfSatisfying(ClientDlr.class, receipt -> {
             assertThat(receipt.serial).isEqualTo(sent.serial);
@@ -196,6 +136,24 @@ class SimulatorWorkerTest {
         });
         verify(tracker, never()).handoffProviderAccepted(any(), any(), any());
         verify(tracker, never()).createAndEnqueueDlrAsync(anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any());
+    }
+
+    @Test
+    void acceptedSubmissionReportsPostSendFailureWithoutResendingOrRepeatingReceipt() throws Exception {
+        var worker = worker("delivered", "true", tracker());
+        var accepted = new Queue<StandardMessage>();
+        worker.setAcceptedQueue(accepted);
+        var failure = new IOException("post-send failure");
+        worker.postSendFailure = failure;
+        var sent = message();
+
+        var completion = worker.submitFromAccepted(sent, accepted).toCompletableFuture();
+
+        assertThat(completion).isCompletedExceptionally();
+        assertThatThrownBy(completion::join).hasCause(failure);
+        assertThat(accepted.poll()).isInstanceOfSatisfying(ClientDlr.class, receipt ->
+                assertThat(receipt.serial).isEqualTo(sent.serial));
+        assertThat(accepted.isEmpty()).isTrue();
     }
 
     @ParameterizedTest
@@ -233,12 +191,12 @@ class SimulatorWorkerTest {
             worker.workerResourcesForTest(resources);
             worker.attach(new StandardMessageTracker(worker));
             var http = message();
-            worker.submitPrepared(http, (payload, router) -> null, false).completion().toCompletableFuture().join();
+            worker.submitPrepared(http, (payload, router) -> null, false).toCompletableFuture().join();
             assertThat(storage.claimDueHttpDeliveries(1)).singleElement()
                     .extracting(MessageState::getGatewayMsgId).isEqualTo(http.serial);
             var smpp = message();
             smpp.dlrReturnMetadata = DlrReturnMetadata.smpp("account", "system", smpp.from, smpp.to);
-            worker.submitPrepared(smpp, (payload, router) -> null, false).completion().toCompletableFuture().join();
+            worker.submitPrepared(smpp, (payload, router) -> null, false).toCompletableFuture().join();
             assertThat(storage.listPendingSmppDeliveries("system")).hasSize(1);
             assertThat(worker.getRouterQueue().dequeue(10).serial).isEqualTo(smpp.serial);
         }
@@ -283,11 +241,14 @@ class SimulatorWorkerTest {
     }
 
     private static final class TestSimulator extends SimulatorWorker {
-        private Consumer<StandardMessage> preparation = ignored -> { };
+        private IOException postSendFailure;
 
         @Override
-        public void checkBeforeDoMessageFilters(StandardMessage message) {
-            preparation.accept(message);
+        public void onMessageSuccess(StandardMessage message) throws IOException {
+            if (postSendFailure != null) {
+                throw postSendFailure;
+            }
+            super.onMessageSuccess(message);
         }
 
         void attach(Tracker<StandardMessage> tracker) {

@@ -18,9 +18,6 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 /** Explicitly configured test destination. Never connects to a provider or transmits an SMS. */
 @Dependent
@@ -71,20 +68,8 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
     }
 
     @Override
-    public Submission submitPrepared(StandardMessage message, Retry<StandardMessage> retry, boolean retryAttempt)
+    public CompletionStage<Void> submitPrepared(StandardMessage message, Retry<StandardMessage> retry, boolean retryAttempt)
             throws Exception {
-        return prepare(message, retry, retryAttempt, null);
-    }
-
-    @Override
-    public Submission submitPrepared(StandardMessage message, Retry<StandardMessage> retry, boolean retryAttempt,
-                                     Consumer<? super StandardMessage> beforeSend) throws Exception {
-        return prepare(message, retry, retryAttempt,
-                Objects.requireNonNull(beforeSend, "dlrProvider|error|reason:missingPreparationGuard"));
-    }
-
-    private Submission prepare(StandardMessage message, Retry<StandardMessage> retry, boolean retryAttempt,
-                               Consumer<? super StandardMessage> beforeSend) throws Exception {
         requireRunning();
         applyRateLimit();
         requireRunning();
@@ -92,18 +77,15 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
         String originalBody = doCharMap(message);
         try {
             checkBeforeDoMessageFilters(message);
-            if (beforeSend != null) {
-                beforeSend.accept(message);
-            }
             return simulate(message, retryAttempt, true);
         } catch (FilterException failure) {
             message.body = originalBody;
             if (failure.getStatusCode() == FilterStatusCodes.DROP) {
-                return new PendingHandoff(message.serial, () -> CompletableFuture.completedStage(null));
+                return CompletableFuture.completedStage(null);
             }
             var replacement = (StandardMessage) Objects.requireNonNull(failure.getMessageObj(), "filter replacement");
             replacement.body = originalBody;
-            return new PendingHandoff(message.serial, () -> coordinatePreparationFailure(replacement,
+            return CompletableFuture.completedStage(null).thenCompose(ignored -> coordinatePreparationFailure(replacement,
                     failure.getStatusCode() != FilterStatusCodes.RETRY, retry::retry));
         } catch (Exception failure) {
             message.body = originalBody;
@@ -121,14 +103,19 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
     @Override
     public StandardMessage doMessage(int threadIndex, StandardMessage message) throws IOException {
         try {
-            simulate(message, false, false).firstAttempt.join();
+            simulate(message, false, false).whenComplete((ignored, failure) -> {
+                if (failure != null) {
+                    logger.warn("simulatorHandoff|error|gatewayMsgId:{}|reason:trackingFailure",
+                            MessageTrace.value(message.serial), failure);
+                }
+            }).toCompletableFuture().join();
             return null;
         } catch (RuntimeException failure) {
             throw new IOException("simulatorSubmission|error|reason:handoffFailed", failure);
         }
     }
 
-    private PendingHandoff simulate(StandardMessage message, boolean retryAttempt, boolean postFilters) {
+    private CompletionStage<Void> simulate(StandardMessage message, boolean retryAttempt, boolean postFilters) {
         if (message.type == StandardMessage.MSG_DLR) {
             throw new IllegalArgumentException("simulatorSubmission|error|reason:notAnSms");
         }
@@ -141,34 +128,27 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
         if (providerMetrics != null) {
             providerMetrics.start(getDlrProviderName(), retryAttempt).complete(ProviderRequestMetrics.Result.ACCEPTED);
         }
-        var accepted = new AtomicBoolean();
-        var resolved = new AtomicBoolean();
         boolean dlr = current.generateDlrs() && message.dlrReturnMetadata != null;
-        return new PendingHandoff(message.serial, () -> {
-            CompletionStage<Void> acceptance = !dlr || accepted.get() || acceptedQueue() != null ? CompletableFuture.completedStage(null) :
-                    messageTracker.handoffProviderAccepted(hashed, message, providerId).thenRun(() -> accepted.set(true));
-            return acceptance.thenCompose(ignored -> {
-                if (!dlr || resolved.get()) {
-                    return CompletableFuture.completedStage(null);
+        return CompletableFuture.completedStage(null).thenCompose(ignored -> {
+            if (!dlr) {
+                return CompletableFuture.completedStage(null);
+            }
+            Outcome outcome = current.outcome();
+            if (acceptedQueue() != null) {
+                offerSimulatedReceipt(message, providerId, outcome);
+                return CompletableFuture.completedStage(null);
+            }
+            return messageTracker.handoffProviderAccepted(hashed, message, providerId)
+                    .thenCompose(result -> messageTracker.createAndEnqueueDlrAsync(message.msgId, providerId, hashed,
+                            message.from, message.to, "", outcome.state, outcome.error, null));
+        }).thenAccept(ignored -> {
+            if (postFilters) {
+                try {
+                    onMessageSuccess(message);
+                } catch (IOException failure) {
+                    throw new java.util.concurrent.CompletionException(failure);
                 }
-                Outcome outcome = current.outcome();
-                if (acceptedQueue() != null) {
-                    offerSimulatedReceipt(message, providerId, outcome);
-                    resolved.set(true);
-                    return CompletableFuture.completedStage(null);
-                }
-                return messageTracker.createAndEnqueueDlrAsync(message.msgId, providerId, hashed,
-                        message.from, message.to, "", outcome.state, outcome.error, null)
-                        .thenRun(() -> resolved.set(true));
-            }).thenAccept(ignored -> {
-                if (postFilters) {
-                    try {
-                        onMessageSuccess(message);
-                    } catch (IOException failure) {
-                        throw new java.util.concurrent.CompletionException(failure);
-                    }
-                }
-            });
+            }
         });
     }
 
@@ -204,58 +184,4 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
         }
     }
 
-    /** Retains ownership after a failed handoff; the dispatch loop explicitly retries without resubmission. */
-    private final class PendingHandoff implements Submission {
-        private final String gatewayId;
-        private final Supplier<CompletionStage<Void>> operation;
-        private final CompletableFuture<Void> completed = new CompletableFuture<>();
-        private final CompletableFuture<Void> firstAttempt = new CompletableFuture<>();
-        private boolean active;
-        private boolean failureReported;
-
-        private PendingHandoff(String gatewayId, Supplier<CompletionStage<Void>> operation) {
-            this.gatewayId = gatewayId;
-            this.operation = operation;
-            retryPendingHandoffs();
-        }
-
-        @Override
-        public synchronized void retryPendingHandoffs() {
-            if (active || completed.isDone()) {
-                return;
-            }
-            active = true;
-            try {
-                operation.get().whenComplete((ignored, failure) -> {
-                    synchronized (this) {
-                        active = false;
-                        if (failure == null) {
-                            completed.complete(null);
-                            firstAttempt.complete(null);
-                        } else {
-                            firstAttempt.completeExceptionally(failure);
-                            reportFailure(failure);
-                        }
-                    }
-                });
-            } catch (RuntimeException failure) {
-                active = false;
-                firstAttempt.completeExceptionally(failure);
-                reportFailure(failure);
-            }
-        }
-
-        private void reportFailure(Throwable failure) {
-            if (!failureReported) {
-                failureReported = true;
-                logger.warn("simulatorHandoff|retry|gatewayMsgId:{}|reason:trackingFailure",
-                        MessageTrace.value(gatewayId), failure);
-            }
-        }
-
-        @Override
-        public CompletionStage<Void> completion() {
-            return completed.minimalCompletionStage();
-        }
-    }
 }

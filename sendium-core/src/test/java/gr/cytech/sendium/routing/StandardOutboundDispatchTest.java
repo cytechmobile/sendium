@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -61,7 +62,7 @@ class StandardOutboundDispatchTest {
         when(provider.submitPrepared(any(), any(), anyBoolean())).thenAnswer(call -> {
             OutboundProvider.Retry<StandardMessage> callback = call.getArgument(1);
             callback.retry(retry, false).toCompletableFuture().join();
-            return mock(OutboundProvider.Submission.class);
+            return CompletableFuture.completedStage(null);
         });
 
         provider.submitFromAccepted(original, accepted);
