@@ -18,7 +18,7 @@
     "vuetify": "^3.7.6"
   },
   "devDependencies": {
-    "@playwright/test": "^1.60.0",
+    "@playwright/test": "^1.66.0",
     "@vitejs/plugin-vue": "^6.0.7",
     "vite": "^8.3.5"
   }
