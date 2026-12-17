@@ -559,6 +559,19 @@ http://localhost:3000
 | Prometheus can scrape itself but not Sendium | Use `host.docker.internal:8080`, the host IP, or a shared Docker network target instead of `localhost:8080`. |
 | Grafana cannot connect to Prometheus | Use the Prometheus URL reachable from the Grafana container, not necessarily the URL reachable from your browser. |
 
+## Writing Application Logs
+
+Use [`ApplicationLog`](../sendium-core/src/main/java/gr/cytech/sendium/util/ApplicationLog.java) for new or changed application log messages. Pass the operation, outcome, and named fields separately. It renders `operation|status|field:value` and sanitizes field values so delimiters and line breaks cannot create extra fields or lines.
+
+```java
+ApplicationLog.write(logger.atWarn().setCause(failure), "reloadCredentials", ApplicationLog.Status.ERROR,
+        field("reason", "invalidConfiguration"));
+```
+
+In the example, `field` is a static import from `ApplicationLog`. Use `ApplicationLog.Status` for general outcomes and `MessageTrace.Status` for message-flow outcomes. SLF4J supplies the severity independently: for example, a `WARN` log can report a `retry` outcome. Use stable operation and field names and supply only values safe to disclose. Keep credentials and message payloads out of routine logs and preserve existing masking. For application exception messages that can surface in logs, use `ApplicationLog.format(...)` while retaining the exception type and cause. Third-party exception messages do not need to be wrapped just to match the format.
+
+For message-flow events, keep existing correlation identifiers and use `MessageTrace` for `message.trace.mode` filtering where it already applies. Pass `MessageTrace.fields(message, ...)` to `ApplicationLog.write(...)` when the event needs the full message trace; any event-specific fields go before the trace fields. General application logs, such as configuration reloads, do not use that filter. Preserve log levels, event filtering, and volume when adopting the handler incrementally.
+
 ## Related Documentation
 
 * [Docker Deployment](02-docker-deployment.md)

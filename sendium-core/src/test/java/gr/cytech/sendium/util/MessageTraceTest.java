@@ -8,9 +8,28 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static gr.cytech.sendium.util.ApplicationLog.field;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MessageTraceTest {
+
+    @Test
+    void suppliesSeparateFieldsWithoutChangingTheTextFormat() {
+        StandardMessage message = new StandardMessage();
+        message.serial = "gateway|id";
+        message.msgId = 42;
+        message.acked = true;
+        message.body = "SMS body";
+
+        var fields = MessageTrace.fields(message, field("ingress", "http"));
+
+        assertThat(fields).startsWith(field("ingress", "http"), field("serial", "gateway|id"), field("msgId", 42))
+                .contains(field("acked", true))
+                .noneMatch(field -> "SMS body".equals(field.value()));
+        assertThat(ApplicationLog.format("submitMessage", MessageTrace.Status.ACCEPTED, fields))
+                .isEqualTo("submitMessage|accepted|ingress:http|" + MessageTrace.identifiers(message))
+                .startsWith("submitMessage|accepted|ingress:http|serial:gateway_id|msgId:42|");
+    }
 
     @Test
     void identifiersIncludeSafeSupportContext() {

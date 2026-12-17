@@ -3,9 +3,13 @@ package gr.cytech.sendium.util;
 import com.cloudhopper.smpp.pdu.Pdu;
 import gr.cytech.sendium.conf.SendiumConfigurationProvider;
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.util.ApplicationLog.Field;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Map;
+import java.util.function.BiConsumer;
 
 public final class MessageTrace {
     public static final String EVENT_ACCEPTED = "message.accepted";
@@ -24,44 +28,58 @@ public final class MessageTrace {
     public static final String EVENT_SUBMIT_RESPONSE = "message.submit.response";
     public static final String[] TRACE_MODE = {"message.trace.mode", TraceMode.NECESSARY.value};
 
-    private static final String MISSING = "-";
-
     private MessageTrace() {
     }
 
     public static String identifiers(StandardMessage msg) {
+        StringBuilder text = new StringBuilder();
+        forEachField(msg, (name, value) -> ApplicationLog.appendField(text, name, value));
+        return text.toString();
+    }
+
+    /** Returns explicitly selected message context after any event-specific fields. */
+    public static Field[] fields(StandardMessage msg, Field... eventFields) {
+        var fields = new ArrayList<Field>();
+        Collections.addAll(fields, eventFields);
+        forEachField(msg, (name, value) -> fields.add(ApplicationLog.field(name, value)));
+        return fields.toArray(Field[]::new);
+    }
+
+    private static void forEachField(StandardMessage msg, BiConsumer<String, Object> field) {
         if (msg == null) {
-            return "serial:-|msgId:-|extrid:-";
+            field.accept("serial", null);
+            field.accept("msgId", null);
+            field.accept("extrid", null);
+            return;
         }
 
-        String serial = value(msg.serial);
-        return "serial:" + serial +
-                "|msgId:" + msg.msgId +
-                "|extrid:" + value(msg.extrid) +
-                "|type:" + value(StandardMessage.getType(msg.type)) +
-                "|typeId:" + msg.type +
-                "|priority:" + msg.priority +
-                "|acked:" + msg.acked +
-                "|dcs:" + msg.dcs +
-                "|mclass:" + msg.mclass +
-                "|ttl:" + msg.ttl +
-                "|ddt:" + msg.ddt +
-                "|state:" + msg.state +
-                "|errcode:" + value(msg.errcode) +
-                "|rtxCnt:" + msg.rtxCnt +
-                "|accountId:" + value(msg.owner_id) +
-                "|systemId:" + value(msg.systemId) +
-                "|messageCenter:" + value(msg.message_center) +
-                "|ingateway:" + value(msg.ingateway) +
-                "|outgateway:" + value(msg.outgateway) +
-                "|nextTarget:" + value(msg.nextTarget) +
-                "|onetwork:" + msg.onetwork +
-                "|cnetwork:" + msg.cnetwork +
-                "|smsCnt:" + msg.smsCnt +
-                "|submitParts:" + msg.smsSubmitCnt +
-                "|reassembledParts:" + size(msg.reassembledParts) +
-                "|hasUdh:" + hasValue(msg.binheader) +
-                "|tlvCount:" + size(msg.tlvs);
+        field.accept("serial", msg.serial);
+        field.accept("msgId", msg.msgId);
+        field.accept("extrid", msg.extrid);
+        field.accept("type", StandardMessage.getType(msg.type));
+        field.accept("typeId", msg.type);
+        field.accept("priority", msg.priority);
+        field.accept("acked", msg.acked);
+        field.accept("dcs", msg.dcs);
+        field.accept("mclass", msg.mclass);
+        field.accept("ttl", msg.ttl);
+        field.accept("ddt", msg.ddt);
+        field.accept("state", msg.state);
+        field.accept("errcode", msg.errcode);
+        field.accept("rtxCnt", msg.rtxCnt);
+        field.accept("accountId", msg.owner_id);
+        field.accept("systemId", msg.systemId);
+        field.accept("messageCenter", msg.message_center);
+        field.accept("ingateway", msg.ingateway);
+        field.accept("outgateway", msg.outgateway);
+        field.accept("nextTarget", msg.nextTarget);
+        field.accept("onetwork", msg.onetwork);
+        field.accept("cnetwork", msg.cnetwork);
+        field.accept("smsCnt", msg.smsCnt);
+        field.accept("submitParts", msg.smsSubmitCnt);
+        field.accept("reassembledParts", size(msg.reassembledParts));
+        field.accept("hasUdh", hasValue(msg.binheader));
+        field.accept("tlvCount", size(msg.tlvs));
     }
 
     public static String pdu(Pdu pdu) {
@@ -75,15 +93,7 @@ public final class MessageTrace {
     }
 
     public static String value(String value) {
-        if (value == null || value.isBlank()) {
-            return MISSING;
-        }
-
-        return value.replace('\r', '_')
-                .replace('|', '_')
-                .replace('\n', '_')
-                .replace('\t', '_')
-                .replace(' ', '_');
+        return ApplicationLog.sanitizeValue(value);
     }
 
     public static boolean shouldLog(SendiumConfigurationProvider configurationProvider, String eventName) {
@@ -105,6 +115,30 @@ public final class MessageTrace {
 
     private static int size(Map<?, ?> values) {
         return values == null ? 0 : values.size();
+    }
+
+    public enum Status implements ApplicationLog.Outcome {
+        ACCEPTED("accepted"),
+        ENQUEUED("enqueued"),
+        SUBMITTED("submitted"),
+        PROCESSED("processed"),
+        SENT("sent"),
+        REJECTED("rejected"),
+        BLOCKED("blocked"),
+        DROPPED("dropped"),
+        UNRESOLVED("unresolved"),
+        RETRY("retry");
+
+        private final String token;
+
+        Status(String token) {
+            this.token = token;
+        }
+
+        @Override
+        public String token() {
+            return token;
+        }
     }
 
     private enum TraceMode {

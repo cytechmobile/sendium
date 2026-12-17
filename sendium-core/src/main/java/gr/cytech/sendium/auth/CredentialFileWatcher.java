@@ -3,6 +3,7 @@ package gr.cytech.sendium.auth;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.google.common.base.Strings;
 import gr.cytech.sendium.conf.SendiumConfigurationHandler;
+import gr.cytech.sendium.util.ApplicationLog;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -27,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
 
+import static gr.cytech.sendium.util.ApplicationLog.field;
 import static java.nio.file.StandardWatchEventKinds.ENTRY_CREATE;
 import static java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY;
 
@@ -148,7 +150,8 @@ public class CredentialFileWatcher {
 
         try {
             validCredentials = CredentialFileParser.loadAndParse(file.toPath());
-            logger.info("Credential configuration reloaded successfully. Total credentials loaded: {}", validCredentials.size());
+            ApplicationLog.write(logger.atInfo(), "reloadCredentials", ApplicationLog.Status.SUCCESS,
+                    field("credentialCount", validCredentials.size()));
             notifyListeners(validCredentials);
         } catch (Exception e) {
             logger.error("Failed to parse credential file. Retaining old credential state.", e);
