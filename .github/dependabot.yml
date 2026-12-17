@@ -50,3 +50,9 @@ updates:
       docker-images:
         patterns:
           - "*"
+
+  - package-ecosystem: npm
+    directory: /sendium-kannel-converter
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
