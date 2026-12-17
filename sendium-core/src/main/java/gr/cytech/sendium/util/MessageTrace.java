@@ -37,7 +37,6 @@ public final class MessageTrace {
         return text.toString();
     }
 
-    /** Returns explicitly selected message context after any event-specific fields. */
     public static Field[] fields(StandardMessage msg, Field... eventFields) {
         var fields = new ArrayList<Field>();
         Collections.addAll(fields, eventFields);

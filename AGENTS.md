@@ -12,6 +12,10 @@ These instructions apply to all work in this repository.
 - Before adding an abstraction, dependency, service, or maintenance command, explain what necessary benefit it provides over the simpler alternative.
 - Keep changes focused. Include tests and documentation proportionate to the behavior changed; avoid scaffolding that only supports unnecessary complexity.
 
+## Code Comments
+
+- Add comments only when they explain something the code cannot make clear, such as a business decision, compatibility constraint, or non-obvious invariant. Do not restate what readable code already says. Preserve useful rationale when changing existing code.
+
 ## Application Logging
 
 - Use [`ApplicationLog`](sendium-core/src/main/java/gr/cytech/sendium/util/ApplicationLog.java) for new or changed application log and exception messages; follow the [logging guidance](docs/08-monitoring-observability.md#writing-application-logs).
