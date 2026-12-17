@@ -6,10 +6,7 @@ on:
     paths:
       - '.github/workflows/kannel-converter-tests.yml'
       - 'sendium-kannel-converter/**'
-  pull_request:
-    paths:
-      - '.github/workflows/kannel-converter-tests.yml'
-      - 'sendium-kannel-converter/**'
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
@@ -20,7 +17,7 @@ permissions:
   contents: read
 
 jobs:
-  tests:
+  browser-tests:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code

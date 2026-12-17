@@ -19,7 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release-only: ${{ steps.classify.outputs.release-only }}
+      backend-required: ${{ steps.classify.outputs.backend-required }}
+      quick-start-required: ${{ steps.classify.outputs.quick-start-required }}
       macos-required: ${{ steps.classify.outputs.macos-required }}
+      converter-required: ${{ steps.classify.outputs.converter-required }}
     steps:
       - name: Classify pull request changes
         id: classify
@@ -27,6 +30,7 @@ jobs:
         with:
           script: |
             const pr = context.payload.pull_request;
+            const isPr = context.eventName === 'pull_request';
             let files = [];
             if (pr) {
               try {
@@ -40,15 +44,21 @@ jobs:
               }
             }
             // The API caps the file list. Only skip checks with a complete list.
-            const complete = files.length > 0 && files.length === pr?.changed_files;
+            const complete = files.length > 0 && files.length === pr?.changed_files &&
+              files.every(file => file.filename && (file.status !== 'renamed' || file.previous_filename));
+            const paths = files.flatMap(file => file.previous_filename
+              ? [file.filename, file.previous_filename] : [file.filename]);
+            const affectsConverter = path =>
+              path === '.github/workflows/kannel-converter-tests.yml' || path?.startsWith('sendium-kannel-converter/');
+            const converterOnly = isPr && complete && paths.every(affectsConverter);
+            const converterRequired = isPr && (!complete || paths.some(affectsConverter));
+
             const quickStartPaths = new Set([
               'quick-start.sh', 'tests/quick-start-test.sh', '.github/workflows/run_tests.yml',
             ]);
             const affectsQuickStart = path => quickStartPaths.has(path) || path?.startsWith('monitoring/');
-            const needsMacosOnPr = !complete || files.some(file =>
-              affectsQuickStart(file.filename) || affectsQuickStart(file.previous_filename));
             const macosRequired = context.eventName === 'workflow_dispatch' ||
-              (context.eventName === 'pull_request' && needsMacosOnPr);
+              (isPr && (!complete || paths.some(affectsQuickStart)));
 
             let releaseOnly = false;
             if (complete && pr.user.login === 'cytech-release-bot[bot]' &&
@@ -71,11 +81,21 @@ jobs:
               });
             }
             core.setOutput('release-only', String(releaseOnly));
+            core.setOutput('backend-required', String(!converterOnly));
+            core.setOutput('quick-start-required', String(!converterOnly && !releaseOnly));
             core.setOutput('macos-required', String(macosRequired));
+            core.setOutput('converter-required', String(converterRequired));
+
+  converter:
+    needs: classify
+    if: needs.classify.outputs.converter-required == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/kannel-converter-tests.yml
 
   quick-start:
     needs: classify
-    if: needs.classify.outputs.release-only != 'true'
+    if: needs.classify.outputs.quick-start-required == 'true'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -87,7 +107,7 @@ jobs:
 
   quick-start-macos:
     needs: classify
-    if: needs.classify.outputs.macos-required != 'false'
+    if: needs.classify.outputs.macos-required == 'true'
     permissions:
       contents: read
     runs-on: macos-latest
@@ -97,8 +117,9 @@ jobs:
       - name: Test quick-start generator
         run: sh tests/quick-start-test.sh
 
-  tests:
+  backend:
     needs: classify
+    if: needs.classify.outputs.backend-required == 'true'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -249,13 +270,48 @@ jobs:
           status: ${{ job.status }}
         if: always()
         continue-on-error: true
+
+  tests:
+    needs: [classify, backend, quick-start, quick-start-macos, converter]
+    if: always()
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify required validation jobs
+        shell: bash
+        env:
+          CLASSIFY_RESULT: ${{ needs.classify.result }}
+          BACKEND_REQUIRED: ${{ needs.classify.outputs.backend-required }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
+          QUICK_START_REQUIRED: ${{ needs.classify.outputs.quick-start-required }}
+          QUICK_START_RESULT: ${{ needs.quick-start.result }}
+          MACOS_REQUIRED: ${{ needs.classify.outputs.macos-required }}
+          MACOS_RESULT: ${{ needs.quick-start-macos.result }}
+          CONVERTER_REQUIRED: ${{ needs.classify.outputs.converter-required }}
+          CONVERTER_RESULT: ${{ needs.converter.result }}
+        run: |
+          if [[ "$CLASSIFY_RESULT" != success ]]; then
+            echo "::error::Changed-file classification did not succeed ($CLASSIFY_RESULT)."
+            exit 1
+          fi
+
+          check_result() {
+            local job="$1" required="$2" result="$3"
+            case "$required:$result" in
+              true:success|false:skipped) return 0 ;;
+              *) echo "::error::$job did not match its expected result (required=$required, result=$result)."
+                 return 1 ;;
+            esac
+          }
+
+          check_result backend "$BACKEND_REQUIRED" "$BACKEND_RESULT"
+          check_result quick-start "$QUICK_START_REQUIRED" "$QUICK_START_RESULT"
+          check_result quick-start-macos "$MACOS_REQUIRED" "$MACOS_RESULT"
+          check_result converter "$CONVERTER_REQUIRED" "$CONVERTER_RESULT"
+
   automerge-dependabot:
-    needs: [classify, quick-start, quick-start-macos, tests]
-    if: >-
-      !cancelled() && github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' &&
-      needs.quick-start.result == 'success' && needs.tests.result == 'success' &&
-      (needs.quick-start-macos.result == 'success' ||
-       (needs.quick-start-macos.result == 'skipped' && needs.classify.outputs.macos-required == 'false'))
+    needs: tests
+    if: success() && github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     permissions:
       contents: write

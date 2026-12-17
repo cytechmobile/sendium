@@ -123,10 +123,10 @@ class JvmWorkflowTests(unittest.TestCase):
         self.assertIn("branches: [main]", workflow)
         self.assertIn("  pull_request:\n", workflow)
         self.assertIn("  workflow_dispatch:\n", workflow)
-        tests = job("tests")
-        self.assertNotRegex(tests, r"(?m)^    if:")
-        self.assertIn("needs: classify", tests)
-        self.assertIn("runs-on: ubuntu-latest", tests)
+        backend = job("backend")
+        self.assertIn("needs: classify", backend)
+        self.assertIn("if: needs.classify.outputs.backend-required == 'true'", backend)
+        self.assertIn("runs-on: ubuntu-latest", backend)
         self.assertIn("docker build -t sendium:quick-start-test", step("Build quick-start test image"))
         startup = step("Test generated container startup")
         self.assertIn("SENDIUM_TEST_IMAGE: sendium:quick-start-test", startup)
@@ -142,9 +142,9 @@ class JvmWorkflowTests(unittest.TestCase):
         linux = job("quick-start")
         macos = job("quick-start-macos")
         self.assertIn("runs-on: ubuntu-latest", linux)
-        self.assertIn("if: needs.classify.outputs.release-only != 'true'", linux)
+        self.assertIn("if: needs.classify.outputs.quick-start-required == 'true'", linux)
         self.assertIn("runs-on: macos-latest", macos)
-        self.assertIn("if: needs.classify.outputs.macos-required != 'false'", macos)
+        self.assertIn("if: needs.classify.outputs.macos-required == 'true'", macos)
         for body in (linux, macos):
             self.assertIn("needs: classify", body)
             self.assertIn("run: sh tests/quick-start-test.sh", body)
@@ -187,44 +187,106 @@ class JvmWorkflowTests(unittest.TestCase):
             "status": "modified",
             "patch": "-  <version>1.0.0</version>\n+  <version>1.1.0</version>",
         }
+        converter = {"filename": "sendium-kannel-converter/package-lock.json"}
+        mixed = {**dependabot, "changed_files": 2}
+        incomplete = (True, True, True, True, False)
         cases = [
-            ("dependency only", "pull_request", dependabot, [pom], False, False),
-            ("release only", "pull_request", release_bot, [pom], False, True),
-            ("rename out of scope", "pull_request", dependabot,
-             [{"filename": "archive/grafana.yml", "previous_filename": "monitoring/grafana.yml"}], True, False),
-            ("truncated file list", "pull_request", {**dependabot, "changed_files": 2}, [pom], True, False),
-            ("missing file count", "pull_request", {"number": 123, "user": dependabot["user"]}, [pom], True, False),
-            ("empty file list", "pull_request", dependabot, [], True, False),
-            ("file listing fails", "pull_request", dependabot, None, True, False),
-            ("missing PR payload", "pull_request", None, [], True, False),
-            ("manual dispatch", "workflow_dispatch", None, [], True, False),
-            ("push to main", "push", None, [], False, False),
+            ("dependency only", "pull_request", dependabot, [pom], (True, True, False, False, False)),
+            ("release only", "pull_request", release_bot, [pom], (True, False, False, False, True)),
+            ("converter only", "pull_request", dependabot, [converter], (False, False, False, True, False)),
+            ("converter workflow only", "pull_request", dependabot,
+             [{"filename": ".github/workflows/kannel-converter-tests.yml"}], (False, False, False, True, False)),
+            ("mixed", "pull_request", mixed, [converter, pom], (True, True, False, True, False)),
+            ("move into converter", "pull_request", dependabot,
+             [{**converter, "status": "renamed", "previous_filename": "package-lock.json"}],
+             (True, True, False, True, False)),
+            ("move out of converter", "pull_request", dependabot,
+             [{"filename": "package-lock.json", "status": "renamed", "previous_filename": converter["filename"]}],
+             (True, True, False, True, False)),
+            ("move out of monitoring", "pull_request", dependabot,
+             [{"filename": "archive/grafana.yml", "previous_filename": "monitoring/grafana.yml"}],
+             (True, True, True, False, False)),
+            ("missing rename source", "pull_request", dependabot, [{**converter, "status": "renamed"}], incomplete),
+            ("truncated file list", "pull_request", mixed, [converter], incomplete),
+            ("missing file count", "pull_request", {"number": 123, "user": dependabot["user"]}, [pom], incomplete),
+            ("empty file list", "pull_request", dependabot, [], incomplete),
+            ("file listing fails", "pull_request", dependabot, None, incomplete),
+            ("missing PR payload", "pull_request", None, [], incomplete),
+            ("manual dispatch", "workflow_dispatch", None, [], (True, True, True, False, False)),
+            ("push to main", "push", None, [], (True, True, False, False, False)),
         ]
         for path in ("quick-start.sh", "tests/quick-start-test.sh", "monitoring/grafana/asset.yml",
                      ".github/workflows/run_tests.yml"):
-            cases.append((path, "pull_request", dependabot, [{"filename": path}], True, False))
-        for name, event, pr, files, macos, release in cases:
+            cases.append((path, "pull_request", dependabot, [{"filename": path}], (True, True, True, False, False)))
+        for name, event, pr, files, expected in cases:
             with self.subTest(case=name):
                 result = subprocess.run(
                     ["node", "-e", program], text=True, capture_output=True,
                     input=json.dumps({"eventName": event, "pr": pr, "files": files}),
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
+                backend, linux, macos, converter_required, release = expected
                 self.assertEqual(json.loads(result.stdout), {
+                    "backend-required": str(backend).lower(),
+                    "quick-start-required": str(linux).lower(),
                     "macos-required": str(macos).lower(),
+                    "converter-required": str(converter_required).lower(),
                     "release-only": str(release).lower(),
                 })
 
-    def test_automerge_accepts_only_success_or_an_intentional_macos_skip(self):
+    def test_converter_prs_share_the_required_status(self):
+        converter = job("converter")
+        self.assertIn("needs: classify", converter)
+        self.assertIn("if: needs.classify.outputs.converter-required == 'true'", converter)
+        self.assertIn("uses: ./.github/workflows/kannel-converter-tests.yml", converter)
+        reusable = (WORKFLOW.parent / "kannel-converter-tests.yml").read_text(encoding="utf-8")
+        self.assertIn("  workflow_call:\n", reusable)
+        self.assertIn("  workflow_dispatch:\n", reusable)
+        self.assertIn("branches: [main]", reusable)
+        self.assertNotIn("  pull_request:\n", reusable)
+        self.assertNotIn("  tests:\n", reusable)
+        self.assertIn("run: npm run check", reusable)
+        self.assertIn("run: npm run test:e2e", reusable)
+
+        tests = job("tests")
+        self.assertIn("needs: [classify, backend, quick-start, quick-start-macos, converter]", tests)
+        self.assertIn("if: always()", tests)
+        for env, dependency, output in (
+            ("BACKEND", "backend", "backend"),
+            ("QUICK_START", "quick-start", "quick-start"),
+            ("MACOS", "quick-start-macos", "macos"),
+            ("CONVERTER", "converter", "converter"),
+        ):
+            self.assertIn(f"{env}_REQUIRED: ${{{{ needs.classify.outputs.{output}-required }}}}", tests)
+            self.assertIn(f"{env}_RESULT: ${{{{ needs.{dependency}.result }}}}", tests)
+
         automerge = job("automerge-dependabot")
-        self.assertIn("needs: [classify, quick-start, quick-start-macos, tests]", automerge)
-        condition = automerge.split("if: >-\n", 1)[1].split("\n    runs-on:", 1)[0]
-        self.assertEqual(" ".join(condition.split()), (
-            "!cancelled() && github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && "
-            "needs.quick-start.result == 'success' && needs.tests.result == 'success' && "
-            "(needs.quick-start-macos.result == 'success' || "
-            "(needs.quick-start-macos.result == 'skipped' && needs.classify.outputs.macos-required == 'false'))"
-        ))
+        self.assertIn("needs: tests", automerge)
+        self.assertIn("if: success() && github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'",
+                      automerge)
+
+    @unittest.skipUnless(os.name == "posix", "Execute the actual Actions bash script on POSIX")
+    def test_required_status_rejects_failures_and_unexpected_skips(self):
+        script = textwrap.dedent(job("tests").split("run: |\n", 1)[1])
+        required_jobs = {
+            "converter only": ("CONVERTER",),
+            "backend only": ("BACKEND", "QUICK_START"),
+            "all jobs": ("BACKEND", "QUICK_START", "MACOS", "CONVERTER"),
+        }
+        for route, required in required_jobs.items():
+            env = {**os.environ, "CLASSIFY_RESULT": "success"}
+            for name in ("BACKEND", "QUICK_START", "MACOS", "CONVERTER"):
+                env[f"{name}_REQUIRED"] = "true" if name in required else "false"
+                env[f"{name}_RESULT"] = "success" if name in required else "skipped"
+            cases = [({}, 0), ({"CLASSIFY_RESULT": "failure"}, 1)]
+            for name in required:
+                cases.extend(({f"{name}_RESULT": outcome}, 1) for outcome in ("failure", "cancelled", "skipped"))
+                cases.append(({f"{name}_REQUIRED": ""}, 1))
+            for overrides, expected in cases:
+                with self.subTest(route=route, overrides=overrides):
+                    result = subprocess.run(["bash", "-e", "-c", script], env={**env, **overrides},
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_scenario_reporting_is_advisory_and_uses_existing_artifact(self):
         smoke = step("Test packaged DLR modes and default memory capacity on JVM")
