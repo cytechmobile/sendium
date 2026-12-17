@@ -11,6 +11,7 @@ import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.queue.InMemoryQueueProvider;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.storage.OutboundStorageException;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import jakarta.annotation.security.PermitAll;
 import jakarta.enterprise.inject.Instance;
@@ -38,6 +39,8 @@ import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 @Path("/sendsms")
 @Tag(name = "sendsms", description = "Operations for sending SMS messages via a Kannel-compatible HTTP interface")
@@ -267,7 +270,8 @@ public class KannelResource {
                 acceptedMessageId = accepted.value().toString();
             }
             if (MessageTrace.shouldLog(configurationHandler, MessageTrace.EVENT_ACCEPTED)) {
-                logger.info("submitMessage|accepted|ingress:http|{}", MessageTrace.identifiers(msg));
+                ApplicationLog.write(logger.atInfo(), "submitMessage", MessageTrace.Status.ACCEPTED,
+                        MessageTrace.fields(msg, field("ingress", "http")));
             }
 
             return Response.status(Response.Status.ACCEPTED)

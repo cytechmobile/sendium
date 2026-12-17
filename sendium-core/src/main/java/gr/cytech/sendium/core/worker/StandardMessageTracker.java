@@ -3,6 +3,7 @@ package gr.cytech.sendium.core.worker;
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import gr.cytech.sendium.util.SecurityUtils;
 import gr.cytech.sendium.util.SensitiveLogSanitizer;
@@ -14,6 +15,8 @@ import java.util.HashMap;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public class StandardMessageTracker implements Tracker<StandardMessage> {
 
@@ -70,8 +73,8 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
                         logger.error("linkProviderMessage|error|gatewayMsgId:{}|providerMessageId:{}",
                                 MessageTrace.value(gatewayMessageId), MessageTrace.value(providerMessageId), failure);
                     } else if (MessageTrace.shouldLog(outWorker.getConfigurationProvider(), MessageTrace.EVENT_PROVIDER_LINKED)) {
-                        logger.info("linkProviderMessage|success|providerMessageId:{}|gatewayMsgId:{}",
-                                MessageTrace.value(providerMessageId), MessageTrace.value(gatewayMessageId));
+                        ApplicationLog.write(logger.atInfo(), "linkProviderMessage", ApplicationLog.Status.SUCCESS,
+                                field("providerMessageId", providerMessageId), field("gatewayMsgId", gatewayMessageId));
                     }
                 });
         return 1;
@@ -93,8 +96,8 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
                 .recordProviderAcceptedAsync(state.get(), providerName, providerMessageId)
                 .thenAccept(ignored -> {
                     if (MessageTrace.shouldLog(outWorker.getConfigurationProvider(), MessageTrace.EVENT_PROVIDER_LINKED)) {
-                        logger.info("linkProviderMessage|success|providerMessageId:{}|gatewayMsgId:{}",
-                                MessageTrace.value(providerMessageId), MessageTrace.value(gatewayMessageId));
+                        ApplicationLog.write(logger.atInfo(), "linkProviderMessage", ApplicationLog.Status.SUCCESS,
+                                field("providerMessageId", providerMessageId), field("gatewayMsgId", gatewayMessageId));
                     }
                 });
     }
