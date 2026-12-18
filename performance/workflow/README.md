@@ -28,8 +28,8 @@ allows 25 top-level dispatch inputs (checked 2026-10-16). The form exposes 14 in
 | `benchmark_target` | `sendium` | `sendium` or `kannel`; one target per dispatch |
 | `application_runtime` | `jvm` | Sendium: `jvm` or `native`; leave `jvm` for Kannel, which uses its C runtime |
 | `application_branch` | blank | Sendium branch to resolve to an exact application SHA; blank uses the dispatch branch. Controller remains on the default branch. |
-| `storage_profile` | `memory/memory/memory` | Sendium pending/selected/routed: `memory/memory/memory`, `file/memory/memory`, `file/file/memory`, `file/memory/file`, or `file/file/file`. Leave the default for Kannel. |
-| `dlr_storage` | `postgresql` | Sendium DLR storage: `postgresql`, `file` or `memory`. Leave the default for Kannel. |
+| `storage_profile` | `memory/memory/memory` | For Accepted applications, `accepted-memory` or `accepted-postgresql`. For legacy pending/selected/routed applications, `memory/memory/memory`, `file/memory/memory`, `file/file/memory`, `file/memory/file`, or `file/file/file`. Leave the default for Kannel. |
+| `dlr_storage` | `postgresql` | Legacy Sendium DLR storage: `postgresql`, `file` or `memory`. Accepted profiles set correlation storage themselves. Leave the default for Kannel. |
 | `ingress_mode` | `http` | Sendium: `http` or `smpp`; Kannel: HTTP only |
 | `sendium_instance_type` | `t4g.small` | Gateway instance type for either target; actual regional/type compatibility is preflight work |
 | `harness_instance_type` | `t4g.small` | Same as above |
@@ -84,6 +84,22 @@ types, invalid durations/delays and non-finite values fail preparation.
 - **Verification:** a fresh unprivileged job verifies every artifact as data. It
   executes neither the selected application nor a downloaded harness. Privileged
   orchestration likewise must not execute those artifacts.
+
+## Comparing Accepted storage
+
+Dispatch from `main` and select the same Accepted application revision for both
+runs via `application_branch`. Confirm the exact application and harness SHAs in
+both preparation summaries before approving AWS execution. Select `accepted-memory`
+once and `accepted-postgresql` once. Keep DLRs enabled and use identical ingress,
+runtime, rate, provider delays and EC2 sizes.
+
+Each profile sets the Accepted queue, all worker queues, and provider correlation
+map to one backend, including the delivery-receipt correlation and forwarding
+workers. The PostgreSQL case uses the
+named outbound datasource on RDS; the memory case provisions no database.
+The benchmark checks the generated storage settings and waits for the running
+app's `standalone-outbound` readiness check to report the selected correlation
+backend before sending traffic. The report includes the effective queue settings.
 
 ## Running Kannel after merge
 

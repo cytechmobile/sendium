@@ -53,7 +53,7 @@ class InputTests(unittest.TestCase):
     def test_full_storage_profiles_cover_runtime_and_ingress_with_memory_defaults(self):
         profiles = ["memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file"]
         field = WORKFLOW["on"]["workflow_dispatch"]["inputs"]["storage_profile"]
-        self.assertEqual(field["options"], profiles)
+        self.assertEqual(field["options"], profiles + ["accepted-memory", "accepted-postgresql"])
         self.assertEqual(field["default"], "memory/memory/memory")
         for runtime in ("jvm", "native"):
             for ingress in ("http", "smpp"):
@@ -66,6 +66,17 @@ class InputTests(unittest.TestCase):
                 request({"storage_profile": profile})
         with self.assertRaises(ValueError):
             request({"storage_profile": "file/file/file", "benchmark_target": "kannel"})
+
+    def test_accepted_profiles_select_all_stores_together(self):
+        for backend in ("memory", "postgresql"):
+            profile = "accepted-" + backend
+            with self.subTest(profile=profile):
+                runtime = request({"storage_profile": profile, "dlr_storage": "file"})["preset"]["runtime"]
+                self.assertEqual(runtime["messageStorageProfile"], profile)
+                self.assertEqual(runtime["dlrStorage"], backend)
+                self.assertNotIn("pendingBackend", runtime)
+                with self.assertRaises(ValueError):
+                    request({"storage_profile": profile, "benchmark_target": "kannel"})
 
     def test_dlr_storage_defaults_to_postgresql_and_accepts_file(self):
         field = WORKFLOW["on"]["workflow_dispatch"]["inputs"]["dlr_storage"]

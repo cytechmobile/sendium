@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "contracts"))
 from jsonschema import Draft202012Validator, ValidationError
 from preset_validation import validate_preset
-from application_runtime import RUNTIMES, runtime_mode, validate_native_build, verify_elf_header, storage_profile, dlr_storage
+from application_runtime import ACCEPTED_PROFILES, RUNTIMES, runtime_mode, validate_native_build, verify_elf_header, storage_profile, dlr_storage
 from kannel_identity import SOURCE as KANNEL_SOURCE, validate_build as validate_kannel_build
 
 
@@ -86,9 +86,13 @@ def normalize(inputs, context, preset):
     profile = inputs.get("storage_profile", storage_profile(result["runtime"]))
     storage_profile({"messageStorageProfile": profile})
     result["runtime"]["messageStorageProfile"] = profile
-    result["runtime"]["pendingBackend"] = profile.split("/")[0]
-    storage_profile(result["runtime"])
-    result["runtime"]["dlrStorage"] = inputs.get("dlr_storage", dlr_storage(result["runtime"]))
+    accepted = ACCEPTED_PROFILES.get(profile)
+    if accepted:
+        result["runtime"].pop("pendingBackend", None)
+        result["runtime"]["dlrStorage"] = accepted
+    else:
+        result["runtime"]["pendingBackend"] = profile.split("/")[0]
+        result["runtime"]["dlrStorage"] = inputs.get("dlr_storage", dlr_storage(result["runtime"]))
     workload = result["workload"]
     for name, field in INPUT_FIELDS.items():
         workload[field] = number(inputs.get(name, workload[field]), integral=name != "offered_rate")
@@ -98,7 +102,7 @@ def normalize(inputs, context, preset):
     require(target in ("sendium", "kannel"), "Unknown benchmark target")
     require(target != "kannel" or (workload["ingressMode"] == "http" and mode == "jvm"),
             "Kannel requires HTTP ingress and cannot select Sendium native runtime")
-    require(target != "kannel" or result["runtime"]["pendingBackend"] == "memory", "Kannel cannot select Sendium file pending storage")
+    require(target != "kannel" or profile == "memory/memory/memory", "Kannel cannot select Sendium queue storage")
     dlr_storage(result["runtime"], target)
     for source in ("sendium", "harness"):
         instance_type = inputs.get(source + "_instance_type", result["aws"]["instanceDefaults"][source])

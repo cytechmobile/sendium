@@ -73,6 +73,43 @@ class BenchmarkConfigGeneratorTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"http,memory", "http,postgresql", "smpp,memory", "smpp,postgresql"})
+    void acceptedProfilesConfigureAllStoresAndKeepDatabaseCredentialsPrivate(String mode, String backend) throws Exception {
+        var fixture = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(
+                Path.of("src/test/resources/deployment.json").toFile());
+        boolean postgres = "postgresql".equals(backend);
+        if (!postgres) { fixture.remove("database"); }
+        var deployment = mapper.treeToValue(fixture, BenchmarkDeployment.class);
+        var files = generator.generate(workload(mode, true), deployment, backend).files();
+        var application = properties(files.get("sendium/config/application.properties"));
+        var workers = properties(files.get("sendium/conf/smsg.properties"));
+        var effective = mapper.readTree(files.get("public/effective-configuration.json"));
+        var environment = mapper.readTree(files.get("sendium/environment.json"));
+        assertEquals(backend, application.getProperty("sendium.message.accepted.backend"));
+        assertEquals(backend, application.getProperty("sendium.message.provider-correlation.backend"));
+        assertEquals(Boolean.toString(postgres), application.getProperty("sendium.message.postgresql.enabled"));
+        for (String worker : java.util.List.of("provider", "smpp", "correlate", "dlrforward", "moforward")) {
+            String key = "outSms.instance." + worker + ".queue.backend";
+            assertEquals(backend, workers.getProperty(key));
+            assertEquals(backend, effective.path("workerProperties").path(key).asText());
+        }
+        assertTrue(files.get("sendium/conf/routingTable.conf").contains("dlrforward:workKind:equals:client_dlr"));
+        assertEquals("accepted-" + backend, effective.path("messageStorageProfile").asText());
+        assertEquals(backend, effective.path("dlrStorage").asText());
+        assertEquals(postgres, effective.path("deployment").has("database"));
+        assertEquals(postgres, application.containsKey("quarkus.datasource.outbound.jdbc.url"));
+        assertFalse(application.containsKey("quarkus.datasource.dlr.jdbc.url"));
+        if (postgres) {
+            assertEquals(deployment.database().password(), environment.path("SENDIUM_OUTBOUND_POSTGRESQL_PASSWORD").asText());
+            assertFalse(effective.path("deployment").path("database").has("password"));
+        } else {
+            assertTrue(environment.isEmpty());
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> generator.generate(workload(mode, true), deployment, postgres ? "memory" : "postgresql"));
+    }
+
+    @ParameterizedTest
     @CsvSource({"http,true", "http,false", "smpp,true", "smpp,false"})
     void generatedBundlesAgreeOnCredentialsRoutingEndpointsAndDlrSemantics(String mode, boolean dlr) throws Exception {
         var deployment = deployment();

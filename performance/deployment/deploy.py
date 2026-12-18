@@ -19,7 +19,7 @@ from check_expiry import verify_expiry
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "contracts"))
 from preset_validation import validate_preset
-from application_runtime import runtime_mode, validate_native_build, storage_profile, dlr_storage
+from application_runtime import ACCEPTED_PROFILES, runtime_mode, validate_native_build, storage_profile, dlr_storage
 from kannel_identity import validate_build
 from jsonschema import Draft202012Validator, ValidationError
 
@@ -327,8 +327,10 @@ def documents(staged, result, instances, timeout):
         result_documents["sendium"]["databaseSecretArn"] = result["DatabaseCredentialsArn"]
     result_documents["sendium"]["applicationRuntime"] = mode
     if target == "sendium":
-        result_documents["sendium"]["pendingBackend"] = storage_profile(preset["runtime"]).split("/")[0]
-        result_documents["sendium"]["messageStorageProfile"] = storage_profile(preset["runtime"])
+        profile = application["messageStorageProfile"]
+        if profile not in ACCEPTED_PROFILES:
+            result_documents["sendium"]["pendingBackend"] = profile.split("/")[0]
+        result_documents["sendium"]["messageStorageProfile"] = profile
         result_documents["sendium"]["dlrStorage"] = dlr_storage(preset["runtime"])
     if target == "kannel":
         result_documents["sendium"].update(benchmarkTarget="kannel", kannelBuild=staged["kannelBuild"], jvmArguments=[])

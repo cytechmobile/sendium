@@ -15,12 +15,12 @@ public final class HarnessMain {
     }
 
     static int run(String[] args) {
-        boolean generate = args.length == 4 && "generate-config".equals(args[0]);
+        boolean generate = (args.length == 4 || args.length == 5) && "generate-config".equals(args[0]);
         boolean benchmark = args.length == 4 && "run".equals(args[0]);
         boolean finalize = args.length == 4 && "finalize-report".equals(args[0]);
         if (!generate && !benchmark && !finalize && (args.length != 2 || !"validate-config".equals(args[0]))) {
             System.err.println("Usage: java -jar harness.jar validate-config <run-config.json>");
-            System.err.println("   or: java -jar harness.jar generate-config <run-config.json> <deployment.json> <new-output-directory>");
+            System.err.println("   or: java -jar harness.jar generate-config <run-config.json> <deployment.json> <new-output-directory> [memory|postgresql]");
             System.err.println("   or: java -jar harness.jar run <harness-config-directory> <execution.json> <new-output-directory>");
             System.err.println("   or: java -jar harness.jar finalize-report <results.json> <resource-inputs.json> <new-output-directory>");
             return 2;
@@ -54,7 +54,7 @@ public final class HarnessMain {
                 }
                 BenchmarkDeployment deployment = reader.readValue(input);
                 BenchmarkConfigGenerator generator = new BenchmarkConfigGenerator();
-                generator.write(Path.of(args[3]), generator.generate(config, deployment));
+                generator.write(Path.of(args[3]), generator.generate(config, deployment, args.length == 5 ? args[4] : null));
                 System.out.println("Generated private runtime bundles and public effective configuration");
             } else { System.out.println(mapper.writeValueAsString(config)); }
             return 0;

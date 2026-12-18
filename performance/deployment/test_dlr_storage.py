@@ -23,9 +23,13 @@ def configured(directory, **document):
     return node
 
 
-def documents(runtime, storage):
+def documents(runtime, storage, profile=None):
     state = native_state() if runtime == "native" else staged()
-    state["preset"]["runtime"]["dlrStorage"] = storage
+    settings = state["preset"]["runtime"]
+    settings["dlrStorage"] = storage
+    if profile is not None:
+        settings.pop("pendingBackend", None)
+        settings["messageStorageProfile"] = profile
     outputs = deployment_outputs()
     if storage in ("file", "memory"):
         outputs = {key: value for key, value in outputs.items() if not key.startswith("Database") and key != "resolvedDatabase"}
@@ -37,6 +41,41 @@ def documents(runtime, storage):
 
 
 class DlrStorageTests(unittest.TestCase):
+    def test_accepted_profiles_pass_one_backend_to_generator_and_provision_only_postgresql(self):
+        for backend in ("memory", "postgresql"):
+            profile = "accepted-" + backend
+            postgres = backend == "postgresql"
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as directory:
+                generated = documents("jvm", backend, profile)
+                document = generated["sendium"]
+                context = generated["harness"]["execution"]["context"]
+                self.assertEqual(context["application"]["messageStorageProfile"], profile)
+                self.assertEqual(context["infrastructure"]["database"]["resourceMetricsRequired"], postgres)
+                self.assertEqual("databaseSecretArn" in document, postgres)
+                self.assertNotIn("pendingBackend", document)
+                aws = MemoryAws()
+                node = Node(document, root=directory, install=directory, aws=aws)
+                node.root.mkdir(parents=True)
+                write(node.root / "runtime.json", {"java": "java"})
+
+                def generate(command, **kwargs):
+                    self.assertEqual(command[-1], backend)
+                    deployment = read(Path(command[5]))
+                    self.assertEqual("database" in deployment, postgres)
+                    if postgres:
+                        self.assertEqual(deployment["database"]["username"], "user")
+                    output = Path(command[6]) / "harness"
+                    output.mkdir(parents=True)
+                    for name in ("runtime-settings.json", "run-config.json", "effective-configuration.json"):
+                        write(output / name, {})
+                    return Mock(returncode=0)
+
+                with patch.object(aws, "call", return_value={"SecretString": '{"username":"user","password":"private"}'}) as call, \
+                     patch("node.subprocess.run", side_effect=generate), \
+                     patch.object(node, "configure_storage", side_effect=AssertionError("Legacy storage must not be configured")):
+                    node.configure()
+                self.assertEqual(call.call_count, int(postgres))
+
     def test_memory_dlr_needs_no_database_or_dlr_directory(self):
         for runtime in ("jvm", "native"):
             for profile in ("memory/memory/memory", "file/file/file"):
