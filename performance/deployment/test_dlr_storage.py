@@ -49,13 +49,13 @@ class DlrStorageTests(unittest.TestCase):
                                      {"provisioned": False, "resourceMetricsRequired": False})
                     node = configured(directory, messageStorageProfile=profile, dlrStorage="memory")
                     environment = read(node.root / "generated/sendium/environment.json")
-                    self.assertEqual(environment["SENDIUM_DLR_STORAGE_BACKEND"], "memory")
-                    self.assertNotIn("SENDIUM_DLR_STORAGE_FILE_PATH", environment)
+                    self.assertEqual(environment["SENDIUM_MESSAGE_PROVIDER_CORRELATION_BACKEND"], "memory")
+                    self.assertEqual("SENDIUM_MESSAGE_FILE_PATH" in environment, profile.startswith("file/"))
                     self.assertFalse((node.root / "dlr").exists())
                     for location in ("public", "harness"):
                         effective = read(node.root / ("generated/" + location + "/effective-configuration.json"))
                         self.assertEqual(effective["dlrStorage"], "memory")
-                        self.assertEqual(effective["applicationProperties"]["sendium.dlr.storage.backend"], "memory")
+                        self.assertEqual(effective["applicationProperties"]["sendium.message.provider-correlation.backend"], "memory")
 
     def test_file_dlr_deployment_records_no_database(self):
         state = staged()
@@ -126,8 +126,8 @@ class DlrStorageTests(unittest.TestCase):
                      patch("node.subprocess.run", side_effect=generate):
                     node.configure()
                 environment = read(node.root / "generated/sendium/environment.json")
-                self.assertEqual(environment["SENDIUM_DLR_STORAGE_BACKEND"], storage)
-                self.assertFalse(any(key.startswith("SENDIUM_DLR_POSTGRESQL_") for key in environment))
+                self.assertEqual(environment["SENDIUM_MESSAGE_PROVIDER_CORRELATION_BACKEND"], storage)
+                self.assertFalse(any(key.startswith("SENDIUM_OUTBOUND_POSTGRESQL_") for key in environment))
                 self.assertTrue(any(key.endswith("effective-configuration.json") for key in aws.uploads))
 
     def test_file_dlr_configures_sendium_environment(self):
@@ -135,12 +135,9 @@ class DlrStorageTests(unittest.TestCase):
             with self.subTest(profile=profile), tempfile.TemporaryDirectory() as directory:
                 node = configured(directory, messageStorageProfile=profile, dlrStorage="file")
                 environment = read(node.root / "generated/sendium/environment.json")
-                self.assertEqual(environment["SENDIUM_DLR_STORAGE_BACKEND"], "file")
-                self.assertEqual(environment["SENDIUM_DLR_STORAGE_FILE_PATH"], str(node.root / "dlr"))
-                self.assertTrue((node.root / "dlr").is_dir())
-                if profile.startswith("file/"):
-                    # Siblings under the node root; Sendium rejects nested or shared directories.
-                    self.assertEqual(environment["SENDIUM_MESSAGE_PENDING_PATH"], str(node.root / "pending"))
+                self.assertEqual(environment["SENDIUM_MESSAGE_PROVIDER_CORRELATION_BACKEND"], "file")
+                self.assertEqual(environment["SENDIUM_MESSAGE_FILE_PATH"], str(node.root / "outbound"))
+                self.assertTrue((node.root / "outbound").is_dir())
 
     def test_file_dlr_is_recorded_in_effective_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -148,7 +145,7 @@ class DlrStorageTests(unittest.TestCase):
             for location in ("public", "harness"):
                 effective = read(node.root / ("generated/" + location + "/effective-configuration.json"))
                 self.assertEqual(effective["dlrStorage"], "file")
-                self.assertEqual(effective["applicationProperties"]["sendium.dlr.storage.backend"], "file")
+                self.assertEqual(effective["applicationProperties"]["sendium.message.provider-correlation.backend"], "file")
                 self.assertNotIn("private", str(effective))
         for runtime in ("jvm", "native"):
             with self.subTest(runtime=runtime):

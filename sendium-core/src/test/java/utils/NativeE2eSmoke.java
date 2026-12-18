@@ -77,7 +77,10 @@ public class NativeE2eSmoke {
     private static final boolean FILE_DLR = DLR_BACKEND.equals("file");
     private static final boolean MEMORY_DLR = DLR_BACKEND.equals("memory");
     private static final boolean DISABLED_DLR = DLR_BACKEND.equals("disabled");
-    private static final ScenarioTiming TIMING = ScenarioTiming.fromEnvironment(DLR_BACKEND);
+    private static final String ACCEPTED_BACKEND = System.getenv().getOrDefault("SENDIUM_E2E_ACCEPTED_STORAGE",
+            System.getenv("SENDIUM_E2E_DLR_BACKEND") == null && !PENDING_RESTART ? "memory" : "");
+    private static final ScenarioTiming TIMING = ScenarioTiming.fromEnvironment(
+            ACCEPTED_BACKEND.isEmpty() ? DLR_BACKEND : ACCEPTED_BACKEND);
 
     static String dlrBackend(String configured, boolean pendingRestart) {
         String backend = configured == null ? "postgresql" : configured;
@@ -123,7 +126,58 @@ public class NativeE2eSmoke {
     }
 
     public static void main(String[] args) throws Exception {
-        TIMING.run("packaged", NativeE2eSmoke::runSmoke);
+        if (ACCEPTED_BACKEND.isEmpty()) {
+            TIMING.run("packaged", NativeE2eSmoke::runSmoke);
+        } else {
+            TIMING.run("packaged", () -> runAcceptedSmoke(ACCEPTED_BACKEND));
+        }
+    }
+
+    private static void runAcceptedSmoke(String backend) throws Exception {
+        require(List.of("memory", "file", "postgresql").contains(backend), "Invalid Accepted smoke backend");
+        String name = "sendium-e2e-accepted-" + UUID.randomUUID().toString().substring(0, 8);
+        Path work = Files.createTempDirectory("sendium-e2e-accepted-");
+        try (var upstream = new UpstreamSmppServer(UPSTREAM_SMPP_PORT);
+             var callbacks = new CallbackServer(1)) {
+            upstream.start();
+            callbacks.start();
+            writeRuntimeConfig(work);
+            Files.writeString(work.resolve("conf/smsg.properties"), """
+
+                    outSms.default.queue.backend = %s
+                    outSms.instance.correlate.enable = true
+                    outSms.instance.correlate.type = dlrcorrelator
+                    outSms.instance.dlrforward.enable = true
+                    outSms.instance.dlrforward.type = forward
+                    """.formatted(backend), StandardOpenOption.APPEND);
+            Path routing = work.resolve("conf/routingTable.conf");
+            Files.writeString(routing, Files.readString(routing).replace("[default]", """
+                    [default]
+                    correlate:workKind:equals:raw_provider_dlr
+                    dlrforward:workKind:equals:client_dlr"""));
+            if ("file".equals(backend)) {
+                Files.createDirectory(work.resolve("outbound"));
+            }
+            startSendiumContainer(name, work, Map.of("SENDIUM_E2E_ACCEPTED_STORAGE", backend));
+            waitForReadiness("standalone-outbound", null);
+            waitForPort("localhost", SENDIUM_SMPP_PORT, TIMEOUT);
+            require(upstream.awaitSessionBound(), "Sendium did not bind to the provider");
+            String gateway = submitHttp(callbacks, "accepted-http", true).body().trim();
+            require(upstream.awaitSubmitCount(1), "HTTP message did not reach provider");
+            require(callbacks.awaitCallbacks(2), "HTTP receipt was not retried");
+            require(callbacks.query(0).contains("id=" + gateway) && callbacks.query(0).contains("status=1") &&
+                    callbacks.query(0).equals(callbacks.query(1)), "Retry changed the client receipt");
+            try (var downstream = new DownstreamSmppClient()) {
+                downstream.start();
+                verifySmppSubmitGetsDeliverSmWithAutomaticReceipt(upstream, downstream);
+            }
+        } catch (Throwable failure) {
+            printDockerLogs(name);
+            throw failure;
+        } finally {
+            stopContainer(name);
+            HTTP.close();
+        }
     }
 
     private static void runSmoke() throws Exception {
@@ -911,7 +965,20 @@ public class NativeE2eSmoke {
                 "-e", "QUARKUS_LOG_LEVEL=INFO",
                 "-e", "LOG_LEVEL=INFO"
         ));
-        if (FILE_DLR) {
+        String acceptedBackend = settings.get("SENDIUM_E2E_ACCEPTED_STORAGE");
+        if (acceptedBackend != null) {
+            command.addAll(List.of("-e", "SENDIUM_MESSAGE_ACCEPTED_BACKEND=" + acceptedBackend,
+                    "-e", "SENDIUM_MESSAGE_PROVIDER_CORRELATION_BACKEND=" + acceptedBackend));
+            if ("file".equals(acceptedBackend)) {
+                command.addAll(List.of("-v", workDir.resolve("outbound").toAbsolutePath() + ":/work/outbound",
+                        "-e", "SENDIUM_MESSAGE_FILE_PATH=/work/outbound"));
+            } else if ("postgresql".equals(acceptedBackend)) {
+                command.addAll(List.of("-e", "SENDIUM_MESSAGE_POSTGRESQL_ENABLED=true",
+                        "-e", "SENDIUM_OUTBOUND_POSTGRESQL_JDBC_URL=" + POSTGRESQL_JDBC_URL,
+                        "-e", "SENDIUM_OUTBOUND_POSTGRESQL_USERNAME=" + POSTGRESQL_USERNAME,
+                        "-e", "SENDIUM_OUTBOUND_POSTGRESQL_PASSWORD=" + POSTGRESQL_PASSWORD));
+            }
+        } else if (FILE_DLR) {
             // No PostgreSQL settings at all: file mode must not need them.
             command.addAll(List.of("-v", containerName + "-dlr:/work/dlr",
                     "-e", "SENDIUM_DLR_STORAGE_BACKEND=file", "-e", "SENDIUM_DLR_STORAGE_FILE_PATH=/work/dlr"));
@@ -924,7 +991,7 @@ public class NativeE2eSmoke {
                     "-e", "SENDIUM_DLR_POSTGRESQL_USERNAME=" + POSTGRESQL_USERNAME,
                     "-e", "SENDIUM_DLR_POSTGRESQL_PASSWORD=" + POSTGRESQL_PASSWORD));
         }
-        if (PENDING_RESTART) {
+        if (acceptedBackend == null && PENDING_RESTART) {
             command.addAll(List.of("-v", containerName + "-pending:/work/spool",
                     "-e", "SENDIUM_MESSAGE_PENDING_BACKEND=file", "-e", "SENDIUM_MESSAGE_PENDING_PATH=/work/spool"));
             String[] stages = STORAGE_PROFILE.split("/");
@@ -1182,21 +1249,25 @@ public class NativeE2eSmoke {
     }
 
     private static void waitForDlrReadiness(String backend) throws Exception {
+        waitForReadiness("sendium-dlr-storage", backend);
+    }
+
+    private static void waitForReadiness(String name, String backend) throws Exception {
         long deadline = System.nanoTime() + TIMEOUT.toNanos();
         while (System.nanoTime() < deadline) {
             try {
                 HttpResponse<String> response = get("/q/health/ready");
                 String body = response.body().replaceAll("\\s", "");
                 if (response.statusCode() == HttpURLConnection.HTTP_OK
-                        && body.contains("\"name\":\"sendium-dlr-storage\"")
-                        && body.contains("\"backend\":\"" + backend + "\"")) {
+                        && body.contains("\"name\":\"" + name + "\"")
+                        && (backend == null || body.contains("\"backend\":\"" + backend + "\""))) {
                     return;
                 }
             } catch (IOException ignored) {
             }
             Thread.sleep(500);
         }
-        throw new IllegalStateException("Timed out waiting for " + backend + "-backed Sendium readiness");
+        throw new IllegalStateException("Timed out waiting for Sendium readiness check: " + name);
     }
 
     private static void awaitSuccessfulStorageOperation(String operation, double countBeforeSubmission) throws Exception {

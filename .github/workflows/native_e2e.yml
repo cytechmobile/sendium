@@ -91,20 +91,8 @@ jobs:
           SENDIUM_DLR_POSTGRESQL_PASSWORD: sendium-test
         run: |
           # Isolate the harness so Maven does not wait on dependency-owned daemon threads after main returns.
-          ./mvnw -B -pl sendium-core -DskipTests test-compile org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
-            -Dexec.classpathScope=test \
-            "-Dexec.executable=$JAVA_HOME/bin/java" \
-            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
-          # File mode passes no PostgreSQL settings to the container and uses a retained DLR volume.
-          SENDIUM_E2E_DLR_BACKEND=file ./mvnw -B -pl sendium-core -DskipTests \
-            org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
-            -Dexec.classpathScope=test \
-            "-Dexec.executable=$JAVA_HOME/bin/java" \
-            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
-          # New modes pass neither DLR database credentials nor a DLR file volume.
-          # Run sequentially because the harness uses fixed HTTP/SMPP ports.
-          for backend in memory disabled; do
-            SENDIUM_E2E_DLR_BACKEND="$backend" ./mvnw -B -pl sendium-core -DskipTests test-compile \
+          for backend in memory file postgresql; do
+            SENDIUM_E2E_ACCEPTED_STORAGE="$backend" ./mvnw -B -pl sendium-core -DskipTests test-compile \
               org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
               -Dexec.classpathScope=test \
               "-Dexec.executable=$JAVA_HOME/bin/java" \
@@ -177,7 +165,7 @@ jobs:
             --input "$RUNNER_TEMP/native-scenarios.tsv" \
             --output "$RUNNER_TEMP/native-timing" \
             --expected-backend postgresql --expected-backend file \
-            --expected-backend memory --expected-backend disabled
+            --expected-backend memory
 
       - name: Upload native timing artifacts
         if: always()

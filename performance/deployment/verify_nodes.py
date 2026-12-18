@@ -146,7 +146,7 @@ def main():
                     sendium_thread.join(timeout=90)
                     assert not sendium_thread.is_alive()
                     if pending_backend == "file":
-                        assert (sendium.root / "pending/owner.lock").is_file(), "Application did not open the configured file spool"
+                        assert (sendium.root / "outbound/accepted.db").is_file(), "Application did not open the configured Accepted file"
                 output = aws.directory / "bucket" / prefix / "outputs"
                 published = [path for path in output.rglob("*") if path.is_file()]
                 if run_application:

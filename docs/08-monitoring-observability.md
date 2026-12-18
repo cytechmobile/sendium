@@ -22,17 +22,23 @@ The endpoint exposes Quarkus, JVM, HTTP server, and Micrometer runtime metrics. 
 
 ## SMS Operations Metrics
 
-Sendium provides basic live operational metrics for [#383](https://github.com/cytechmobile/sendium/issues/383): HTTP/SMPP admissions, Pending/Selected/Routed occupancy, coordinated provider requests, receipt events and optional bounded PostgreSQL receipt snapshots. These are useful built-in monitoring signals, not a reporting platform or durable message ledger. Existing runtime and DLR storage-operation metrics remain available.
+For the standalone Accepted pipeline, watch increases in
+`sendium_outbound_worker_handoff_rejected_total`: the dispatcher found a worker but its queue
+did not accept the already-polled item. Use the corresponding application log for the worker and
+message ID. `/q/health/ready` includes `standalone-outbound` for the dispatcher.
 
-### Start With Six Operator Questions
+Sendium provides live metrics for HTTP/SMPP admissions, provider requests, outbound handoff
+rejections and client receipt returns. Installations that configure managed DLR persistence can
+also collect committed receipt outcomes and bounded storage snapshots.
 
-For ready-made **SMS Operations** and **Application Health** dashboards with Docker Compose provisioning, see [`monitoring/README.md`](../monitoring/README.md). The compact SMS overview focuses on incoming acceptance/account traffic, provider-part load and response problems, retained backlog and receipt progress, not billing reports. Total cards use raw since-start counters; rate charts follow the selected period. The detailed manual queries below remain available for deeper diagnostics and existing monitoring installations.
+### Operator Panels
 
-After configuring Prometheus and adding its data source to Grafana below, create time-series panels using the queries in [Example Panels](#example-panels). Start with traffic, Pending, Selected/Routed, provider activity and receipt progress; no custom administration UI or dashboard provisioning is required.
+For ready-made **SMS Operations** and **Application Health** dashboards with Docker Compose provisioning, see [`monitoring/README.md`](../monitoring/README.md). Total cards use raw since-start counters; rate charts follow the selected period.
+
+After configuring Prometheus and adding its data source to Grafana below, create time-series panels using the queries in [Example Panels](#example-panels). Start with submissions, handoff rejections, and provider activity.
 
 - Give gauges a count unit and rates a per-second unit; do not label provider request counts as unique customer messages.
-- Use separate series/legends for `ingress`, `state`, `destination`, `provider` or `channel`, as applicable.
-- Keep Pending separate from Selected/Routed. The same sources remain owned across those stages; they are not three independent queues to add together.
+- Use separate series or legends for `ingress`, `state`, `provider` or `channel`, as applicable.
 - Show unavailable snapshots as **No data/unavailable**, not zero. Pair receipt occupancy with its collection-availability panel.
 - Treat the sample alerts as optional starting points. Tune thresholds for your configured capacities, normal traffic and expected provider/receipt delays.
 
@@ -40,7 +46,7 @@ After configuring Prometheus and adding its data source to Grafana below, create
 
 `sendium_sms_submissions_total{ingress="http",result="accepted|rejected"}` counts one response decision for each `GET /sendsms` or `POST /api/v1/messages` handled by the REST layer. HTTP 202 is accepted; all other response statuses are rejected, including authentication, validation, unsupported media and capacity failures. Optional trailing slashes are recognized. Both APIs share the same counter and label values; no account, URL or error details become labels.
 
-Counting happens once in a response filter, not in each authentication/resource/error path. It measures HTTP submission decisions, not delivery or a durable count of source records. It includes the existing legacy Kannel enqueue path when embedded without an outbound coordinator. Other routes, unsupported methods (including native GET), OPTIONS and metrics scrapes are excluded. Requests rejected before reaching the REST layer, such as HTTP-server-level limits or connection failures, are not observable here. An accepted source whose HTTP response is never processed by the filter can be missing from this counter; it is not a message ledger.
+Counting happens once in a response filter, including for embedded Kannel submissions to the router queue. Other routes, unsupported methods (including native GET), OPTIONS and metrics scrapes are excluded. Requests rejected before reaching the REST layer and responses never processed by the filter can be missing from this counter.
 
 The counter remains active when `sendium.metrics.storage.enabled=false`.
 
@@ -54,7 +60,7 @@ rate(sendium_sms_submissions_total{ingress="http",result="rejected"}[5m])
 
 ### Implemented SMPP Admission Counter
 
-`sendium_sms_submissions_total{ingress="smpp",result="accepted|rejected"}` counts `submit_sm_resp` decisions after successful enqueue to the worker's response executor. `STATUS_OK` is accepted; all other statuses are rejected. This shared boundary includes validation/processor failures, before-insert filter drops, stopped-worker rejection and Pending admission failure. It also includes legacy embedded admission without the coordinator. A newly admitted duplicate multipart ordinal counts as another accepted submission/source; reassembly, publication, cleanup and provider retries do not create new admission responses.
+`sendium_sms_submissions_total{ingress="smpp",result="accepted|rejected"}` counts `submit_sm_resp` decisions after successful enqueue to the worker's response executor. `STATUS_OK` is accepted; all other statuses are rejected. This includes validation and processor failures, before-insert filter drops, stopped workers and rejected Accepted offers. Embedded queue admission uses the same metric. Each acknowledged client submission counts once; internal reassembly and provider retries do not create admission responses.
 
 Bind/authentication exchanges, enquire-link, unbind, deliver_sm receipts and generic nacks are not SMS admission decisions. Frames that cannot be decoded into handled submissions, and response-enqueue failures, are not counted. A counted response can subsequently fail transmission: the metric measures the server decision, not receipt of the acknowledgement by the client. Like the HTTP counter, it is not an exact durable ledger of source records.
 
@@ -68,48 +74,23 @@ rate(sendium_sms_submissions_total{ingress="smpp",result="accepted"}[5m])
 sum(rate(sendium_sms_submissions_total{result="accepted"}[5m]))
 ```
 
-### Implemented Pending And Selected Gauges
+### Provider Request Metrics
 
-The standalone memory pipeline exposes `sendium_sms_pending_sources{backend="memory"}` and `sendium_sms_selected_work{state="waiting|routing|retained"}`. Each reads maintained store sizes under the existing store lock, without enumerating records or maintaining another per-message index. Values are live rather than periodic snapshots; separate series can be read across concurrent transitions and are not an atomic cross-store snapshot.
+For standalone SMPP provider requests, the implemented families are:
 
-The standalone application always binds the memory Pending/Selected/Routed gauges. `sendium.metrics.storage.enabled` controls only PostgreSQL receipt snapshots, not these lightweight memory counts. Before a store is ready or after it closes, registered gauges return NaN rather than implying a healthy empty store. Embedding applications opt in explicitly with the memory stores' `bindMetrics(MeterRegistry)` methods, once per store/registry ownership lifetime. Importing the core library does not register these metrics automatically.
-
-Only `waiting + routing` represents unassigned Selected capacity. A terminal discard stays counted as taken routing work until Selected completion; the memory store does not record a separate discard phase. `retained` means destination-recorded bookkeeping only. Pending remains occupied until source completion, even after routing; Selected bookkeeping can outlive source deletion during partial cleanup.
-
-### Implemented Routed And Provider Request Metrics
-
-`sendium_sms_routed_work{destination="<configured worker>",state="waiting|active|terminal"}` tracks retained logical selections. Waiting ends when work is taken for Dispatch, not necessarily when a network request is sent. Active includes preparation queues, rate waits, replacement attempts and required handoffs. Terminal begins when Routed completion succeeds and ends only when forget succeeds. Successful source deletion alone does not release Routed capacity. Counts are maintained at store transitions, and scrapes do not enumerate work. Destination series are created on first assignment and remain zero after drain; closed stores return NaN. The storage metrics off switch omits these gauges. Programmatic memory Routed stores must bind metrics once before opening.
-
-For coordinated SMPP provider requests, the implemented families are:
-
-- `sendium_sms_provider_attempts_total{provider,kind="initial|retry"}`: one send-boundary invocation per provider SMS part. Replacement work is marked explicitly by the dispatcher, including replacements sent to a different provider; do not infer it from source admission or mutable message retry counters.
+- `sendium_sms_provider_attempts_total{provider,kind="initial|retry"}`: one send-boundary invocation per provider SMS part. An attempt picked up after re-offering the part to Accepted is marked as a retry.
 - `sendium_sms_provider_in_flight{provider}`: started requests without a claimed response/timeout/local failure. Requests generated but never sent, including unsent multipart parts after a first-send failure, do not occupy this gauge.
 - `sendium_sms_provider_response_seconds_count{provider,result}` and `sendium_sms_provider_response_seconds_sum{provider,result}`: count and total latency for the first result. Results are `accepted`, `rejected`, `timeout`, `transport_error`, and `protocol_error`. The timer also exposes its implementation's standard maximum series; histogram buckets are not enabled here.
 
 Timing starts immediately before the coordinated send-boundary invocation, after rate limiting and worker preparation. It includes handler/session selection and any time waiting within the send call, not just network round-trip time. Expiry callbacks and synchronous SMPP timeout exceptions are `timeout`; non-submit responses or recoverable malformed responses are `protocol_error`. A genuine negative submit response is `rejected`. These classifications do not change the existing failure/retry policy.
-
-Routed occupancy keeps the parent's originally recorded `destination`. Provider request metrics use the actual sending worker's `provider` identity, including when routing chooses a different worker for a replacement attempt. A retry does not transfer the parent record or create another Pending source.
-
-For one single-source assigned selection, interrupted completion has these occupancies. These are overlapping ownership counts, not separate messages:
-
-| Completion waiting/failure boundary | Pending sources | Selected retained | Routed active | Routed terminal |
-| :--- | ---: | ---: | ---: | ---: |
-| Required handoff pending, failed or cancelled | 1 | 1 | 1 | 0 |
-| Handoff accepted, Routed completion fails | 1 | 1 | 1 | 0 |
-| Routed completed, Pending deletion fails | 1 | 1 | 0 | 1 |
-| Pending deleted, Selected cleanup fails | 0 | 1 | 0 | 1 |
-| Selected removed, Routed forget fails | 0 | 0 | 0 | 1 |
-| All cleanup succeeds | 0 | 0 | 0 | 0 |
-
-Thus zero Pending does not prove all cleanup is finished. Persistent Selected bookkeeping or terminal Routed occupancy warrants checking retained cleanup failures. Cleanup-only retry finishes remaining steps without sending again or increasing provider attempt/response counts. Terminal routing discards have no Routed record; they remain in Selected `routing` until Selected completion, including during a failed handoff or cleanup retry.
 
 The existing per-part response claim prevents repeated callbacks from decrementing in-flight or counting/timing an outcome twice. Release and timing happen before tracking/storage handoffs. Retrying a failed handoff adds neither a provider request nor another response measurement. A transport send failure counts an attempt even when it is uncertain whether any bytes reached the provider. Provider acceptance is still not handset delivery.
 
 Provider series are created on first send. CDI-managed workers share a meter holder by configured full worker name, preserving in-flight state across worker replacement in the same application. Programmatic workers opt in before startup with `bindProviderMetrics(ProviderRequestMetrics)` and share one holder per registry. The existing overloads treat direct embedded submissions as initial attempts; callers scheduling replacements can use the overload with the explicit retry flag. There are no per-message metrics indexes. These request metrics currently cover the coordinated standalone provider path, not the legacy worker `doMessage` path. They remain active when storage-state metrics are disabled.
 
 ```promql
-# Waiting logical Routed work per configured destination.
-sum by (destination) (sendium_sms_routed_work{state="waiting"})
+# Worker queues rejecting already-polled Accepted items.
+rate(sendium_outbound_worker_handoff_rejected_total[5m])
 
 # Retry provider requests per second (not unique accepted sources).
 sum by (provider) (rate(sendium_sms_provider_attempts_total{kind="retry"}[5m]))
@@ -122,33 +103,6 @@ sum by (provider) (rate(sendium_sms_provider_response_seconds_sum[5m]))
 /
 sum by (provider) (rate(sendium_sms_provider_response_seconds_count[5m]))
 ```
-
-### File-Backed Outbound Storage
-
-File stages use `sendium.sms.storage.operation` timers (Prometheus
-`sendium_sms_storage_operation_seconds_count` / `_sum`) with only `backend`, `operation`, `outcome`
-and `reason` labels. Selected operations use `selected_*`; routed operations use `routed_*`, including
-record, take, release, complete and forget. There are no message/source/work IDs, account IDs or paths
-in these labels. Operation counts are activity, not durable backlog counts.
-
-The memory occupancy gauges above do **not** enumerate file-backed selected/routed records. Missing
-memory series after enabling a file backend are not evidence of zero backlog. A hybrid profile can
-still expose its memory-stage gauges. Pair file operation errors with `sendium-sms-storage` readiness,
-startup recovery diagnostics and disk byte/inode/permission monitoring. Zero accepted sources alone
-does not prove that terminal routed cleanup finished.
-
-```promql
-# File-stage operation failures per second.
-sum by (operation, reason) (
-  rate(sendium_sms_storage_operation_seconds_count{backend="file",outcome="error"}[5m])
-)
-```
-
-Readiness stays DOWN until storage validation, downstream ownership reconciliation and startup terminal
-cleanup finish. Readiness being UP does not mean the backlog is empty or every recorded destination
-has an available worker. A removed destination can retain work/capacity without making storage corrupt.
-Use the [file-storage operations guide](16-filesystem-pending-storage.md#bounds-and-capacity)
-for capacity interpretation and recovery; do not delete records to silence an alert.
 
 ### Implemented Receipt Event Counters
 
@@ -163,7 +117,10 @@ for capacity interpretation and recovery; do not delete records to silence an al
 
 An SMPP multipart receipt return counts once per logical batch attempt, not once per part. A partially sent batch that fails counts one failure. Generating or queueing parts alone does not establish a send attempt. HTTP and SMPP successes are counted before persistent completion cleanup: a successful external delivery followed by a storage failure remains a success measurement, not a failed return. A later actual resend is another attempt, potentially another success. These are process-local activity counters, not exactly-once customer totals or evidence that pending state was successfully removed.
 
-Receipt counters are independent of `sendium.metrics.storage.enabled`. They cover the existing managed PostgreSQL receipt lifecycle and HTTP/SMPP return paths; raw storage implementations used directly outside the managed boundary do not automatically emit outcome counters. CDI binds transport meters automatically. Programmatic HTTP forwarders opt in with `bindMetrics(MeterRegistry)` and SMPP server workers with `bindReceiptMetrics(MeterRegistry)` before startup. New backends must preserve the committed-transition boundary rather than count incoming receipt packets.
+Receipt counters are independent of `sendium.metrics.storage.enabled`. Return-attempt counters
+cover the standalone forwarder and the managed HTTP/SMPP delivery paths. The committed-outcome
+counter belongs to managed DLR processing. Programmatic managed HTTP forwarders and SMPP server
+workers opt in with `bindMetrics(MeterRegistry)` and `bindReceiptMetrics(MeterRegistry)` respectively.
 
 ```promql
 # Final tracked receipt results per second by provider and outcome.
@@ -175,36 +132,26 @@ sum by (channel) (rate(sendium_dlr_return_attempts_total{result="failure"}[5m]))
 
 ### Units And Counting Boundaries
 
-Terminology follows [Outbound Message Storage](14-outbound-storage.md): **Pending, Selected, and Routed are stores**; Dispatch, Handoff, and Cleanup are processing phases, not additional stores.
-
-An **accepted source** is one retained ingress message or multipart part, including a newly admitted source whose multipart ordinal duplicates an existing ordinal. A **selection** is logical routing work, potentially aggregating several sources. A **provider attempt** is one submission request for one provider SMS part, including repeated requests on retry. A **receipt outcome** is a committed final correlation-state transition, not a unique customer message or an incoming receipt packet.
-
-Pending includes sources retained during routing, provider execution, required handoffs, and some cleanup steps. **Do not add Pending to later-stage gauges.** Source counts, selection counts, and provider-part attempt counts are different units, especially for multipart SMS. Provider acceptance is not handset delivery.
+See [Outbound Message Storage](14-outbound-storage.md) for dispatch and recovery behavior. Each accepted submission is one HTTP message or one SMPP part. A provider attempt is one request per provider SMS part, including retries. Managed DLR outcome counters record committed receipt transitions.
 
 The following names use Prometheus exposition spelling. Micrometer counter and timer names must map to these names without manually duplicating its `_total`, `_seconds_count`, or `_seconds_sum` suffixes.
 
 ### Minimal Operator Catalog
 
-Each metric answers an operator question and suggests an action. The catalog is limited to these six questions:
+Each metric answers an operator question and suggests an action:
 
 | Operator question | Measurements | Action when unhealthy |
 | :--- | :--- | :--- |
 | Are submissions accepted or rejected? | Submissions by ingress and result | Investigate ingress failures or capacity pressure. |
-| Is unfinished work growing? | Pending sources | Locate downstream bottlenecks; remember that Pending overlaps later stages. |
-| Is routing stuck? | Selected work by state | Check routing rules and processor progress. |
-| Is sending falling behind? | Routed work by state and destination | Check paused workers, provider connectivity, sending capacity, or retained cleanup. |
+| Did a worker reject routed work? | Rejected worker handoffs | Check the worker and queue reported in the dispatch log. |
 | Is a provider slow or rejecting traffic? | Request attempts, in-flight requests, response timer by result | Investigate provider health or adjust routing; distinguish retries from new work. |
 | Are receipts progressing? | Stored receipt states, final outcomes, client-return results | Investigate missing provider receipts or failing HTTP/SMPP returns. |
 
-There are no dedicated counters for multipart duplicates, suppressed callbacks or retention deletions, and no separate Handoff/Cleanup metric families. Their semantics still matter for correctness, but they do not automatically justify another graph. Storage state and retained stage occupancy expose backlog; existing logs support deeper diagnosis. The documented states do not provide separate handoff/cleanup queue totals.
-
 | Metric | Purpose / operator action | Type / labels | Counting boundary |
 | :--- | :--- | :--- | :--- |
-| `sendium_sms_submissions_total` | See accepted/rejected traffic per protocol; investigate ingress failures or capacity pressure. | Counter; `ingress`, `result` | One classified SMS submission decision at HTTP/SMPP ingress: `accepted` or `rejected`. Newly admitted duplicate multipart ordinals count as accepted sources and consume Pending capacity. Internal retries are not submissions. |
-| `sendium_sms_pending_sources` | Detect growing unfinished work and admission-capacity pressure; locate downstream bottlenecks. | Gauge; `backend` | Unique retained accepted sources; increment only on new admission and release only on successful source deletion. Includes held/incomplete multipart sources and sources in later stages. |
-| `sendium_sms_selected_work` | Detect stalled routing or retained selection bookkeeping; check routing rules, processor progress, or cleanup. | Gauge; `state` | Retained Selected records: `waiting` for routing, `routing` while taken and unassigned (including a discard awaiting completion), or `retained` after marking the destination recorded while bookkeeping awaits cleanup. Only waiting plus routing occupies unassigned Selected capacity. Taking does not free that capacity; successful destination recording/retirement does. Remove retained occupancy only after successful Selected completion. Partial publication must not create a second selection. |
+| `sendium_sms_submissions_total` | See accepted/rejected traffic per protocol; investigate ingress failures or capacity pressure. | Counter; `ingress`, `result` | One classified SMS submission decision at HTTP/SMPP ingress. Internal retries are not submissions. |
+| `sendium_outbound_worker_handoff_rejected_total` | Detect a routed item that a worker queue did not accept. | Counter | Once per failed worker offer. Routing misses are excluded. |
 | `sendium_sms_account_submissions_total` | Compare accepted ingress traffic by authenticated account. | Counter; `accountId`, `ingress` | Accepted submissions only; shared credential accounts aggregate. Missing configured accountId is omitted. Not per-account provider/receipt tracking. |
-| `sendium_sms_routed_work` | Locate destination backlogs; check paused workers, sending capacity, provider progress, or cleanup. | Gauge; `destination`, `state` | All retained Routed records: `waiting` before destination take, `active` after take until routed work is marked terminal, or `terminal` until forget succeeds. Returning unfinished work restores waiting. Active includes Dispatch, provider outcomes, retries, and Handoff; it is not the number of network requests awaiting responses. Terminal records still consume Routed capacity during Cleanup. |
 | `sendium_sms_provider_attempts_total` | Graph provider traffic and retry load; investigate rising retries or lost sending progress. | Counter; `provider`, `kind` | One actual invocation of the provider request-send boundary per SMS part, with `kind=initial` or `retry`. Requests generated but never passed to sending are excluded. Includes invocations ending in transport failure, not proof the provider received them. Retry scheduling or handoff retry alone does not increment this counter. |
 | `sendium_sms_provider_in_flight` | Identify accumulating unanswered requests; check provider connectivity and response progress. | Gauge; `provider` | Attempt started but not yet completed by its first response, timeout, or local failure. Release before required handoff processing, not at submission-chain completion. |
 | `sendium_sms_provider_response_seconds` | See slow, rejecting, or timing-out providers; investigate their health or adjust routing. | Timer; `provider`, `result` | Attempt start through first response/timeout/failure; `result=accepted`, `rejected`, `timeout`, `transport_error`, or `protocol_error`. Excludes later storage/handoff latency. Its `_count` series supplies outcome counts, avoiding a separate completion counter; `_sum` supplies total elapsed seconds. Synthetic failures are not provider rejections. |
@@ -220,11 +167,9 @@ Suppressed callbacks are not successful client returns. Retention removal is not
 
 ### Idempotency, Restart, And Labels
 
-- Admission counters describe ingress decisions; Pending describes distinct stored sources. Every newly admitted client submission has its own source handle, including duplicate multipart ordinals. For A=part1, B=part1, C=part2 and D=part3, four accepted submissions occupy four Pending slots; A+C+D form one aggregate while B's handle remains retained with the group. All four handles complete together. Only an internal retry of the same retained source ID avoids another admission/slot. Repeated completion callbacks do not create admissions. Aggregation creates no new sources, and group timeout releases received original parts with their duplicate handles for processing rather than declaring delivery failure.
-- Update occupancy inside the owner of the successful state transition. A decorator which only observes method return/exception is insufficient where partial publication is possible. Duplicate response handling must pass the existing response-claim guard before recording completion or releasing in-flight occupancy.
+- Duplicate response handling passes the response-claim guard before recording completion or releasing in-flight occupancy.
 - Final receipt counters increment after a committed state transition, not before commit or on every receipt packet. Rollback/deadlock retry and duplicate/unknown receipts do not produce another outcome. Multipart outcomes follow the implemented correlation/aggregation boundary; they must not be advertised as unique customer totals.
-- Runtime counters reset on process restart; Prometheus `rate()`/`increase()` handle counter resets but cannot reconstruct events lost between scrapes. These metrics are not an exactly-once ledger. Memory occupancy follows the lifetime of memory work and has no restart durability guarantee.
-- Future durable backends initialize occupancy from recovered state without replaying admissions, submissions, or outcomes into event counters. Recovery and cross-store reconciliation must not count retained ownership twice.
+- Runtime counters reset on process restart; Prometheus `rate()`/`increase()` handle counter resets but cannot reconstruct events lost between scrapes.
 - `ingress` is `http` or `smpp`; `channel` is `http` or `smpp`. Backend identity and configured provider/destination identities must be bounded by deployment configuration, not derived from request data. Only the separate account-traffic counter exposes authenticated `accountId`. Enum labels use only the values defined here.
 - Never label metrics with gateway/provider message IDs, phone numbers, payloads, callback URLs, arbitrary exception text, or error codes received from external systems. Adding or redefining a common label/state requires a contract review.
 
@@ -298,10 +243,7 @@ These queries assume the scrape job is named `sendium` as in the configuration b
 | :--- | :--- | :--- |
 | Accepted and rejected traffic | `sum by (ingress, result) (rate(sendium_sms_submissions_total{job="sendium"}[5m]))` | Submissions/second, separated by HTTP/SMPP and result. |
 | Observed submissions in the last hour | `sum by (ingress, result) (increase(sendium_sms_submissions_total{job="sendium"}[1h]))` | Estimated observed decisions, not an exact ledger or billing total. |
-| Pending retained sources | `sendium_sms_pending_sources{job="sendium"}` | Sources per instance, including held parts and later-stage work. |
-| Pending growth/drain trend | `delta(sendium_sms_pending_sources{job="sendium"}[10m])` | Positive means net growth; negative means net drain or restart/reset. |
-| Selected routing work and bookkeeping | `sum by (instance, state) (sendium_sms_selected_work{job="sendium"})` | Selections; only waiting plus routing occupies unassigned Selected capacity. |
-| Routed work by destination | `sum by (instance, destination, state) (sendium_sms_routed_work{job="sendium"})` | Retained selections; waiting, active and terminal have different meanings. |
+| Worker handoff rejections | `increase(sendium_outbound_worker_handoff_rejected_total{job="sendium"}[5m])` | Already-polled Accepted items that a selected worker queue rejected. |
 | Provider traffic including retries | `sum by (provider, kind) (rate(sendium_sms_provider_attempts_total{job="sendium"}[5m]))` | Provider-part request invocations/second; keep initial and retry series separate. |
 | Requests awaiting provider response | `sendium_sms_provider_in_flight{job="sendium"}` | Requests per provider and instance, not logical selections. |
 | Provider response results | `sum by (provider, result) (rate(sendium_sms_provider_response_seconds_count{job="sendium"}[5m]))` | First results/second; acceptance is not handset delivery. |
@@ -328,7 +270,7 @@ For receipt occupancy, select one collecting instance when several targets share
 
 ### Basic Alerts
 
-Save the following as a Prometheus rule file and reference it with `rule_files` in your Prometheus configuration. This only supplies examples; Sendium does not install or enable alerts for you. Thresholds are illustrative, not service-level objectives. A sustained backlog is a reason to investigate, not proof that processing is completely stuck: compare Selected/Routed state, provider traffic, pauses, capacity and diagnostic logs.
+Save the following as a Prometheus rule file and reference it with `rule_files` in your Prometheus configuration. Thresholds are illustrative; Sendium does not install or enable these alerts.
 
 ```yaml
 groups:
@@ -343,14 +285,13 @@ groups:
           summary: "Sendium target {{ $labels.instance }} cannot be scraped"
           description: "Check the process, network and metrics endpoint before interpreting missing traffic."
 
-      - alert: SendiumPendingBacklog
-        expr: sendium_sms_pending_sources{job="sendium"} > 1000
-        for: 10m
+      - alert: SendiumWorkerHandoffRejected
+        expr: increase(sendium_outbound_worker_handoff_rejected_total{job="sendium"}[5m]) > 0
         labels:
           severity: warning
         annotations:
-          summary: "Sendium retained-source backlog is sustained"
-          description: "Check Selected/Routed state, worker pauses, provider progress and cleanup errors. Tune for your pending capacity."
+          summary: "A Sendium worker queue rejected routed work"
+          description: "Check dispatch logs for the destination worker and queue rejection reason."
 
       - alert: SendiumProviderFailures
         expr: sum by (job, instance, provider) (increase(sendium_sms_provider_response_seconds_count{job="sendium",result!="accepted"}[5m])) > 10
@@ -393,21 +334,10 @@ The collection alert intentionally excludes disabled collection. An unconfigured
 
 ## Coverage And Limitations
 
-- **Supported baseline:** live store gauges cover the implemented standalone `memory/memory/memory` pipeline. Memory work is lost on closure/restart; monitoring introduces no durability guarantee. PostgreSQL receipt occupancy is rebuilt by the next successful snapshot after restart, without replaying event counters.
-- **Sending phases:** Routed waiting means not yet taken for Dispatch. Active includes preparation FIFO/rate waits, provider processing, replacement attempts and handoffs. There is no exact combined waiting-to-send gauge including the preparation FIFO, nor an independent handoff queue total. Do not subtract provider in-flight requests from active Routed selections to infer these counts: multipart/retry units differ.
-- **Cleanup:** terminal Routed and retained Selected states expose outstanding bookkeeping, but a failure before Routed terminal marking still appears active. Routing discards remain Selected routing work until completion. See the cleanup table above rather than assuming every retained record is waiting to send.
-- **Embedding:** core constructors are passive and programmatic workers/stores opt in through documented binding methods. Coordinated provider metrics do not instrument the legacy `doMessage` provider path. Raw receipt storage used outside the managed wrapper does not automatically emit final-outcome counters.
-- **Not a ledger:** process counters reset, scrapes can miss activity, and accepted sources, selections, provider parts and receipt events are not interchangeable. Provider acceptance is not handset delivery. Duplicate receipts, multipart aggregation, suppressed returns and local retention cleanup have the documented boundaries above.
-- **Bounded snapshots:** database collection may be unavailable above the configured row budget, during failures or after staleness. Disabling it leaves event counters and memory store gauges working. No unsupported or unavailable backend is represented as a zero backlog.
-- **No new backends or reporting platform:** file/memory DLR and durable outbound implementations belong to #337. They must preserve the shared meanings and add backend-specific collection/recovery tests. Per-account accepted ingress traffic is available, but not per-account provider/receipt tracking. Optional Grafana dashboard provisioning is supplied under `monitoring/`; it does not add per-message lookup, billing reports, replicas or persisted metric summaries.
-
-## File Pending Storage Diagnostics
-
-File pending adds `sendium.sms.storage.operation` timers with bounded operation/outcome/reason labels;
-error counts are the timer counts for `outcome=error`. `/q/health/ready` includes `sendium-sms-storage`,
-which goes DOWN when selected stores or shared recovery are unsafe. See the
-[exact readiness/metrics contract](14-outbound-storage.md#storage-readiness-and-metrics) and
-[file recovery operations](16-filesystem-pending-storage.md). Neither probe nor metric scrape scans the spool.
+- **Queue coverage:** the standalone dispatcher reports failed worker offers. It does not expose a count of retained Accepted items, work waiting to send, or work between queues.
+- **Embedding:** programmatic workers opt in through the documented metric binding methods. Provider request metrics do not instrument the embedded `doMessage` path. Raw receipt storage outside the managed wrapper does not automatically emit final-outcome counters.
+- **Counting limits:** process counters reset and scrapes can miss activity. Accepted submissions, provider parts and receipt events are different units. Per-account traffic is available for ingress only.
+- **Bounded snapshots:** receipt collection may be unavailable above the row budget, during failures, or after staleness. Disabling it leaves event counters working.
 
 ## Prometheus Configuration
 

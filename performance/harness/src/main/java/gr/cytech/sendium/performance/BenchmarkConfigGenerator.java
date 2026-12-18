@@ -72,6 +72,12 @@ public final class BenchmarkConfigGenerator {
         String downstream = "outSms.instance.smpp.";
         workers.put(downstream + "enable", "" + smpp);
         workers.put(downstream + "type", "smppserver");
+        workers.put("outSms.instance.correlate.enable", "true");
+        workers.put("outSms.instance.correlate.type", "dlrcorrelator");
+        workers.put("outSms.instance.dlrforward.enable", "true");
+        workers.put("outSms.instance.dlrforward.type", "forward");
+        workers.put("outSms.instance.moforward.enable", "true");
+        workers.put("outSms.instance.moforward.type", "forward");
         if (smpp) {
             workers.put(downstream + "tps", "0");
             workers.put(downstream + "print.msgs", "false");
@@ -98,17 +104,21 @@ public final class BenchmarkConfigGenerator {
         application.put("quarkus.log.level", "INFO");
         var database = deployment.database();
         if (database != null) {
-            application.put("quarkus.datasource.dlr.jdbc.url", "${SENDIUM_DLR_POSTGRESQL_JDBC_URL}");
-            application.put("quarkus.datasource.dlr.username", "${SENDIUM_DLR_POSTGRESQL_USERNAME}");
-            application.put("quarkus.datasource.dlr.password", "${SENDIUM_DLR_POSTGRESQL_PASSWORD}");
-            application.put("quarkus.datasource.dlr.jdbc.min-size", "" + database.poolMinSize());
-            application.put("quarkus.datasource.dlr.jdbc.max-size", "" + database.poolMaxSize());
-            application.put("quarkus.datasource.dlr.jdbc.acquisition-timeout", database.acquisitionTimeoutMillis() + "ms");
-            application.put("sendium.dlr.delivery-claim-duration", database.claimDurationSeconds() + "s");
+            application.put("sendium.message.postgresql.enabled", "true");
+            application.put("sendium.message.provider-correlation.backend", "postgresql");
+            application.put("quarkus.datasource.outbound.jdbc.url", "${SENDIUM_OUTBOUND_POSTGRESQL_JDBC_URL}");
+            application.put("quarkus.datasource.outbound.username", "${SENDIUM_OUTBOUND_POSTGRESQL_USERNAME}");
+            application.put("quarkus.datasource.outbound.password", "${SENDIUM_OUTBOUND_POSTGRESQL_PASSWORD}");
+            application.put("quarkus.datasource.outbound.jdbc.min-size", "" + database.poolMinSize());
+            application.put("quarkus.datasource.outbound.jdbc.max-size", "" + database.poolMaxSize());
+            application.put("quarkus.datasource.outbound.jdbc.acquisition-timeout", database.acquisitionTimeoutMillis() + "ms");
         }
 
         String routing = """
                 [default]
+                correlate:workKind:equals:raw_provider_dlr
+                dlrforward:workKind:equals:client_dlr
+                moforward:workKind:equals:provider_mo
                 MESSAGE:type:==:0
                 MESSAGE:type:==:11
                 MESSAGE:type:==:14
@@ -131,9 +141,9 @@ public final class BenchmarkConfigGenerator {
                     password: "%s"
                 """.formatted(smpp ? "SMPP" : "HTTP", deployment.runIdentity(), user, password));
         files.put("sendium/environment.json", json(database == null ? Map.of() : Map.of(
-                "SENDIUM_DLR_POSTGRESQL_JDBC_URL", database.jdbcUrl(),
-                "SENDIUM_DLR_POSTGRESQL_USERNAME", database.username(),
-                "SENDIUM_DLR_POSTGRESQL_PASSWORD", database.password())));
+                "SENDIUM_OUTBOUND_POSTGRESQL_JDBC_URL", database.jdbcUrl(),
+                "SENDIUM_OUTBOUND_POSTGRESQL_USERNAME", database.username(),
+                "SENDIUM_OUTBOUND_POSTGRESQL_PASSWORD", database.password())));
         Map<String, Object> harness = new LinkedHashMap<>();
         harness.put("schemaVersion", 1);
         harness.put("runIdentity", deployment.runIdentity());

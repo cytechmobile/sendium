@@ -40,7 +40,7 @@ class BenchmarkConfigGeneratorTest {
         assertFalse(properties(files.get("sendium/config/application.properties")).stringPropertyNames().stream()
                 .anyMatch(name -> name.startsWith("quarkus.datasource.dlr.")));
         assertFalse(mapper.readTree(files.get("sendium/environment.json")).properties().stream()
-                .anyMatch(entry -> entry.getKey().startsWith("SENDIUM_DLR_POSTGRESQL_")));
+                 .anyMatch(entry -> entry.getKey().startsWith("SENDIUM_OUTBOUND_POSTGRESQL_")));
         assertFalse(mapper.readTree(files.get("public/effective-configuration.json")).path("deployment").has("database"));
         assertEquals(files.get("public/effective-configuration.json"), files.get("harness/effective-configuration.json"));
 
@@ -116,12 +116,14 @@ class BenchmarkConfigGeneratorTest {
         mapper.treeToValue(harness.path("provider"), ProviderSettings.class);
         assertEquals("conf/smsg.properties", application.getProperty("smsg.properties.file.path"));
         assertEquals("18080", application.getProperty("quarkus.http.port"));
-        assertEquals("${SENDIUM_DLR_POSTGRESQL_PASSWORD}", application.getProperty("quarkus.datasource.dlr.password"));
+        assertEquals("${SENDIUM_OUTBOUND_POSTGRESQL_PASSWORD}", application.getProperty("quarkus.datasource.outbound.password"));
         assertFalse(application.containsKey("sendium.dlr.persistence.enabled"));
         assertFalse(application.containsKey("quarkus.datasource.dlr.active"));
-        assertEquals("10", application.getProperty("quarkus.datasource.dlr.jdbc.max-size"));
+        assertEquals("10", application.getProperty("quarkus.datasource.outbound.jdbc.max-size"));
         var environment = mapper.readTree(files.get("sendium/environment.json"));
-        assertEquals(deployment.database().password(), environment.path("SENDIUM_DLR_POSTGRESQL_PASSWORD").asText());
+        assertEquals(deployment.database().password(), environment.path("SENDIUM_OUTBOUND_POSTGRESQL_PASSWORD").asText());
+        assertTrue(files.get("sendium/conf/routingTable.conf").contains("correlate:workKind:equals:raw_provider_dlr"));
+        assertTrue(files.get("sendium/conf/routingTable.conf").contains("dlrforward:workKind:equals:client_dlr"));
         assertTrue(files.get("sendium/conf/routingTable.conf").contains("smppserver.smpp:type:==:18"));
         assertTrue(files.get("sendium/conf/routingTable.conf").contains("provider::default:"));
         String published = files.get("public/effective-configuration.json");

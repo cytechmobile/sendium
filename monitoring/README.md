@@ -2,14 +2,14 @@
 
 This directory runs Prometheus and Grafana and provisions two dashboards in the **Sendium** folder:
 
-- **SMS Operations** (`sendium-sms-operations`): a compact overview of incoming acceptance/account traffic, outgoing SMS-part load, provider results/rejection percentage, retained-source backlog and receipt progress, plus two diagnostic panels in a collapsed **Queue details** section. Provider load/results charts repeat for the selected providers.
+- **SMS Operations** (`sendium-sms-operations`): incoming acceptance/account traffic, outgoing SMS-part load, provider results/rejection percentage, rejected worker handoffs, and receipt forwarding. Provider load/results charts repeat for the selected providers.
 - **Application Health** (`sendium-application-health`): scrape reachability, uptime, CPU, JVM memory/GC/threads, HTTP performance and database-pool/storage-operation metrics.
 
 It does **not** start Sendium, PostgreSQL or synthetic traffic, and does not install alerts or new application instrumentation. See the [metrics reference](../docs/08-monitoring-observability.md) for counting boundaries and optional alert examples.
 
-The goal is to see how Sendium is operating, not calculate customer/provider charges. Billing stays outside this dashboard. Expand **Queue details** to inspect Selected work by state and Routed work by destination/state when Pending grows. These ownership counts overlap and must not be added together. Cached receipt-storage queries remain in the metrics reference rather than crowding the overview. Application runtime diagnostics stay on Application Health.
-
-Standalone memory Pending/Selected/Routed gauges are always enabled. The single `sendium.metrics.storage.enabled` switch defaults to `true` and controls only PostgreSQL receipt snapshots; set it to `false` and restart to avoid their background database reads without losing the memory backlog view or event counters.
+Use `standalone-outbound` readiness alongside the dispatch chart. Cached receipt-storage queries
+remain in the metrics reference. The `sendium.metrics.storage.enabled` switch defaults to `true`
+and controls managed DLR receipt snapshots; disabling it does not stop event counters.
 
 ## Start
 
@@ -50,8 +50,8 @@ The datasource is provisioned as `Prometheus` with UID `sendium-prometheus`. The
 | Incoming traffic | Accepted/rejected submissions per second by HTTP/SMPP, plus accepted submissions by authenticated accountId and ingress. HTTP long messages are one submission but may produce several provider parts; accepted SMPP parts are separate ingress submissions. |
 | SMS-part send attempts | Provider-part request invocations, including retries and requests later rejected/timed out. Not unique parts, accepted provider parts or billable units. For example, 720 single-part plus 180 two-part HTTP messages give 900 submissions and 1,080 part attempts if there are no retries. |
 | Provider results / rejection percentage | First attempt completions: accepted, rejected, timeout, transport_error or protocol_error. Rejection percentage is explicit rejections divided by all completed attempts in the rate window. Idle providers have no defined percentage. A failed final DLR is not a submission rejection. |
-| Pending retained sources | Retained ingress sources, including later-stage ownership/bookkeeping. Not an exact waiting-to-send queue. Watch sustained growth. Detailed Selected/Routed metrics use different units and overlap Pending; do not add their counts. |
-| Final receipt outcomes | Delivered/failed/expired committed transitions after multipart aggregation, by configured receipt-provider identity. These provider labels may differ from outgoing worker names. Not a one-to-one conversion funnel with admissions or provider-part attempts. |
+| Rejected worker handoffs | Items removed from Accepted for which the selected worker queue rejected the offer. Use the dispatch log to identify the worker and reason. |
+| Managed DLR outcomes | Committed delivered, failed and expired results by provider, when managed DLR processing is enabled. |
 | Receipt forwarding failures | Failed attempts to forward a receipt to the submitting application, not delivery failure at the handset. A provider-reported failed delivery can still be forwarded successfully. |
 | Metrics endpoint reachable | Prometheus scrape success, **not application readiness** or successful SMS delivery. Use Sendium's `/q/health/ready` separately for readiness; this stack adds no readiness probe. |
 

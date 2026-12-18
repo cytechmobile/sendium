@@ -2,9 +2,9 @@ package gr.cytech.sendium.app.dlr;
 
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
-import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
+import gr.cytech.sendium.core.message.SourceId;
 import gr.cytech.sendium.core.worker.ManagedDlrStorage;
+import gr.cytech.sendium.core.worker.OutboundDlrPolicy;
 import gr.cytech.sendium.core.worker.MessageState;
 import io.agroal.api.AgroalDataSource;
 import io.micrometer.core.instrument.MeterRegistry;

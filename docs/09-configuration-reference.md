@@ -98,49 +98,18 @@ settings in `smsg.properties`.
 
 | Property | Environment variable | Default |
 | :--- | :--- | :--- |
-| `sendium.message.pending.backend` | `SENDIUM_MESSAGE_PENDING_BACKEND` | `memory` |
-| `sendium.message.pending.path` | `SENDIUM_MESSAGE_PENDING_PATH` | None; required for `file` pending |
-| `sendium.message.router-queue.backend` | `SENDIUM_MESSAGE_ROUTER_QUEUE_BACKEND` | `memory` |
-| `sendium.message.routed-work.backend` | `SENDIUM_MESSAGE_ROUTED_WORK_BACKEND` | `memory` |
-| `sendium.message.pending.capacity` | `SENDIUM_MESSAGE_PENDING_CAPACITY` | `10000` |
-| `sendium.message.router-queue.capacity` | `SENDIUM_MESSAGE_ROUTER_QUEUE_CAPACITY` | `1000` |
+| `sendium.message.accepted.backend` | `SENDIUM_MESSAGE_ACCEPTED_BACKEND` | `memory` |
+| `sendium.message.provider-correlation.backend` | `SENDIUM_MESSAGE_PROVIDER_CORRELATION_BACKEND` | `memory` |
+| `sendium.message.file.path` | `SENDIUM_MESSAGE_FILE_PATH` | Required for file storage |
+| `sendium.message.postgresql.enabled` | `SENDIUM_MESSAGE_POSTGRESQL_ENABLED` | `false` |
+| `sendium.message.accepted.capacity` | `SENDIUM_MESSAGE_ACCEPTED_CAPACITY` | `10000` for memory |
+| `sendium.message.accepted.poll-batch-size` | `SENDIUM_MESSAGE_ACCEPTED_POLL_BATCH_SIZE` | `1` |
 | `sendium.message.selection-batch-size` | `SENDIUM_MESSAGE_SELECTION_BATCH_SIZE` | `100` |
 
-**`memory/memory/memory`**, **`file/memory/memory`**, **`file/file/memory`**, **`file/memory/file`** and **`file/file/file`** are selectable. Missing backend settings default to `memory`;
-explicitly empty, unknown, or unsupported values fail startup. Values are case-sensitive. Requests
-such as a file selected/routed backend with memory pending, or any PostgreSQL outbound combination fail
-with an error naming the supported profiles and configuration keys. There is no
-fallback to a less durable backend.
-
-Validation runs before Sendium's file-watcher and router/worker startup observers. The validated
-profile is retained for the process lifetime. Startup logs the effective profile and its durability limits.
-Memory pending is non-durable: accepted messages and in-flight work can be lost on restart. The current
-standalone pipeline binds HTTP/SMPP to one shared coordinator and executes bounded selection, routing,
-lifecycle-aware provider submission (SMPP clients or the simulator), retries and terminal handoffs. All capacity/batch settings must be positive.
-
-For `file` pending, set `sendium.message.pending.path` explicitly to a writable local spool directory.
-Only one process may own it. Startup validates and reconstructs retained sources before admission;
-unsafe storage fails closed. Retain the directory across process/container restarts. With memory routed,
-routing repeats after restart; memory selected also repeats selection. With file selected, committed
-selections (including identities, full source membership and selected payloads) restore without reselection.
-With file routed, committed assignments restore their payload and destination without selection/routing
-again, regardless of selected backend. Required DLR handoffs must succeed before accepted/selected cleanup.
-Power-loss durability and exactly-once delivery are not guaranteed.
-Drain the spool or preserve it for later file-profile recovery before switching to memory or rolling back;
-changing the selector does not migrate retained messages. Opening a spool with outstanding selected files
-under a memory selected backend, or outstanding routed files under memory routed, is rejected without fallback.
-Preserve a compatible binary and the entire spool
-if it cannot be drained; see the [rollback procedure](16-filesystem-pending-storage.md#rollback-or-switching-back-to-memory).
-
-Pending capacity counts retained accepted sources (including held multipart parts); router capacity
-counts the runtime window of queued plus taken unassigned selections. File-selected recovery keeps
-excess records on disk when capacity is lowered; it does not discard them or load the whole backlog.
-Routed capacity equals pending source capacity, so
-normal source-retaining operation does not introduce a smaller destination-record bound. Partial terminal
-cleanup may still occupy routed slots after sources are removed; such cleanup failures require retry.
-Selection and each destination take loop process at most the configured batch size per poll.
-For file routed storage, that batch size also bounds queued plus taken runtime payloads per requested
-destination; unopened destinations remain on disk. Reduced capacities do not discard recovered work.
+Set a worker's backend in `smsg.properties` with `outSms.instance.<name>.queue.backend`.
+Valid backend values are `memory`, `file`, and `postgresql`. Batch sizes and memory capacity
+must be positive. See [Standalone Outbound Storage](14-outbound-storage.md) for datasource settings
+and persistence behavior.
 See [Outbound Message Storage](14-outbound-storage.md).
 
 The producer and startup observer live only in `sendium-app`. Embedding `sendium-core` does not
@@ -157,7 +126,7 @@ configured DLR subsystem below.
 | `sendium.metrics.storage.timeout` | `SENDIUM_METRICS_STORAGE_TIMEOUT` | `2s` |
 | `sendium.metrics.storage.max-rows` | `SENDIUM_METRICS_STORAGE_MAX_ROWS` | `100000` |
 
-The single `enabled` switch defaults to `true` and controls only receipt snapshot reads from the selected DLR backend (PostgreSQL or file). Set it to `false` and restart to stop those reads. The standalone memory Pending/Selected/Routed gauges are always bound; admission/provider/receipt event counters, storage operations and normal processing are unchanged. Receipt collection only exists when the DLR persistence subsystem is configured. It reads at most `max-rows + 1` statuses and publishes complete counts only within the budget; disabled, failed, over-budget, uninitialized or stale snapshots are NaN, not zero.
+The single `enabled` switch defaults to `true` and controls only receipt snapshot reads from the managed DLR backend (PostgreSQL or file). Set it to `false` and restart to stop those reads. Admission and provider event counters and normal processing are unchanged. Receipt collection only exists when the managed DLR persistence subsystem is configured. It reads at most `max-rows + 1` statuses and publishes complete counts only within the budget; disabled, failed, over-budget, uninitialized or stale snapshots are NaN, not zero.
 
 Interval must be at least 1 second, query timeout a positive whole-second duration and row budget between 1 and 2147483646. These settings require restart. For PostgreSQL, timeout applies to the JDBC statement; connection acquisition retains the existing shared datasource limit (5 seconds by default). For file storage, it is an elapsed deadline that interrupts the snapshot query. No overlapping collection runs or scrape-triggered SQL are used. Memory occupancy stays live rather than following the refresh interval. See [Monitoring And Observability](08-monitoring-observability.md#storage-collection-controls-and-availability) for availability signals, cost limitations and shared-store deployment guidance.
 

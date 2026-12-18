@@ -279,22 +279,26 @@ class Node:
         self.status("configured")
 
     def configure_storage(self):
-        # Configure the launched process here, not the shared harness generator or Kannel adapter.
-        pending, selected, routed = self.storage_profile.split("/")
-        settings = {"sendium.message.pending.backend": pending,
-                    "sendium.message.router-queue.backend": selected, "sendium.message.routed-work.backend": routed}
-        if self.pending_backend == "file":
-            spool = self.root / "pending"
-            spool.mkdir(mode=0o700, exist_ok=True)
-            settings["sendium.message.pending.path"] = str(spool)
-        if self.dlr_storage == "file":
-            # A sibling of the spool: Sendium rejects a DLR directory equal to, inside or containing it.
-            dlr = self.root / "dlr"
-            dlr.mkdir(mode=0o700, exist_ok=True)
-            settings["sendium.dlr.storage.backend"] = "file"
-            settings["sendium.dlr.storage.file.path"] = str(dlr)
-        elif self.dlr_storage == "memory":
-            settings["sendium.dlr.storage.backend"] = "memory"
+        accepted, destination, receipts = self.storage_profile.split("/")
+        settings = {"sendium.message.accepted.backend": accepted,
+                    "sendium.message.provider-correlation.backend": self.dlr_storage}
+        if self.dlr_storage == "postgresql":
+            settings["sendium.message.postgresql.enabled"] = "true"
+        if "file" in (accepted, destination, receipts, self.dlr_storage):
+            outbound = self.root / "outbound"
+            outbound.mkdir(mode=0o700, exist_ok=True)
+            settings["sendium.message.file.path"] = str(outbound)
+        worker_settings = {"outSms.instance.provider.queue.backend": destination,
+                           "outSms.instance.correlate.queue.backend": receipts,
+                           "outSms.instance.dlrforward.queue.backend": receipts,
+                           "outSms.instance.moforward.queue.backend": receipts}
+        workers_path = self.root / "generated/sendium/conf/smsg.properties"
+        workers_path.parent.mkdir(exist_ok=True)
+        existing_workers = workers_path.read_text() if workers_path.exists() else ""
+        worker_lines = [line for line in existing_workers.splitlines()
+                        if line.partition("=")[0].strip() not in worker_settings]
+        worker_lines.extend(f"{key}={value}" for key, value in worker_settings.items())
+        workers_path.write_text("\n".join(worker_lines) + "\n")
         environment_path = self.root / "generated/sendium/environment.json"
         environment = read(environment_path)
         environment.update({key.upper().replace(".", "_").replace("-", "_"): value for key, value in settings.items()})
@@ -303,6 +307,7 @@ class Node:
         effective["messageStorageProfile"] = self.storage_profile
         effective["dlrStorage"] = self.dlr_storage
         effective["applicationProperties"].update(settings)
+        effective.setdefault("workerProperties", {}).update(worker_settings)
         for location in ("public", "harness"):
             write(self.root / ("generated/" + location + "/effective-configuration.json"), effective)
 

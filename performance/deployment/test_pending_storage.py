@@ -25,10 +25,13 @@ class PendingStorageTests(unittest.TestCase):
                     write(node.root / "generated/harness/effective-configuration.json", {"applicationProperties": {}})
                     node.configure_storage()
                     environment = read(node.root / "generated/sendium/environment.json")
-                    self.assertEqual([environment[key] for key in ("SENDIUM_MESSAGE_PENDING_BACKEND",
-                                     "SENDIUM_MESSAGE_ROUTER_QUEUE_BACKEND", "SENDIUM_MESSAGE_ROUTED_WORK_BACKEND")], profile.split("/"))
+                    accepted, destination, receipts = profile.split("/")
+                    self.assertEqual(environment["SENDIUM_MESSAGE_ACCEPTED_BACKEND"], accepted)
+                    worker_config = (node.root / "generated/sendium/conf/smsg.properties").read_text()
+                    self.assertIn(f"outSms.instance.provider.queue.backend={destination}", worker_config)
+                    self.assertIn(f"outSms.instance.dlrforward.queue.backend={receipts}", worker_config)
                     self.assertEqual(read(node.root / "generated/harness/effective-configuration.json")["messageStorageProfile"], profile)
-                    self.assertEqual("SENDIUM_MESSAGE_PENDING_PATH" in environment, profile.startswith("file/"))
+                    self.assertEqual("SENDIUM_MESSAGE_FILE_PATH" in environment, profile.startswith("file/"))
 
     def test_profiles_reach_gateway_documents_and_report_context_for_both_runtimes_and_ingresses(self):
         for runtime in ("jvm", "native"):
@@ -63,21 +66,19 @@ class PendingStorageTests(unittest.TestCase):
                 write(node.root / "generated/harness/effective-configuration.json", {"applicationProperties": {}})
                 node.configure_storage()
                 environment = read(node.root / "generated/sendium/environment.json")
-                self.assertEqual(environment["SENDIUM_MESSAGE_PENDING_BACKEND"], backend)
-                self.assertEqual(environment["SENDIUM_MESSAGE_ROUTER_QUEUE_BACKEND"], "memory")
-                self.assertEqual(environment["SENDIUM_MESSAGE_ROUTED_WORK_BACKEND"], "memory")
+                self.assertEqual(environment["SENDIUM_MESSAGE_ACCEPTED_BACKEND"], backend)
                 effective = read(node.root / "generated/harness/effective-configuration.json")
                 self.assertEqual(effective["messageStorageProfile"], backend + "/memory/memory")
                 self.assertNotIn("private", str(effective))
                 if backend == "file":
-                    spool = Path(environment["SENDIUM_MESSAGE_PENDING_PATH"])
-                    self.assertEqual(spool, node.root / "pending")
+                    spool = Path(environment["SENDIUM_MESSAGE_FILE_PATH"])
+                    self.assertEqual(spool, node.root / "outbound")
                     (spool / "retained").write_text("accepted")
                     node.configure_storage()
                     self.assertEqual((spool / "retained").read_text(), "accepted")
                 else:
-                    self.assertNotIn("SENDIUM_MESSAGE_PENDING_PATH", environment)
-                    self.assertFalse((node.root / "pending").exists())
+                    self.assertNotIn("SENDIUM_MESSAGE_FILE_PATH", environment)
+                    self.assertFalse((node.root / "outbound").exists())
 
     def test_invalid_or_non_sendium_file_settings_fail_before_aws_access(self):
         document = {"source": "sendium", "runIdentity": "gh-12345-1", "region": "local", "bucket": "bucket"}

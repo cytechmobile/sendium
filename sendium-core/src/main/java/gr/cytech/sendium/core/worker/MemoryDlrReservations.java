@@ -1,10 +1,7 @@
 package gr.cytech.sendium.core.worker;
 
+import gr.cytech.sendium.core.message.SourceId;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
-import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.storage.OutboundStage;
-import gr.cytech.sendium.core.storage.OutboundStorageException;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -47,13 +44,11 @@ public final class MemoryDlrReservations implements OutboundDlrPolicy {
                 return Reservation.UNCHANGED;
             }
             if (unprotectedAccepted != 0) {
-                throw new OutboundStorageException(OutboundStage.Role.PENDING,
-                        OutboundStorageException.Reason.CAPACITY_EXCEEDED,
+                throw new DlrAdmissionException(DlrAdmissionException.Reason.CAPACITY_EXCEEDED,
                         "dlrAdmission|rejected|reason:acceptedRecoveryPending|unprotectedSources:" + unprotectedAccepted);
             }
             if (sources.size() >= maximum) {
-                throw new OutboundStorageException(OutboundStage.Role.PENDING,
-                        OutboundStorageException.Reason.CAPACITY_EXCEEDED,
+                throw new DlrAdmissionException(DlrAdmissionException.Reason.CAPACITY_EXCEEDED,
                         "dlrAdmission|rejected|reason:capacityExceeded|maxTrackedSubmissions:" + maximum);
             }
             // Identity, rather than just the source key, fences a delayed rollback after reacquisition.

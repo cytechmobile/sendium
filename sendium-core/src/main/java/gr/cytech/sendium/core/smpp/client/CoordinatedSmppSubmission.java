@@ -1,7 +1,6 @@
 package gr.cytech.sendium.core.smpp.client;
 
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.worker.OutboundProvider;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -11,15 +10,24 @@ import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
 /** Tracks provider requests and their replacement attempts without admitting additional sources. */
-public final class CoordinatedSmppSubmission<M extends StandardMessage> implements OutboundProvider.Submission {
+public final class CoordinatedSmppSubmission<M extends StandardMessage> {
     private final List<Part<M>> parts = new ArrayList<>();
+    private final boolean completeOnHandoffFailure;
     private CompletionStage<Void> completion;
+
+    public CoordinatedSmppSubmission() {
+        this(false);
+    }
+
+    CoordinatedSmppSubmission(boolean completeOnHandoffFailure) {
+        this.completeOnHandoffFailure = completeOnHandoffFailure;
+    }
 
     Part<M> add(M message) {
         if (completion != null) {
             throw new IllegalStateException("Provider request registration is already sealed");
         }
-        Part<M> part = new Part<>(message);
+        Part<M> part = new Part<>(message, completeOnHandoffFailure);
         parts.add(part);
         return part;
     }
@@ -48,6 +56,7 @@ public final class CoordinatedSmppSubmission<M extends StandardMessage> implemen
 
     static final class Part<M extends StandardMessage> {
         final M message;
+        private final boolean completeOnHandoffFailure;
         private final CompletableFuture<Void> completed = new CompletableFuture<>();
         private Supplier<CompletionStage<Void>> handoff;
         private boolean responding;
@@ -56,8 +65,9 @@ public final class CoordinatedSmppSubmission<M extends StandardMessage> implemen
         private Throwable failure;
         private ProviderRequestMetrics.Attempt metricAttempt;
 
-        Part(M message) {
+        Part(M message, boolean completeOnHandoffFailure) {
             this.message = Objects.requireNonNull(message, "message");
+            this.completeOnHandoffFailure = completeOnHandoffFailure;
         }
 
         synchronized boolean claimResponse() {
@@ -103,21 +113,25 @@ public final class CoordinatedSmppSubmission<M extends StandardMessage> implemen
                 operation = handoff;
             }
             try {
-                Objects.requireNonNull(operation.get(), "handoff stage").whenComplete((ignored, error) -> {
-                    synchronized (this) {
-                        active = false;
-                        failure = error;
-                        terminal = error == null;
-                    }
-                    if (error == null) {
-                        completed.complete(null);
-                    }
-                });
+                Objects.requireNonNull(operation.get(), "handoff stage").whenComplete((ignored, error) -> finishHandoff(error));
             } catch (RuntimeException error) {
-                synchronized (this) {
-                    active = false;
-                    failure = error;
+                finishHandoff(error);
+            }
+        }
+
+        private void finishHandoff(Throwable error) {
+            synchronized (this) {
+                active = false;
+                failure = error;
+                terminal = error == null || completeOnHandoffFailure;
+                if (terminal) {
+                    handoff = null;
                 }
+            }
+            if (error == null) {
+                completed.complete(null);
+            } else if (completeOnHandoffFailure) {
+                completed.completeExceptionally(error);
             }
         }
 

@@ -137,7 +137,7 @@ class PackagedSendiumIT {
         MAPPER.writeValue(execution.toFile(), new ExecutionSettings(1, 30, 30, 256, context, null, null));
         Path output = run.resolve("report");
         Path java = Path.of(System.getProperty("java.home"), "bin", System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java");
-        Path harnessJar = Path.of("target", "sendium-performance-harness-0.5.2-SNAPSHOT.jar").toAbsolutePath();
+        Path harnessJar = Path.of(System.getProperty("performance.harness.jar")).toAbsolutePath();
         Process harness = new ProcessBuilder(java.toString(), "-jar", harnessJar.toString(), "run", run.resolve("harness").toString(), execution.toString(), output.toString())
                 .redirectErrorStream(true).redirectOutput(run.resolve("harness.log").toFile()).start();
         Process application = null;
@@ -217,8 +217,8 @@ class PackagedSendiumIT {
                 JsonNode readiness = MAPPER.readTree(response.body());
                 if (response.statusCode() == 200 && "UP".equals(readiness.path("status").asText())) {
                     for (JsonNode check : readiness.path("checks")) {
-                        if ("sendium-dlr-storage".equals(check.path("name").asText())
-                                && "postgresql".equals(check.path("data").path("backend").asText())) { return; }
+                        if ("standalone-outbound".equals(check.path("name").asText())
+                                && "UP".equals(check.path("status").asText())) { return; }
                     }
                 }
             } catch (java.io.IOException ignored) { }
@@ -236,30 +236,22 @@ class PackagedSendiumIT {
         String metrics;
         do {
             metrics = get(http, base.resolve("/q/metrics")).body();
-            if (metricCount(metrics, "record_provider_accepted") == (dlr ? expected : 0)
-                    && metricCount(metrics, "complete_delivery") >= (dlr ? expected : 0)) { break; }
+            if (receiptReturns(metrics) >= (dlr ? expected : 0)) { break; }
             Thread.sleep(50);
         } while (System.nanoTime() < deadline);
-        assertEquals(dlr ? expected : 0, metricCount(metrics, "record_provider_accepted"));
-        assertEquals(dlr ? expected : 0, metricCount(metrics, "resolve"));
-        assertTrue(metricCount(metrics, "complete_delivery") >= (dlr ? expected : 0));
-        assertFalse(metrics.lines().anyMatch(line -> line.startsWith("sendium_dlr_storage_operation_seconds_count")
-                && line.contains("outcome=\"error\"") && DlrMetricSamples.parseValue(line) > 0));
+        assertEquals(dlr ? expected : 0, receiptReturns(metrics));
         try (var connection = DriverManager.getConnection(jdbc, POSTGRES.getUsername(), POSTGRES.getPassword());
                 var statement = connection.createStatement()) {
-            for (String table : List.of("dlr_message", "provider_correlation")) {
-                try (var rows = statement.executeQuery("SELECT count(*) FROM sendium_dlr." + table)) {
-                    assertTrue(rows.next());
-                    assertEquals(0, rows.getLong(1), "Completed scenario left database work in " + table);
-                }
+            try (var rows = statement.executeQuery("SELECT count(*) FROM sendium_outbound.provider_correlation")) {
+                assertTrue(rows.next());
+                assertEquals(0, rows.getLong(1), "Completed scenario left unresolved provider correlations");
             }
         }
     }
 
-    private static double metricCount(String metrics, String operation) {
-        return metrics.lines().filter(line -> line.startsWith("sendium_dlr_storage_operation_seconds_count"))
-                .filter(line -> line.contains("backend=\"postgresql\"") && line.contains("operation=\"" + operation + "\"")
-                        && line.contains("outcome=\"success\""))
+    private static double receiptReturns(String metrics) {
+        return metrics.lines().filter(line -> line.startsWith("sendium_dlr_return_attempts_total"))
+                .filter(line -> line.contains("result=\"success\""))
                 .mapToDouble(DlrMetricSamples::parseValue).sum();
     }
 

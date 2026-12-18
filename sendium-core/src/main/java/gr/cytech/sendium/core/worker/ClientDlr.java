@@ -17,6 +17,10 @@ public final class ClientDlr extends ForwardWork {
         tlvs = providerReceipt.tlvs == null ? null : new HashMap<>(providerReceipt.tlvs);
     }
 
+    public ClientDlr(String sourceId, DlrReturnMetadata metadata, String providerId, int deliveryState, String errorCode) {
+        this(sourceId, metadata, providerId, deliveryState, errorCode, false);
+    }
+
     private ClientDlr(String sourceId, DlrReturnMetadata metadata, String providerId, int deliveryState,
                       String errorCode, boolean providerRejected) {
         type = MSG_DLR;
@@ -34,6 +38,10 @@ public final class ClientDlr extends ForwardWork {
 
     public static ClientDlr providerRejection(StandardMessage original, String providerId, String errorCode) {
         return new ClientDlr(original.serial, original.dlrReturnMetadata, providerId, DLR_STAT_FAILED, errorCode, true);
+    }
+
+    public boolean isProviderRejected() {
+        return providerRejected;
     }
 
     @Override

@@ -103,7 +103,7 @@ public class Queue<T extends StandardMessage> {
     public int drainTo(Queue<T> other, int max) {
         List<T> messages = new ArrayList<>();
         queue.drainTo(messages, max);
-        other.queue.addAll(messages);
+        other.addAll(messages);
         return messages.size();
     }
 

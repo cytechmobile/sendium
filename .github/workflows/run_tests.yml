@@ -185,7 +185,7 @@ jobs:
         env:
           SENDIUM_TEST_IMAGE: sendium:quick-start-test
         run: sh tests/quick-start-test.sh
-      - name: Test packaged DLR modes and default memory capacity on JVM
+      - name: Test packaged Accepted storage on JVM
         if: needs.classify.outputs.release-only != 'true'
         env:
           SENDIUM_E2E_IMAGE: sendium:quick-start-test
@@ -196,20 +196,8 @@ jobs:
           SENDIUM_E2E_TIMING_RUNTIME: jvm
         run: |
           # Isolate the harness so Maven does not wait on dependency-owned daemon threads after main returns.
-          ./mvnw -B -pl sendium-core -DskipTests test-compile org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
-            -Dexec.classpathScope=test \
-            "-Dexec.executable=$JAVA_HOME/bin/java" \
-            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
-          # File mode passes no PostgreSQL settings to the container and uses a retained DLR volume.
-          SENDIUM_E2E_DLR_BACKEND=file ./mvnw -B -pl sendium-core -DskipTests test-compile \
-            org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
-            -Dexec.classpathScope=test \
-            "-Dexec.executable=$JAVA_HOME/bin/java" \
-            "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
-          # Run sequentially: all modes share the harness HTTP and SMPP ports.
-          # Memory includes the 100,000-entry full-application proof at a fixed 512 MiB G1 heap.
-          for backend in memory disabled; do
-            SENDIUM_E2E_DLR_BACKEND="$backend" ./mvnw -B -pl sendium-core -DskipTests test-compile \
+          for backend in memory file postgresql; do
+            SENDIUM_E2E_ACCEPTED_STORAGE="$backend" ./mvnw -B -pl sendium-core -DskipTests test-compile \
               org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
               -Dexec.classpathScope=test \
               "-Dexec.executable=$JAVA_HOME/bin/java" \
@@ -246,7 +234,7 @@ jobs:
             --input "$RUNNER_TEMP/jvm-scenarios.tsv" \
             --output "$RUNNER_TEMP/jvm-timing" \
             --expected-backend postgresql --expected-backend file \
-            --expected-backend memory --expected-backend disabled
+            --expected-backend memory
       - name: Upload JVM timing artifacts
         if: always()
         continue-on-error: true
