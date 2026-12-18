@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import prepare
-from application_runtime import STORAGE_PROFILES
+from application_runtime import ACCEPTED_PROFILES, STORAGE_PROFILES
 import publish
 import recover
 import test_prepare
@@ -98,7 +98,7 @@ class PublicationTests(unittest.TestCase):
             publish.validate(publish.read(root / "published/results.json"), req)
 
     def test_full_profiles_are_preserved_and_wrong_stage_labels_rejected(self):
-        for profile in STORAGE_PROFILES:
+        for profile in (*STORAGE_PROFILES, *ACCEPTED_PROFILES):
             req = request({"storage_profile": profile})
             report = publish.unavailable(req, "FIXTURE")
             self.assertEqual(report["configuration"]["application"]["messageStorageProfile"], profile)

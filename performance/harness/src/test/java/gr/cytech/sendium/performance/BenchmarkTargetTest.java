@@ -43,6 +43,21 @@ class BenchmarkTargetTest {
     }
 
     @Test
+    void acceptedReadinessRequiresStandaloneHealthWithTheSelectedCorrelationBackend() throws Exception {
+        String check = """
+                {"status":"UP","checks":[{"name":"standalone-outbound","status":"UP","data":{"correlationBackend":"%s"}}]}
+                """;
+        for (String backend : List.of("memory", "postgresql")) {
+            String health = check.formatted(backend);
+            assertTrue(BenchmarkTarget.SENDIUM.ready(200, health, mapper, backend, true));
+            assertFalse(BenchmarkTarget.SENDIUM.ready(200, health, mapper, backend, false));
+            assertFalse(BenchmarkTarget.SENDIUM.ready(200, health.replace("standalone-outbound", "sendium-dlr-storage")
+                    .replace("correlationBackend", "backend"), mapper, backend, true));
+            assertFalse(BenchmarkTarget.SENDIUM.ready(200, health.replace(backend, "file"), mapper, backend, true));
+        }
+    }
+
+    @Test
     void kannelCannotBorrowSendiumCommitHeapOrInfrastructureIdentity() {
         var context = KannelFixtures.context("identity-test");
         for (String field : List.of("runtime", "dlrStorage", "messageStore", "source")) {

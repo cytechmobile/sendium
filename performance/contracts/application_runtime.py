@@ -6,12 +6,16 @@ import struct
 
 RUNTIMES = ("jvm", "native")
 STORAGE_PROFILES = ("memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file")
+ACCEPTED_PROFILES = {"accepted-memory": "memory", "accepted-postgresql": "postgresql"}
 
 
 def storage_profile(runtime):
     pending = runtime.get("pendingBackend", "memory")
     require(pending in ("memory", "file"), "Pending backend must be memory or file")
     profile = runtime.get("messageStorageProfile", pending + "/memory/memory")
+    if isinstance(profile, str) and profile in ACCEPTED_PROFILES:
+        require("pendingBackend" not in runtime, "Accepted profiles cannot select a legacy pending backend")
+        return profile
     require(profile in STORAGE_PROFILES, "Unsupported message storage profile")
     require("pendingBackend" not in runtime or profile.split("/")[0] == pending,
             "Message storage profile conflicts with pending backend")
@@ -23,8 +27,11 @@ DLR_STORAGES = ("postgresql", "file", "memory")
 
 def dlr_storage(runtime, target="sendium"):
     """Sendium's startup DLR backend; file and memory are Sendium-only options."""
-    storage = runtime.get("dlrStorage", "postgresql")
+    accepted = ACCEPTED_PROFILES.get(storage_profile(runtime))
+    storage = runtime.get("dlrStorage", accepted or "postgresql")
     require(storage in DLR_STORAGES, "DLR storage must be postgresql, file or memory")
+    require(not accepted or (target == "sendium" and storage == accepted),
+            "Accepted profiles require Sendium with matching provider correlation storage")
     require(storage == "postgresql" or target == "sendium", f"Kannel cannot select Sendium {storage} DLR storage")
     return storage
 

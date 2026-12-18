@@ -28,13 +28,13 @@ on:
         default: ''
         required: false
       storage_profile:
-        description: 'Sendium pending/selected/routed storage (leave memory/memory/memory for Kannel)'
+        description: 'Sendium storage (Accepted profiles set all stores; leave default for Kannel)'
         type: choice
-        options: [memory/memory/memory, file/memory/memory, file/file/memory, file/memory/file, file/file/file]
+        options: [memory/memory/memory, file/memory/memory, file/file/memory, file/memory/file, file/file/file, accepted-memory, accepted-postgresql]
         default: memory/memory/memory
         required: true
       dlr_storage:
-        description: 'Sendium DLR storage (leave postgresql for Kannel)'
+        description: 'Legacy Sendium DLR storage (ignored by Accepted profiles; leave postgresql for Kannel)'
         type: choice
         options: [postgresql, file, memory]
         default: postgresql

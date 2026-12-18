@@ -18,7 +18,7 @@ import time
 
 from aws_cli import AwsCli, AwsError
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "contracts"))
-from application_runtime import validate_runtime_mode, verify_elf_header, storage_profile, dlr_storage
+from application_runtime import ACCEPTED_PROFILES, validate_runtime_mode, verify_elf_header, storage_profile, dlr_storage
 
 
 ROOT = Path("/var/lib/sendium-benchmark")
@@ -152,12 +152,13 @@ class Node:
             raise ValueError("Unknown benchmark target")
         self.mode = validate_runtime_mode(document.get("applicationRuntime", "jvm"))
         self.storage_profile = storage_profile(document)
-        self.pending_backend = self.storage_profile.split("/")[0]
+        self.accepted_backend = ACCEPTED_PROFILES.get(self.storage_profile)
+        self.pending_backend = None if self.accepted_backend else self.storage_profile.split("/")[0]
         self.dlr_storage = dlr_storage(document, self.target)
+        if self.accepted_backend and self.source != "sendium":
+            raise ValueError("Accepted storage belongs only to the Sendium gateway node")
         if self.dlr_storage in ("file", "memory") and self.source != "sendium":
             raise ValueError(f"{self.dlr_storage.capitalize()} DLR storage belongs only to the Sendium gateway node")
-        if self.pending_backend not in ("memory", "file"):
-            raise ValueError("Pending backend must be memory or file")
         if self.pending_backend == "file" and (self.target != "sendium" or self.source != "sendium"):
             raise ValueError("File pending storage belongs only to the Sendium gateway node")
         if self.target == "kannel" and self.mode != "jvm":
@@ -267,12 +268,16 @@ class Node:
             deployment["database"] = {**deployment["database"], "username": credentials["username"], "password": credentials["password"]}
         write(self.root / "deployment-private.json", deployment)
         write(self.root / "workload.json", self.document["workload"])
-        completed = subprocess.run([self.java(), "-jar", str(self.root / "harness"), "generate-config",
-                                    str(self.root / "workload.json"), str(self.root / "deployment-private.json"),
-                                    str(self.root / "generated")], capture_output=True, timeout=60, env=child_environment())
+        command = [self.java(), "-jar", str(self.root / "harness"), "generate-config",
+                   str(self.root / "workload.json"), str(self.root / "deployment-private.json"),
+                   str(self.root / "generated")]
+        if self.accepted_backend:
+            command.append(self.accepted_backend)
+        completed = subprocess.run(command, capture_output=True, timeout=60, env=child_environment())
         if completed.returncode:
             raise RuntimeError("Configuration generation failed")
-        self.configure_storage()
+        if not self.accepted_backend:
+            self.configure_storage()
         for name in ("runtime-settings.json", "run-config.json", "effective-configuration.json"):
             self.aws.put(self.bucket, self.prefix + "inputs/harness/generated/" + name,
                          self.root / "generated/harness" / name, immutable=True)

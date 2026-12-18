@@ -10,6 +10,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
@@ -17,6 +18,7 @@ import java.util.TreeMap;
 /** Produces separate private runtime bundles and a sanitized configuration artifact. */
 public final class BenchmarkConfigGenerator {
     private static final SecureRandom RANDOM = new SecureRandom();
+    static final List<String> ACCEPTED_WORKERS = List.of("provider", "correlate", "dlrforward", "moforward", "smpp");
     private final ObjectMapper mapper = new ObjectMapper();
 
     public record Generated(Map<String, String> files) {
@@ -25,6 +27,15 @@ public final class BenchmarkConfigGenerator {
     }
 
     public Generated generate(RunConfig workload, BenchmarkDeployment deployment) throws Exception {
+        return generate(workload, deployment, null);
+    }
+
+    Generated generate(RunConfig workload, BenchmarkDeployment deployment, String acceptedBackend) throws Exception {
+        var database = deployment.database();
+        boolean accepted = acceptedBackend != null;
+        if (accepted && !acceptedBackend.equals(database == null ? "memory" : "postgresql")) {
+            throw new IllegalArgumentException("Accepted storage does not match database configuration");
+        }
         if ("smpp".equals(workload.ingressMode()) && deployment.ingressWindow() < workload.maxOutstandingRequests()
                 || deployment.outgoingRequestTimeoutMillis() <= workload.providerResponseDelayMillis()) {
             throw new IllegalArgumentException("Window capacity or provider response timeout is inconsistent");
@@ -72,6 +83,17 @@ public final class BenchmarkConfigGenerator {
         String downstream = "outSms.instance.smpp.";
         workers.put(downstream + "enable", "" + smpp);
         workers.put(downstream + "type", "smppserver");
+        if (accepted) {
+            workers.put("outSms.instance.correlate.enable", "true");
+            workers.put("outSms.instance.correlate.type", "dlrcorrelator");
+            workers.put("outSms.instance.dlrforward.enable", "true");
+            workers.put("outSms.instance.dlrforward.type", "forward");
+            workers.put("outSms.instance.moforward.enable", "true");
+            workers.put("outSms.instance.moforward.type", "forward");
+            for (String worker : ACCEPTED_WORKERS) {
+                workers.put("outSms.instance." + worker + ".queue.backend", acceptedBackend);
+            }
+        }
         if (smpp) {
             workers.put(downstream + "tps", "0");
             workers.put(downstream + "print.msgs", "false");
@@ -96,20 +118,33 @@ public final class BenchmarkConfigGenerator {
         application.put("quarkus.http.port", "" + deployment.httpPort());
         application.put("quarkus.http.access-log.enabled", "false");
         application.put("quarkus.log.level", "INFO");
-        var database = deployment.database();
+        String datasource = "quarkus.datasource." + (accepted ? "outbound" : "dlr");
+        String databaseEnv = accepted ? "SENDIUM_OUTBOUND_POSTGRESQL_" : "SENDIUM_DLR_POSTGRESQL_";
+        if (accepted) {
+            application.put("sendium.message.accepted.backend", acceptedBackend);
+            application.put("sendium.message.provider-correlation.backend", acceptedBackend);
+            application.put("sendium.message.postgresql.enabled", Boolean.toString(database != null));
+        }
         if (database != null) {
-            application.put("quarkus.datasource.dlr.jdbc.url", "${SENDIUM_DLR_POSTGRESQL_JDBC_URL}");
-            application.put("quarkus.datasource.dlr.username", "${SENDIUM_DLR_POSTGRESQL_USERNAME}");
-            application.put("quarkus.datasource.dlr.password", "${SENDIUM_DLR_POSTGRESQL_PASSWORD}");
-            application.put("quarkus.datasource.dlr.jdbc.min-size", "" + database.poolMinSize());
-            application.put("quarkus.datasource.dlr.jdbc.max-size", "" + database.poolMaxSize());
-            application.put("quarkus.datasource.dlr.jdbc.acquisition-timeout", database.acquisitionTimeoutMillis() + "ms");
-            application.put("sendium.dlr.delivery-claim-duration", database.claimDurationSeconds() + "s");
+            application.put(datasource + ".jdbc.url", "${" + databaseEnv + "JDBC_URL}");
+            application.put(datasource + ".username", "${" + databaseEnv + "USERNAME}");
+            application.put(datasource + ".password", "${" + databaseEnv + "PASSWORD}");
+            application.put(datasource + ".jdbc.min-size", "" + database.poolMinSize());
+            application.put(datasource + ".jdbc.max-size", "" + database.poolMaxSize());
+            application.put(datasource + ".jdbc.acquisition-timeout", database.acquisitionTimeoutMillis() + "ms");
+            if (!accepted) {
+                application.put("sendium.dlr.delivery-claim-duration", database.claimDurationSeconds() + "s");
+            }
         }
 
+        String receiptRouting = accepted ? """
+                correlate:workKind:equals:raw_provider_dlr
+                dlrforward:workKind:equals:client_dlr
+                moforward:workKind:equals:provider_mo
+                """ : "";
         String routing = """
                 [default]
-                MESSAGE:type:==:0
+                %sMESSAGE:type:==:0
                 MESSAGE:type:==:11
                 MESSAGE:type:==:14
                 MESSAGE:type:==:17
@@ -118,7 +153,7 @@ public final class BenchmarkConfigGenerator {
 
                 [MESSAGE]
                 provider::default:
-                """;
+                """.formatted(receiptRouting);
         Map<String, String> files = new LinkedHashMap<>();
         files.put("sendium/conf/smsg.properties", properties(workers));
         files.put("sendium/config/application.properties", properties(application));
@@ -131,9 +166,9 @@ public final class BenchmarkConfigGenerator {
                     password: "%s"
                 """.formatted(smpp ? "SMPP" : "HTTP", deployment.runIdentity(), user, password));
         files.put("sendium/environment.json", json(database == null ? Map.of() : Map.of(
-                "SENDIUM_DLR_POSTGRESQL_JDBC_URL", database.jdbcUrl(),
-                "SENDIUM_DLR_POSTGRESQL_USERNAME", database.username(),
-                "SENDIUM_DLR_POSTGRESQL_PASSWORD", database.password())));
+                databaseEnv + "JDBC_URL", database.jdbcUrl(),
+                databaseEnv + "USERNAME", database.username(),
+                databaseEnv + "PASSWORD", database.password())));
         Map<String, Object> harness = new LinkedHashMap<>();
         harness.put("schemaVersion", 1);
         harness.put("runIdentity", deployment.runIdentity());
@@ -156,7 +191,10 @@ public final class BenchmarkConfigGenerator {
         effective.put("applicationProperties", application);
         effective.put("workerProperties", publicWorkers);
         effective.put("routing", routing);
-        effective.put("dlrStorage", "postgresql");
+        effective.put("dlrStorage", accepted ? acceptedBackend : "postgresql");
+        if (accepted) {
+            effective.put("messageStorageProfile", "accepted-" + acceptedBackend);
+        }
         effective.put("dlrRequested", workload.dlrEnabled());
         com.fasterxml.jackson.databind.node.ObjectNode publicDeployment = mapper.valueToTree(deployment);
         if (database == null) { publicDeployment.remove("database"); }

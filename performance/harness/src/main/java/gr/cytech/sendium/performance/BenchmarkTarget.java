@@ -62,11 +62,11 @@ public enum BenchmarkTarget {
         }
     }
 
-    /**
-     * Sendium is ready only when its DLR storage check reports the selected backend.
-     * PostgreSQL remains required by default even when message-level DLR is disabled.
-     */
     boolean ready(int status, String body, ObjectMapper mapper, String dlrStorage) throws IOException {
+        return ready(status, body, mapper, dlrStorage, false);
+    }
+
+    boolean ready(int status, String body, ObjectMapper mapper, String dlrStorage, boolean accepted) throws IOException {
         String expectedBackend = java.util.List.of("file", "memory").contains(dlrStorage) ? dlrStorage : "postgresql";
         if (this == KANNEL) {
             // This exercises smsbox's actual sendsms handler without admitting a probe SMS.
@@ -75,10 +75,12 @@ public enum BenchmarkTarget {
         if (status != 200) { return false; }
         JsonNode health = mapper.readTree(body);
         if (health == null || !"UP".equals(health.path("status").asText())) { return false; }
+        String checkName = accepted ? "standalone-outbound" : "sendium-dlr-storage";
+        String backendKey = accepted ? "correlationBackend" : "backend";
         for (JsonNode check : health.path("checks")) {
-            if ("sendium-dlr-storage".equals(check.path("name").asText())
+            if (checkName.equals(check.path("name").asText())
                     && "UP".equals(check.path("status").asText())
-                    && expectedBackend.equals(check.path("data").path("backend").asText())) { return true; }
+                    && expectedBackend.equals(check.path("data").path(backendKey).asText())) { return true; }
         }
         return false;
     }
