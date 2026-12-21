@@ -28,16 +28,10 @@ on:
         default: ''
         required: false
       storage_profile:
-        description: 'Sendium pending/selected/routed storage (leave memory/memory/memory for Kannel)'
+        description: Sendium backend for all queues and provider correlation (leave memory for Kannel)
         type: choice
-        options: [memory/memory/memory, file/memory/memory, file/file/memory, file/memory/file, file/file/file]
-        default: memory/memory/memory
-        required: true
-      dlr_storage:
-        description: 'Sendium DLR storage (leave postgresql for Kannel)'
-        type: choice
-        options: [postgresql, file, memory]
-        default: postgresql
+        options: [memory, file, postgresql]
+        default: memory
         required: true
       sendium_instance_type:
         description: Gateway EC2 instance type (Sendium or Kannel)
@@ -60,11 +54,6 @@ on:
       #   type: number
       #   default: 0
       #   required: true
-      warmup_seconds:
-        description: Warm-up seconds (0–600)
-        type: number
-        default: 120
-        required: true
       measurement_seconds:
         description: Measurement seconds (1–3600)
         type: number
@@ -76,21 +65,6 @@ on:
       #   type: number
       #   default: 120
       #   required: true
-      dlr_enabled:
-        description: Request and verify delivery reports
-        type: boolean
-        default: true
-        required: true
-      provider_response_delay_ms:
-        description: Simulated provider response delay in milliseconds (0–10000)
-        type: number
-        default: 5
-        required: true
-      provider_dlr_delay_ms:
-        description: Simulated provider receipt delay in milliseconds (0–60000)
-        type: number
-        default: 1000
-        required: true
 
 permissions:
   contents: read

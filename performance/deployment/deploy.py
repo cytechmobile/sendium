@@ -327,7 +327,6 @@ def documents(staged, result, instances, timeout):
         result_documents["sendium"]["databaseSecretArn"] = result["DatabaseCredentialsArn"]
     result_documents["sendium"]["applicationRuntime"] = mode
     if target == "sendium":
-        result_documents["sendium"]["pendingBackend"] = storage_profile(preset["runtime"]).split("/")[0]
         result_documents["sendium"]["messageStorageProfile"] = storage_profile(preset["runtime"])
         result_documents["sendium"]["dlrStorage"] = dlr_storage(preset["runtime"])
     if target == "kannel":

@@ -151,6 +151,24 @@ public final class BenchmarkRunner {
                         || !effective.path("messageStore").asText().equals(execution.context().application().path("messageStore").asText()))) {
                 throw new IllegalArgumentException("Kannel source or storage configuration differs from execution");
             }
+            String profile = execution.context().application().path("messageStorageProfile").asText();
+            boolean requireAccepted = target == BenchmarkTarget.SENDIUM && List.of("memory", "file", "postgresql").contains(profile);
+            if (requireAccepted) {
+                JsonNode properties = effective.path("applicationProperties");
+                if (!profile.equals(effective.path("messageStorageProfile").asText())
+                        || !profile.equals(effective.path("dlrStorage").asText())
+                        || !profile.equals(properties.path("sendium.message.accepted.backend").asText())
+                        || !profile.equals(properties.path("sendium.message.provider-correlation.backend").asText())
+                        || !Boolean.toString("postgresql".equals(profile))
+                                .equals(properties.path("sendium.message.postgresql.enabled").asText())) {
+                    throw new IllegalArgumentException("Effective Accepted or correlation storage differs from execution");
+                }
+                for (String worker : List.of("provider", "correlate", "dlrforward", "moforward", "smpp")) {
+                    if (!profile.equals(effective.path("workerProperties").path("outSms.instance." + worker + ".queue.backend").asText())) {
+                        throw new IllegalArgumentException("Effective worker storage differs from execution");
+                    }
+                }
+            }
             execution.context().application().set("effectiveConfiguration", effective);
             execution.context().application().put("dlrStorage", effective.path("dlrStorage").asText());
             JsonNode deployment = effective.path("deployment");
@@ -207,7 +225,7 @@ public final class BenchmarkRunner {
                                 HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofString(), 65536));
                         var response = pending.get(timeout, TimeUnit.NANOSECONDS);
                         ready = target.ready(response.statusCode(), response.body(), mapper,
-                                execution.context().application().path("dlrStorage").asText()) && localGatewayReady(runtime);
+                                execution.context().application().path("dlrStorage").asText(), requireAccepted) && localGatewayReady(runtime);
                         if (ready) { break; }
                     } catch (java.io.IOException | java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException ignored) {
                         if (pending != null) { pending.cancel(true); }

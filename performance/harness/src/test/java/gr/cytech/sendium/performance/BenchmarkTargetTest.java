@@ -26,6 +26,7 @@ class BenchmarkTargetTest {
                 {"status":"UP","checks":[{"name":"sendium-dlr-storage","status":"UP","data":{"backend":"postgresql"}}]}
                 """;
         assertTrue(BenchmarkTarget.SENDIUM.ready(200, healthy, mapper, "postgresql"));
+        assertFalse(BenchmarkTarget.SENDIUM.ready(200, healthy, mapper, "postgresql", true));
         assertFalse(BenchmarkTarget.SENDIUM.ready(200, healthy.replace("postgresql", "internal"), mapper, "postgresql"));
         assertFalse(BenchmarkTarget.SENDIUM.ready(200, "{\"status\":\"UP\"}", mapper, "postgresql"));
         assertFalse(BenchmarkTarget.SENDIUM.ready(403, "Authorization failed for sendsms", mapper, "postgresql"));
@@ -37,7 +38,7 @@ class BenchmarkTargetTest {
                 {"status":"UP","checks":[{"name":"standalone-outbound","status":"UP","data":{"correlationBackend":"%s"}}]}
                 """;
         assertFalse(BenchmarkTarget.SENDIUM.ready(200, health.formatted("postgresql"), mapper, "file"));
-        assertTrue(BenchmarkTarget.SENDIUM.ready(200, health.formatted("file"), mapper, "file"));
+        assertTrue(BenchmarkTarget.SENDIUM.ready(200, health.formatted("file"), mapper, "file", true));
         assertTrue(BenchmarkTarget.SENDIUM.ready(200, health.formatted("postgresql"), mapper, "postgresql"));
         assertFalse(BenchmarkTarget.SENDIUM.ready(200, health.formatted("file"), mapper, "postgresql"));
     }

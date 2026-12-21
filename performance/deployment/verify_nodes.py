@@ -49,12 +49,8 @@ def main():
     harnesses = list((workspace / "performance/harness/target").glob("sendium-performance-harness-*.jar"))
     assert len(harnesses) == 1, "Build exactly one current harness artifact first"
     harness = harnesses[0]
-    pending_backend = os.environ.get("SENDIUM_PENDING_BACKEND", "memory")
-    assert pending_backend in ("memory", "file"), "Pending backend must be memory or file"
-    from application_runtime import storage_profile
-    profile = storage_profile({"messageStorageProfile": os.environ.get(
-        "SENDIUM_STORAGE_PROFILE", pending_backend + "/memory/memory")})
-    pending_backend = profile.split("/")[0]
+    profile = os.environ.get("SENDIUM_STORAGE_PROFILE", "postgresql")
+    assert profile in ("memory", "file", "postgresql"), "Select one Accepted storage backend"
     native_archive = os.environ.get("SENDIUM_NATIVE_ARCHIVE")
     native_build = read(Path(native_archive).with_name("build-manifest.json"))["nativeBuild"] if native_archive else None
     evidence = Path(os.environ["SENDIUM_NODE_EVIDENCE"]) if os.environ.get("SENDIUM_NODE_EVIDENCE") else None
@@ -89,27 +85,34 @@ def main():
                             measurementSeconds=2, drainTimeoutSeconds=10, providerDlrDelayMillis=100)
             deployment = read(workspace / "performance/harness/src/test/resources/deployment.json")
             deployment.update(runIdentity=identity, sendiumHost="127.0.0.1", harnessHost="127.0.0.1")
-            deployment["database"]["jdbcUrl"] = "jdbc:postgresql://" + os.environ["POSTGRES_HOST"] + ":5432/postgres"
-            deployment["database"].pop("username")
-            deployment["database"].pop("password")
+            database_fields = {}
+            database_evidence = {"provisioned": False, "resourceMetricsRequired": False}
+            if profile == "postgresql":
+                deployment["database"]["jdbcUrl"] = "jdbc:postgresql://" + os.environ["POSTGRES_HOST"] + ":5432/postgres"
+                deployment["database"].pop("username")
+                deployment["database"].pop("password")
+                database_fields["databaseSecretArn"] = "local-fixture"
+                database_evidence = {"engine": "postgresql"}
+            else:
+                deployment.pop("database")
             execution = {"schemaVersion": 1, "readinessTimeoutSeconds": 45 if run_application else 3, "retentionSeconds": 300, "intervalBudget": 256,
                 "context": {"provenance": {"branch": "node-verification", "applicationCommit": "ab" * 20,
                     "harnessRevision": "cd" * 20, "workflowRunUrl": None, "runIdentity": identity,
                     "artifacts": [{"name": "harness", "sha256": digest(harness)}]},
                     "application": {"runtime": "native" if native_archive else "jvm", "jvmArguments": [],
                         **({"nativeArguments": ["-Xms128m", "-Xmx512m"], "nativeBuild": native_build} if native_archive else {}),
-                          "connections": {}, "dlrStorage": "postgresql", "messageStorageProfile": profile},
+                          "connections": {}, "dlrStorage": profile, "messageStorageProfile": profile},
                     "infrastructure": {"preset": "local-test", "region": "local", "sendium": {"architecture": native_build["architecture"]} if native_build else {}, "harness": {},
-                                       "database": {"engine": "postgresql"}}, "diagnostics": []},
+                                       "database": database_evidence}, "diagnostics": []},
                 "resources": {"schemaVersion": 1, "sendiumSamples": None, "harnessSamples": None, "cpuCredits": None, "sampleBudget": 120},
                 "sampling": None}
             common = {"runIdentity": identity, "region": "local", "bucket": "bucket", "artifacts": artifacts,
                       "jvmArguments": ["-Xms128m", "-Xmx512m"], "sampleIntervalSeconds": 1, "sampleBudget": 120, "timeoutSeconds": 90}
-            sendium = Node({**common, "source": "sendium", "deployment": deployment, "workload": workload, "pendingBackend": pending_backend, "messageStorageProfile": profile,
+            sendium = Node({**common, "source": "sendium", "deployment": deployment, "workload": workload, "messageStorageProfile": profile,
                             **({"applicationRuntime": "native", "nativeArguments": ["-Xms128m", "-Xmx512m"],
                                 "architecture": {"x86_64": "x86_64", "aarch64": "arm64"}[platform.machine()]}
                                if native_archive else {}),
-                            "databaseSecretArn": "local-fixture"}, aws=aws)
+                            **database_fields}, aws=aws)
             harness_node = Node({**common, "source": "harness", "artifacts": {key: value for key, value in artifacts.items() if key != "application"},
                                  "execution": execution}, aws=aws)
             sendium.install_files()
@@ -132,6 +135,7 @@ def main():
                 assert not harness_thread.is_alive()
                 report = read(harness_node.root / "report/results.json")
                 assert report["configuration"]["application"]["messageStorageProfile"] == profile
+                assert report["configuration"]["application"]["dlrStorage"] == profile
                 if run_application:
                     assert report["validity"]["status"] != "failed", report["validity"]
                     counts = report["overall"]["counts"]
@@ -145,7 +149,7 @@ def main():
                 if run_application:
                     sendium_thread.join(timeout=90)
                     assert not sendium_thread.is_alive()
-                    if pending_backend == "file":
+                    if profile == "file":
                         assert (sendium.root / "outbound/accepted.db").is_file(), "Application did not open the configured Accepted file"
                 output = aws.directory / "bucket" / prefix / "outputs"
                 published = [path for path in output.rglob("*") if path.is_file()]

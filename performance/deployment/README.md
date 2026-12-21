@@ -272,10 +272,10 @@ These use a stateful AWS substitute; real AWS runs remain the verification of
 lifecycle and authorization behavior.
 
 Opt-in Linux verification uses built application/harness artifacts and a disposable
-PostgreSQL 17 container. It substitutes a local object/secret transport, but runs
+PostgreSQL 17 container for the PostgreSQL profile. It substitutes a local object/secret transport, but runs
 actual archive installation, configuration generation, application/harness JVMs,
 samplers, supervision, publication and secret checks. It covers HTTP with DLR,
-SMPP without DLR, and an application-readiness failure that must still publish a
+SMPP with DLR, and an application-readiness failure that must still publish a
 failed JSON/Markdown report. It uses fixture credentials/local PostgreSQL without
 TLS; AWS TLS, ARM64 binaries, SSM/systemd and IAM/endpoint behavior require Task 6.1.
 
@@ -285,9 +285,12 @@ docker build -f performance/deployment/Dockerfile.verification \
 docker network create sendium-node-verification-352
 docker run -d --name sendium-node-postgres-352 --network sendium-node-verification-352 \
   -e POSTGRES_PASSWORD=node-test-password postgres:17-alpine
-docker run --rm --network sendium-node-verification-352 \
-  --mount "type=bind,source=$PWD,target=/workspace,readonly" \
-  -e POSTGRES_HOST=sendium-node-postgres-352 sendium:node-deployment-verification
+for profile in memory file postgresql; do
+  docker run --rm --network sendium-node-verification-352 \
+    --mount "type=bind,source=$PWD,target=/workspace,readonly" \
+    -e SENDIUM_STORAGE_PROFILE="$profile" -e POSTGRES_HOST=sendium-node-postgres-352 \
+    sendium:node-deployment-verification
+done
 docker rm -f sendium-node-postgres-352
 docker network rm sendium-node-verification-352
 ```
