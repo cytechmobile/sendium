@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.0.0](https://github.com/cytechmobile/sendium/compare/v0.13.0...v1.0.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* **outbound:** The staged OutboundCoordinator API, Pending/Selected/Routed stores, and their configuration are removed. Start the new standalone pipeline with fresh stores and drain or preserve any existing backlog before cutover. Existing staged data is not migrated. The embedded QueueProvider and router queue integration remain supported.
+
+### Features
+
+* **outbound:** route standalone SMS, DLRs, and MOs through Accepted ([#462](https://github.com/cytechmobile/sendium/issues/462)) ([cc6a87b](https://github.com/cytechmobile/sendium/commit/cc6a87b21ea5853bc8169dfe21c953ce1fa8d79b))
+
+
+### Documentation
+
+* explain Sendium configuration for one HTTP client and one SMPP provider ([aaf1482](https://github.com/cytechmobile/sendium/commit/aaf14826bd30159f5a95602b6064e6044e0f83c7))
+
 ## [0.13.0](https://github.com/cytechmobile/sendium/compare/v0.12.0...v0.13.0) (2026-12-11)
 
 
