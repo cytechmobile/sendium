@@ -29,20 +29,48 @@ public final class CommentCheck {
     public static void main(String[] args) throws Exception {
         String baseline = git("rev-parse", "HEAD").strip();
         String staged = git("write-tree").strip();
-        String[] changes = git("diff", "--name-status", "-z", "--find-renames", "--diff-filter=AMR",
-                baseline, staged, "--").split("\u0000");
+        String statusOutput = git("diff", "--name-status", "-z", "--find-renames", "--diff-filter=AMR",
+                baseline, staged, "--");
         int failures = 0;
-        for (int i = 0; i < changes.length && !changes[i].isEmpty();) {
-            String status = changes[i++];
-            String oldPath = changes[i++];
-            String newPath = status.startsWith("R") ? changes[i++] : oldPath;
-            if (isJavaSource(newPath) && !status.equals("R100")) {
-                failures += checkFile(baseline, staged, oldPath, newPath, status.equals("A"));
+        for (Change change : parseChanges(statusOutput)) {
+            if (isJavaSource(change.newPath()) && !change.status().equals("R100")) {
+                failures += checkFile(baseline, staged, change.oldPath(), change.newPath(), change.status().equals("A"));
             }
         }
         if (failures > 0) {
             throw new IllegalStateException("Fix the staged Java comments and stage the corrections.");
         }
+    }
+
+    static List<Change> parseChanges(String output) throws IOException {
+        List<Change> changes = new ArrayList<>();
+        if (output.isEmpty()) {
+            return changes;
+        }
+        if (!output.endsWith("\u0000")) {
+            throw new IOException("Incomplete Git name-status output: missing final NUL separator.");
+        }
+        String[] fields = output.substring(0, output.length() - 1).split("\u0000", -1);
+        for (int i = 0; i < fields.length;) {
+            String status = fields[i++];
+            boolean rename = status.matches("R[0-9]{1,3}");
+            if (!rename && !status.matches("[AM]")) {
+                throw new IOException("Unexpected Git name-status code: " + status);
+            }
+            if (i >= fields.length || fields[i].isEmpty()) {
+                throw new IOException("Git name-status record " + status + " is missing its path.");
+            }
+            String oldPath = fields[i++];
+            String newPath = oldPath;
+            if (rename) {
+                if (i >= fields.length || fields[i].isEmpty()) {
+                    throw new IOException("Git rename record for " + oldPath + " is missing its destination path.");
+                }
+                newPath = fields[i++];
+            }
+            changes.add(new Change(status, oldPath, newPath));
+        }
+        return changes;
     }
 
     private static boolean isJavaSource(String path) {
@@ -54,13 +82,7 @@ public final class CommentCheck {
         String patch = git("--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
                 "--text", "--unified=0", "--diff-algorithm=myers", "--no-indent-heuristic", "--find-renames",
                 baseline, staged, "--", oldPath, newPath);
-        List<Hunk> hunks = new ArrayList<>();
-        for (String line : patch.lines().toList()) {
-            Matcher matcher = HUNK.matcher(line);
-            if (matcher.find()) {
-                hunks.add(new Hunk(range(matcher, 1), range(matcher, 3)));
-            }
-        }
+        List<Hunk> hunks = parseHunks(newPath, patch);
         if (hunks.isEmpty()) {
             return 0;
         }
@@ -94,9 +116,25 @@ public final class CommentCheck {
         return failures;
     }
 
-    private static Range range(Matcher matcher, int firstGroup) {
-        String count = matcher.group(firstGroup + 1);
-        return new Range(Integer.parseInt(matcher.group(firstGroup)), count == null ? 1 : Integer.parseInt(count));
+    static List<Hunk> parseHunks(String path, String patch) throws IOException {
+        List<Hunk> hunks = new ArrayList<>();
+        for (String line : patch.lines().toList()) {
+            Matcher matcher = HUNK.matcher(line);
+            if (matcher.find()) {
+                hunks.add(new Hunk(range(path, matcher, 1), range(path, matcher, 3)));
+            }
+        }
+        return hunks;
+    }
+
+    private static Range range(String path, Matcher matcher, int firstGroup) throws IOException {
+        try {
+            String count = matcher.group(firstGroup + 1);
+            return new Range(Integer.parseInt(matcher.group(firstGroup)), count == null ? 1 : Integer.parseInt(count));
+        } catch (NumberFormatException exception) {
+            throw new IOException("Git diff hunk line number or count is out of range for " + path
+                    + ": " + matcher.group(), exception);
+        }
     }
 
     private static List<Comment> comments(String path, String source) throws Exception {
@@ -154,13 +192,16 @@ public final class CommentCheck {
     private record Comment(int start, int end, String text) {
     }
 
-    private record Range(int start, int count) {
+    record Change(String status, String oldPath, String newPath) {
+    }
+
+    record Range(int start, int count) {
         boolean touches(Comment comment) {
             return count == 0 ? comment.start() <= start && start < comment.end()
-                    : comment.start() < start + count && start <= comment.end();
+                    : comment.start() < (long) start + count && start <= comment.end();
         }
     }
 
-    private record Hunk(Range before, Range after) {
+    record Hunk(Range before, Range after) {
     }
 }
