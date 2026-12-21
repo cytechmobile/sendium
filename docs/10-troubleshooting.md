@@ -77,11 +77,11 @@ Check:
 
 Check:
 
-- The HTTP submission includes a URL-encoded `dlr-url` parameter.
+- Native JSON submissions include `callbackUrl`; Kannel submissions include a URL-encoded `dlr-url` and a `dlr-mask` that selects the receipt's outcome.
 - The callback endpoint is reachable from the Sendium container or host.
 - The callback URL uses supported placeholders from [Webhooks](07-webhooks.md).
-- The receiving endpoint returns an HTTP status from `200` to `399`.
-- Logs contain DLR forwarding failures or retry messages.
+- The receiving endpoint returns a `2xx` status.
+- The [standalone DLR routes](05-routing-engine.md) select the correlator and DLR forwarder. Check logs for missing provider correlation, failed queue handoffs, or exhausted HTTP attempts.
 
 ## MO Callback Is Not Received
 
@@ -90,7 +90,7 @@ Check:
 - `forward.mo.url` is configured on the SMPP client worker receiving MO messages.
 - `forward.mo.format` is set to `JSON` or `FORM`.
 - The callback endpoint is reachable from the Sendium container or host.
-- The receiving endpoint returns an HTTP status from `200` to `399`.
+- The receiving endpoint returns a `2xx` status, and the `provider_mo` route selects the MO forwarder.
 - Full incoming MO detail requires temporary `print.mos = true` and should be treated as sensitive.
 
 ## Logs Are Missing

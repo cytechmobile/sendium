@@ -78,6 +78,9 @@ Let's break down a complete `routingTable.conf` example:
 
 ```ini
 [default]
+correlator:workKind:equals:raw_provider_dlr
+forwarder:workKind:equals:client_dlr
+moforwarder:workKind:equals:provider_mo
 MESSAGE:type:==:0
 MESSAGE:type:==:11
 MESSAGE:type:==:10
@@ -91,18 +94,11 @@ testRoute::default:
 
 ### 1. The `[default]` Table
 This is the entry point for incoming messages.
+* The first three rules route provider DLRs, enriched client DLRs, and MOs before any rules that match by message type.
 * `MESSAGE:type:==:0`: If the message is a standard text SMS (`type 0`), forward it to the `[MESSAGE]` routing table for further evaluation.
 * `MESSAGE:type:==:11`: If the message is UCS-2 (`type 11`), forward it to the `[MESSAGE]` table.
 * `MESSAGE:type:==:10`: If the message is binary (`type 10`), forward it to the `[MESSAGE]` table.
 * `smppserver.smpp:type:==:18`: If the message is a Delivery Receipt (`type 18`), route it directly to the `smppserver.smpp` worker instance.
-
-In the opt-in standalone Accepted flow, use these rules before any direct-to-SMPP DLR rule or SMS default:
-
-```text
-correlator:workKind:equals:raw_provider_dlr
-forwarder:workKind:equals:client_dlr
-moforwarder:workKind:equals:provider_mo
-```
 
 Configure `correlator` as worker type `dlrcorrelator` and both `forwarder` and `moforwarder` as type `forward` in `smsg.properties`. The `workKind` field distinguishes raw receipts, enriched receipts, and MOs without changing their `type`: both receipt kinds remain type `18`, and MOs use their original message format. An MO uses the provider worker's `forward.mo.url` and format. If the callback is missing, the forwarder counts and drops the MO. Enriched DLRs use HTTP or SMPP as specified by their return metadata. These rules apply to the standalone Accepted flow.
 

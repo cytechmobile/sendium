@@ -53,7 +53,7 @@ The generated `SENDIUM_HTTP_API_KEY` authenticates the native JSON API (`POST /a
 
 Using `--force` regenerates the HTTP API key, HTTP/SMPP credentials and configuration while preserving the generated local database password required by the existing PostgreSQL volume. The local password is retained separately from an external database password, so switching to an external database and later returning to the bundled database does not break authentication. When startup is enabled, Quick Start recreates the containers so the new credentials and worker configuration take effect together. With `--no-start`, it prints the required `docker compose up -d --force-recreate --remove-orphans` command instead.
 
-To use an operator-managed PostgreSQL database, set `SENDIUM_DLR_POSTGRESQL_JDBC_URL`, `SENDIUM_DLR_POSTGRESQL_USERNAME`, and `SENDIUM_DLR_POSTGRESQL_PASSWORD` together before running Quick Start. The generated Compose file then omits the local PostgreSQL service. See [DLR Persistence](13-dlr-persistence.md) for TLS, permissions, retention, and durability guidance.
+To use an operator-managed PostgreSQL database, set `SENDIUM_DLR_POSTGRESQL_JDBC_URL`, `SENDIUM_DLR_POSTGRESQL_USERNAME`, and `SENDIUM_DLR_POSTGRESQL_PASSWORD` together before running Quick Start. The script maps those inputs to the standalone outbound datasource settings, and the generated Compose file omits the local PostgreSQL service. See [Standalone Outbound Storage](14-outbound-storage.md) for storage settings and recovery behavior.
 
 To generate a separate runtime using the native image, first stop any generated runtime using the same local ports:
 
@@ -265,4 +265,4 @@ docker stop sendium
 docker rm sendium
 ```
 
-See [DLR Persistence](13-dlr-persistence.md) before changing how the database volume is managed.
+See [Standalone Outbound Storage](14-outbound-storage.md) before changing how the database volume is managed.

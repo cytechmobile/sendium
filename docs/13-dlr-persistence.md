@@ -14,8 +14,10 @@ HTTP callback.
 
 ## Legacy DLR storage reference
 
-The remainder documents the older DLR persistence subsystem for existing deployments and embedded
-applications that opt in at build time. It is not part of standalone Accepted processing.
+> **Deprecated: Sendium-managed DLR persistence.** Use the [Accepted flow](#standalone-accepted-flow)
+> for standalone Sendium. This reference remains available for existing deployments that explicitly
+> enable the old subsystem. The deprecation does not apply to the shared `Tracker` interface or to
+> DLR handling provided by applications that embed `sendium-core`.
 
 Sendium stores the state needed to correlate upstream delivery receipts (DLRs) and track terminal HTTP/SMPP delivery after an upstream provider outcome. PostgreSQL is the durable default. A single instance can instead use [local file storage](#local-file-storage), [process-local memory](#memory-and-disabled-handling), or explicit disabled handling.
 

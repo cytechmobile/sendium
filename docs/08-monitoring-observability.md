@@ -18,7 +18,7 @@ For a local Docker or development run, verify the endpoint with:
 curl http://localhost:8080/q/metrics
 ```
 
-The endpoint exposes Quarkus, JVM, HTTP server, and Micrometer runtime metrics. Sendium's PostgreSQL DLR subsystem also registers its selected-backend gauge and storage-operation timers.
+The endpoint exposes Quarkus, JVM, HTTP server, and Micrometer runtime metrics. The optional legacy PostgreSQL DLR subsystem also registers its selected-backend gauge and storage-operation timers.
 
 ## SMS Operations Metrics
 
@@ -106,7 +106,7 @@ sum by (provider) (rate(sendium_sms_provider_response_seconds_count[5m]))
 
 ### Implemented Receipt Event Counters
 
-`sendium_dlr_outcomes_total{provider,outcome="delivered|failed|expired"}` counts tracked final provider receipts only when the managed PostgreSQL storage boundary returns a newly committed transition. This covers synchronous resolution and batched processing. A duplicate/unknown receipt returning no transition, failed transaction, admission of a correlation, or provider submission rejection does not increment it. Provider-reported expiry is `expired`; local retention deletion is not a receipt outcome. Delivered includes the existing delivered/seen mappings; other terminal failures use `failed`. The unit is a resolved correlation message record, following existing multipart aggregation, not necessarily one unique customer SMS.
+`sendium_dlr_outcomes_total{provider,outcome="delivered|failed|expired"}` is a legacy managed DLR metric. It counts tracked final provider receipts only when the managed PostgreSQL storage boundary returns a newly committed transition. This covers synchronous resolution and batched processing. A duplicate/unknown receipt returning no transition, failed transaction, admission of a correlation, or provider submission rejection does not increment it. Provider-reported expiry is `expired`; local retention deletion is not a receipt outcome. Delivered includes the existing delivered/seen mappings; other terminal failures use `failed`. The unit is a resolved correlation message record, following existing multipart aggregation, not necessarily one unique customer SMS.
 
 `sendium_dlr_return_attempts_total{channel="http|smpp",result="success|failure"}` measures external receipt-return attempts separately:
 
@@ -150,7 +150,7 @@ Each metric answers an operator question and suggests an action:
 | Metric | Purpose / operator action | Type / labels | Counting boundary |
 | :--- | :--- | :--- | :--- |
 | `sendium_sms_submissions_total` | See accepted/rejected traffic per protocol; investigate ingress failures or capacity pressure. | Counter; `ingress`, `result` | One classified SMS submission decision at HTTP/SMPP ingress. Internal retries are not submissions. |
-| `sendium_outbound_worker_handoff_rejected_total` | Detect a routed item that a worker queue did not accept. | Counter | Once per failed worker offer. Routing misses are excluded. |
+| `sendium_outbound_worker_handoff_rejected_total` | Detect a routed item that a worker queue did not accept. | Counter | Once per failed enqueue after the item was removed from Accepted. The router does not retry the handoff. Routing misses are excluded. |
 | `sendium_sms_account_submissions_total` | Compare accepted ingress traffic by authenticated account. | Counter; `accountId`, `ingress` | Accepted submissions only; shared credential accounts aggregate. Missing configured accountId is omitted. Not per-account provider/receipt tracking. |
 | `sendium_sms_provider_attempts_total` | Graph provider traffic and retry load; investigate rising retries or lost sending progress. | Counter; `provider`, `kind` | One actual invocation of the provider request-send boundary per SMS part, with `kind=initial` or `retry`. Requests generated but never passed to sending are excluded. Includes invocations ending in transport failure, not proof the provider received them. Retry scheduling or handoff retry alone does not increment this counter. |
 | `sendium_sms_provider_in_flight` | Identify accumulating unanswered requests; check provider connectivity and response progress. | Gauge; `provider` | Attempt started but not yet completed by its first response, timeout, or local failure. Release before required handoff processing, not at submission-chain completion. |
@@ -174,6 +174,9 @@ Suppressed callbacks are not successful client returns. Retention removal is not
 - Never label metrics with gateway/provider message IDs, phone numbers, payloads, callback URLs, arbitrary exception text, or error codes received from external systems. Adding or redefining a common label/state requires a contract review.
 
 ### Storage Collection Controls And Availability
+
+These settings and occupancy queries describe the optional legacy managed DLR store. They do
+not report the standalone Accepted queue, worker queues, or provider correlation map.
 
 Storage configuration (changes require restart):
 

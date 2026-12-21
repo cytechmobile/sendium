@@ -22,9 +22,9 @@ start packaged Sendium using its generated working directory/environment. This
 avoids an initial failed provider bind and reconnection delay. An already-running
 application can also reconnect to the new provider. Readiness requires HTTP `UP`,
 an `UP` `standalone-outbound` check reporting the selected `correlationBackend`, and a provider bind.
-The backend is `file` when the effective configuration's `dlrStorage` is `file`; otherwise it is
-`postgresql`, which remains required even when message-level DLR is disabled. SMPP ingress
-connects when selected; optional local sampling must produce a baseline.
+The backend must match the effective configuration's `dlrStorage`: `postgresql`, `file`, or `memory`.
+PostgreSQL is required for a PostgreSQL-backed run even when individual messages do not request DLRs.
+SMPP ingress connects when selected; optional local sampling must produce a baseline.
 
 ### Target-aware execution
 

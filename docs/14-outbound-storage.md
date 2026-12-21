@@ -1,8 +1,8 @@
 # Standalone Outbound Storage
 
 HTTP and SMPP submissions, provider delivery receipts (DLRs), and mobile-originated messages (MOs)
-enter one Accepted queue. Sendium acknowledges ingress after its offer succeeds. The dispatcher
-polls Accepted, evaluates the routing rules, and offers each item to its selected worker queue.
+enter one Accepted queue. Sendium acknowledges ingress after enqueue succeeds. The dispatcher
+polls Accepted, evaluates the routing rules, and enqueues each item for its selected worker.
 Configure the [Accepted work routes](05-routing-engine.md) before the catch-all SMS rule.
 
 ## Choose backends
@@ -44,18 +44,23 @@ using only memory and file backends needs no PostgreSQL connection.
   The next cycle starts immediately after progress; if no work progresses, the router waits 100 ms.
 - Polling removes queued work. Persistent queues keep work that has not been polled. A crash
   after a destructive poll can lose in-flight work, including any unprocessed items in a batch.
-- A routing miss is offered back to Accepted. If a selected worker rejects an offer, Sendium
-  logs and counts the failed handoff and continues routing.
+- Standalone handoffs use timed enqueue with a five-second default. A routing miss is enqueued
+  back in Accepted. If a selected worker queue rejects or fails the enqueue, Sendium logs and
+  counts the failed handoff and continues routing without re-enqueueing that item.
 - The SMPP destination records the provider mapping after acceptance. Correlation is keyed by
-  provider namespace and provider message ID. Mappings expire after seven days; a matched
-  terminal DLR consumes its mapping. The [forwarding rules](13-dlr-persistence.md) describe
-  client delivery and retries.
+  provider namespace and provider message ID. In persistent stores, `sent_at` records provider
+  acknowledgement time and `payload` contains DLR return metadata. Mappings expire after seven
+  days; a matched terminal DLR consumes its mapping. See the [standalone forwarding rules](13-dlr-persistence.md#standalone-accepted-flow)
+  for client delivery and retries.
 - Run one active Sendium instance per queue set and correlation map. For a stopped file instance,
   back up the entire storage directory. Queue rows and correlation mappings may also live in
   different backends; there is no cross-store snapshot or transaction.
 
 The cutover uses fresh storage. Sendium does not import the superseded Pending/Selected/Routed
 spool or old standalone DLR data. Preserve any older stores and their compatible binary separately.
+If you ran an earlier PR build with `accepted_at` and `return_metadata` columns, use a fresh
+outbound PostgreSQL schema or a fresh SQLite `provider-correlation.db`. SQLite queue files do not
+need to be recreated for this column rename.
 
 The staged Java API (`OutboundCoordinator`, `PendingMessageStore`, `SelectedRouterStore`,
 and `RoutedWorkStore`) was removed with those backends. The existing embedded `QueueProvider`

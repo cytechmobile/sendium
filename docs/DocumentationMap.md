@@ -21,7 +21,7 @@ Sendium is an open-source, headless SMS gateway for high-throughput messaging. I
 | Start migrating from Kannel config | [Kannel migration converter](https://cytechmobile.github.io/sendium/kannelconverter/) |
 | Understand releases and publishing | [11. Release Process](11-release-process.md) |
 | Review current features and roadmap | [12. Features And Roadmap](12-features-roadmap.md) |
-| Configure PostgreSQL or file DLR persistence, back up file DLR storage and review durability | [13. DLR Persistence](13-dlr-persistence.md) |
+| Configure standalone receipt forwarding and retries, or look up legacy DLR persistence | [13. DLR Persistence](13-dlr-persistence.md) |
 | Understand outbound storage and extension contracts | [14. Outbound Message Storage](14-outbound-storage.md) |
 | Interpret historical source, selected, routed and cleanup records | [15. Filesystem Record Schemas](15-pending-record-schema.md) |
 | Recover a legacy Pending/Selected/Routed spool | [16. Filesystem Outbound Storage](16-filesystem-pending-storage.md) |
@@ -65,7 +65,7 @@ Sendium expects these files in the configured `conf` directory. The Docker quick
 | [10. Troubleshooting](10-troubleshooting.md) | Common startup, authentication, routing, SMPP, webhook, and logging issues. |
 | [11. Release Process](11-release-process.md) | Release Please flow, Conventional Commit rules, release PR handling, GitHub Packages, and Docker publishing. |
 | [12. Features And Roadmap](12-features-roadmap.md) | Current product capabilities, planned roadmap phases, and related feature documentation. |
-| [13. DLR Persistence](13-dlr-persistence.md) | PostgreSQL and local file setup, retention, restart guarantees, diagnostics, stopped file backup, and durability limits. |
+| [13. DLR Persistence](13-dlr-persistence.md) | Standalone receipt forwarding and retry settings; separate reference for legacy managed DLR storage. |
 | [14. Outbound Message Storage](14-outbound-storage.md) | Diagram-led lifecycle guide, class responsibilities, capacity bounds, retries, shutdown, profiles, and extension contracts. |
 | [15. Filesystem Record Schemas](15-pending-record-schema.md) | Historical CBOR record formats for the superseded staged pipeline. |
 | [16. Filesystem Outbound Storage](16-filesystem-pending-storage.md) | Historical deployment and recovery guide for the superseded staged spool. |
@@ -106,7 +106,7 @@ When Sendium is running, the HTTP API can be inspected through:
 7. Submit a test message using [HTTP API](06-http-api.md).
 8. Add delivery callbacks using [Webhooks](07-webhooks.md).
 9. Monitor the service using [Monitoring And Observability](08-monitoring-observability.md).
-10. Review storage guarantees in [DLR Persistence](13-dlr-persistence.md).
+10. Review storage and recovery guarantees in [Standalone Outbound Storage](14-outbound-storage.md).
 11. Review current and planned product scope in [Features And Roadmap](12-features-roadmap.md).
 12. Learn how releases are created and published in [Release Process](11-release-process.md).
 

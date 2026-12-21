@@ -107,8 +107,9 @@ message content:
 
 An optional `callbackUrl` receives JSON POST with `messageId`, `status` (`delivered` or `failed`),
 and nullable `errorCode`. Provider submission rejection also produces `failed`. No Kannel URL
-placeholders or receipt mask are needed. Callbacks require `sendium.dlr.persistence.enabled=true`
-and its configured PostgreSQL datasource. Delivery is at-least-once: handle duplicates by `messageId`.
+placeholders or receipt mask are needed. Standalone callbacks use the Accepted DLR workers and routing
+rules. They do not require PostgreSQL or legacy DLR persistence.
+Handle possible duplicates by `messageId`.
 See [native callbacks and retry behavior](07-webhooks.md#native-json-delivery-callbacks).
 
 ### HTTPS, proxies, logs and rate limits
@@ -246,9 +247,9 @@ For a manual installation, replace the environment variables with the HTTP `syst
 123e4567-e89b-12d3-a456-426614174000
 ```
 
-In the standalone runtime, `202 Accepted` means admission into the memory-backed pending store. The source remains retained through routing, provider processing, and required DLR handoffs. Capacity rejection returns `503`; a failing coordinator is never replaced by legacy queue admission. Embedded callers without a coordinator retain the legacy in-memory queue path. The memory profile is non-durable across restart. See [Outbound Message Storage](14-outbound-storage.md).
+In standalone Sendium, `202 Accepted` means the submission was enqueued in the configured Accepted queue. An enqueue rejected because the queue is full or the handoff times out returns `503`. Embedded callers without Accepted use the embedding application's router queue. See [Standalone Outbound Storage](14-outbound-storage.md).
 
-Neither memory admission path writes an outbound message or DLR row to PostgreSQL. Acceptance does not prove that a viable route exists, that an upstream SMSC accepted the message, or that a handset received it. Durable DLR state is created only after an upstream provider outcome. Local-only Quick Start installations have no outbound route. Check routing configuration, the SMPP client connection, message lifecycle logs, submit response, and delivery receipt for those later stages.
+Memory-backed admission is not durable across restart. A file- or PostgreSQL-backed Accepted queue retains items until they are removed for routing; it does not retain a source record through every subsequent handoff. Acceptance does not prove that a route exists, that an upstream SMSC accepted the message, or that a handset received it. Local-only Quick Start installations have no outbound route. Check routing configuration, the SMPP client connection, and message lifecycle logs for those later stages.
 
 ## Related Documentation
 
