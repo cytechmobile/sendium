@@ -17,14 +17,10 @@ public class BasicSmppSessionContext implements SmppSessionContext {
     private final String product;
 
     public BasicSmppSessionContext(SmppServerWorker worker, CredentialFileWatcher.Credential credential) {
-        // For the basic file-based auth, the systemId serves as the accountId
         this.systemId = credential.systemId();
         this.configuredAccountId = credential.accountId();
         this.accountId = Strings.isNullOrEmpty(credential.accountId()) ? credential.systemId() : credential.accountId();
 
-        // Assuming your basic SmppServerWorker has getters for global defaults.
-        // If you decide to add these fields to the YAML, you would change this to something like:
-        // this.maxConnections = credential.maxConnections() != null ? credential.maxConnections() : worker.getDefaultMaxConnections();
         this.maxConnections = worker.getDefaultMaxConnectionPerUser();
         this.maxRate = worker.getMaxRate(credential.accountId());
         this.windowSize = worker.getMaxPending();
@@ -32,7 +28,6 @@ public class BasicSmppSessionContext implements SmppSessionContext {
         this.requestExpiryTimeout = worker.getResponseTimeout();
         this.writeTimeout = worker.getWriteTimeout();
 
-        // Product can be mapped from the credential if you add it to the YAML, otherwise default to empty
         this.product = credential.product() != null ? credential.product() : "";
     }
 

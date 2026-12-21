@@ -31,7 +31,7 @@ class FileDlrForcedRestartTest {
     void committedBoundariesSurviveForcedDeath(String operation, String boundary) throws Exception {
         crash(operation, boundary);
         String id = Files.readString(root.resolve("id"));
-        // "after" means the operation returned successfully; "before" means its commit had not started.
+        // WHY: "after" means the operation returned successfully; "before" means its commit had not started.
         boolean applied = boundary.equals("after");
         try (var storage = FileDlrStorage.open(root)) {
             var state = storage.getState(id);
@@ -47,7 +47,6 @@ class FileDlrForcedRestartTest {
                 }
                 case "claim" -> {
                     assertThat(state.orElseThrow().getDeliveryAttemptCount()).isEqualTo(applied ? 1 : 0);
-                    // A committed claim's lease survives; an uncommitted one never existed.
                     assertThat(storage.startDeliveryAttempt(id, MessageState.DeliveryChannel.HTTP).isPresent())
                             .isEqualTo(!applied);
                 }
@@ -61,7 +60,6 @@ class FileDlrForcedRestartTest {
         }
         try (Connection connection = raw(root)) {
             assertThat(single(connection, "PRAGMA integrity_check")).isEqualTo("ok");
-            // No mixed generation: correlations exist only for receipts still waiting for their provider.
             assertThat(single(connection, """
                     SELECT count(*) FROM provider_correlation c JOIN dlr_message m USING (gateway_message_id)
                     WHERE m.delivery_status <> 'WAITING_PROVIDER'
@@ -123,7 +121,6 @@ class FileDlrForcedRestartTest {
             }
             Path ready = root.resolve("ready");
             if (args[2].equals("before")) {
-                // Hold the transaction open with all changes staged; death must roll it back.
                 storage.beforeCommit = c -> {
                     signal(ready);
                     awaitDeath();

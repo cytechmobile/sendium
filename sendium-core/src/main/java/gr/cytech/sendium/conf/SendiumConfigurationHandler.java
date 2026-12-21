@@ -32,7 +32,6 @@ public class SendiumConfigurationHandler implements SendiumConfigurationProvider
     public Set<PropertyChangeListener> listeners;
 
     public SendiumConfigurationHandler() {
-        // CDI
     }
 
     @PostConstruct
@@ -69,9 +68,7 @@ public class SendiumConfigurationHandler implements SendiumConfigurationProvider
         }
 
         if (key != null && key.contains(".instance.")) {
-            // Transform "outSms.instance.worker_name.property" into "outSms.default.property"
-            // worker X will search for their outSms.instance.X.filters.afterDoMessageSuccess
-            // When X asks for its filters, the handler translates the request and finds "outSms.default.filters.afterDoMessageSuccess"
+            // WHY: Instance lookups inherit worker defaults, including filter settings, when no instance override exists.
             String defaultKey = key.replaceFirst("\\.instance\\.[^.]+\\.", ".default.");
 
             var defaultProp = currentStoreConfiguration.get(defaultKey);

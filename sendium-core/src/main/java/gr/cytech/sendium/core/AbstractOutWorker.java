@@ -53,7 +53,7 @@ import java.util.function.BiFunction;
 public abstract class AbstractOutWorker<M extends StandardMessage> implements HealthCheckReporter {
 
     public final String[][] prms = {
-            {"maxRetries", "1"} // 0 == unlimited
+            {"maxRetries", "1"} // WHY: The retry configuration uses zero as the sentinel for unlimited retries.
             , {"threadCount", "1"}
             , {"debug", "false"}
             , {"pause", "false"}
@@ -61,20 +61,19 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             , {"print.msgs", "false"}
             , {"queue.honourPriorities", "false"}
             , {"queue.name", ""}
-            , {"tps", "0"} //Transactions Per Second
+            , {"tps", "0"}
             , {"filters.beforeDoMessage", ""}
             , {"filters.afterDoMessageSuccess", ""}
             , {"filters.afterDoMessageFailure", ""}
-            , {"alert.maxPending", "0"} // unlimited
-            , {"alert.maxRejected", "0"} // unlimited
-            , {"alert.maxQueueSize", "0"} // unlimited
+            , {"alert.maxPending", "0"}
+            , {"alert.maxRejected", "0"}
+            , {"alert.maxQueueSize", "0"}
             , {"fail.action.worker.type", isMessageHandlingSynchronous() ? "SLEEP" : "RE_ENQUEUE_WORKER"}
             , {"fail.action.router.type", "RE_ENQUEUE_ROUTER"}
-            // How many secs to sleep before trying the message again (internally, to avoid busy loop in case worker is not properly set or is not behaving ok)
+            // WHY: A synchronous worker needs a delay to avoid busy-looping when it cannot send.
             , {"fail.action.worker.sleep", isMessageHandlingSynchronous() ? "1000" : "0"}
-            // How many secs to sleep before routing message to router (to avoid busy loop in case routing is not properly set)
             , {"fail.action.router.sleep", isMessageHandlingSynchronous() ? "2000" : "0"}
-            , {"fail.action.delayed.delay", "5000"} //After how many millis the message entering the delay q will be able to be sent again
+            , {"fail.action.delayed.delay", "5000"}
             , {"pause.sleep.ms", "1000"}
             , {"charmapper.enabled", "true"}
             , {"charmapper", ""}
@@ -82,7 +81,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             , {"suspension.stopMessages.ms", "-1"}
             , {"suspension.disable.ms", "-1"}
             , {"kpi.enabled", "false"}
-            , {"kpi.period.minutes", "60"} //max 120 minutes
+            , {"kpi.period.minutes", "60"}
             , {"kpi.volume", "100"}
             , {"kpi.fail.statuses", ""}
     };
@@ -174,7 +173,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                     }
                     dMsg = null;
                 } catch (InterruptedException e) {
-                    //Not really anything to do
                     logger.debug("Thread interrupted");
                 } catch (Exception ex) {
                     logger.warn("Error re-enqueuing delayed message", ex);
@@ -215,12 +213,10 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
     private final ThreadLocal<RetryScheduling<M>> coordinatedRetryScheduling = new ThreadLocal<>();
 
     protected AbstractOutWorker() {
-        // for fast initialization
         this.vendorKpiHandler = new NoOpVendorKpiHandler();
         this.workerResources = new WorkerResourceProvider();
     }
 
-    //For tests
     protected AbstractOutWorker(SendiumConfigurationProvider cp, Queue<M> routerQueue, String type, String instanceName) {
         if (type == null) {
             type = getType();
@@ -254,11 +250,9 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         instanceName = instName;
         logger = LoggerFactory.getLogger("smsg.out." + getFullName());
         configurationProvider.loadDefaultParams(getParamPrefix(), prms);
-        // <initStats>
         stats = new StatsKeeper();
         configurationProvider.loadDefaultParams(getParamPrefix(), stats.prms);
         stats.init(configurationProvider);
-        // </initStats>
         this.sleeper = new Sleeper(getFullName());
         this.routerQueue = routerQueue;
         failDelayPolicy = createFailDelayPolicy();
@@ -389,11 +383,9 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         return true;
     }
 
-    // @Override
     public Thread start() {
         if (isFilter()) {
-            //Filters do not have their own runtime.
-            //The outgoing handler calls their doMessage
+            // WHY: The outgoing handler executes filters in its own pipeline; filters do not own a runtime.
             return null;
         }
         keepOnRunning = true;
@@ -429,7 +421,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         workerResources.stopExecutor(executor, logger, "internal");
         if (delayQDrainer.isAlive()) {
             try {
-                //We could interrupt the delayQDrainer
                 delayQDrainer.interrupt();
                 delayQDrainer.join(Duration.ofMinutes(1).toMillis());
             } catch (Exception ie) {
@@ -447,7 +438,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         unregisterPropertyChangeListener();
         Iterator<DelayedMessage<M>> iterator = delayQ.iterator();
         while (iterator.hasNext()) {
-            //Remove all elements of the delayQ, in order not to loose messages that were scheduled for later on
+            // WHY: Return delayed messages to the router so stopping the worker does not lose scheduled work.
             try {
                 msgQ.enqueue((M) iterator.next().getMessage());
             } catch (InterruptedException e) {
@@ -459,7 +450,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
     }
 
     protected void filterBeforeDoMessage(FilterLifecyclePhase phase, M msg) {
-        // allows handling a message based on the filter phase just before the doMessage handling
         addPhaseToMessage(phase, msg);
     }
 
@@ -467,12 +457,10 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         if (!isFilter()) {
             throw new IllegalStateException("doFilter can only be called in filters.");
         }
-        // <checkStats>
         String stat = stats.checkGetStats();
         if (stat != null) {
             logger.info(stat);
         }
-        // </checkStats>
         if (printMsgs) {
             logger.info("{}", msg);
         }
@@ -498,8 +486,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
     private void applyFilters(List<AbstractOutWorker<M>> filters, M msg, FilterLifecyclePhase phase) throws IOException {
         if (filters != null) {
-            //This implementation of the for loop uses an iterator so it preserves that the list of the filters
-            //can be replaced by the OutgoingSmsHandler without interrupting the iteration in the ole list.
+            // WHY: Capture one filter-list snapshot so a concurrent configuration reload takes effect on the next iteration.
             for (var filter : filters) {
                 try {
                     filter.doFilter(phase, msg);
@@ -512,21 +499,16 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                                 fe.getMessageObj());
                     }
                     switch (fe.getStatusCode()) {
-                        //When the filter either modifies some fields of the message or
-                        //does not change any field, just continue the processing.
                         case MODIFIED:
                         case UNCHANGED:
                             continue;
-                            //The drop,re-enqueue,retry, re-schedule and unknown policies are handled
-                            //by the caller if the message has not already been consumed. Otherwise we
-                            //cannot do anything apart from continue the filters processing.
+                            // WHY: The caller can apply failure policies only while it still owns an unconsumed message.
                         case REENQUEUE:
                         case RETRY:
                         case RESCHEDULE:
                         case UNKNOWN:
                         case DROP:
                         default:
-                            //We cannot re-act for a message that has already been consumed
                             if (phase == FilterLifecyclePhase.AFTER_SUCCESS) {
                                 continue;
                             }
@@ -645,7 +627,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         if (pause || suspendManually || suspendAuto) {
             final String action = suspendManually ? "MANUALLY SUSPENDED" : pause ? "PAUSED" : "AUTO SUSPENDED";
             logger.info("__{}__", action);
-            // setupInstance configures pause before init establishes the initial worker queue.
+            // WHY: setupInstance configures pause before init establishes the initial worker queue.
             if (msgQ != null) {
                 if (!acceptsMessages()) {
                     dequeueAllToRouter();
@@ -685,7 +667,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                 setTransactionsPerSecond(Double.MAX_VALUE);
                 logger.debug("Read tps: Setting tps<{}> ={}", oldTps, getTransactionsPerSecond());
             } else {
-                //In this case the tps has a negative value so we just ignore it
                 logger.debug("Read tps: Setting tps<{}> ={}", oldTps, getTransactionsPerSecond());
             }
             rateLimiter = RateLimiter.create(getTransactionsPerSecond());
@@ -935,8 +916,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         String key = evt.getKey();
         String newValue = evt.getNewValue();
         String oldValue = evt.getOldValue();
-        //Ensure that abstract properties are always changed and are not dependent on implementations to properly propagate.
-        //This is to make sure that core functionality works properly for all implementations
+        // WHY: Update the shared worker properties here so core behavior does not depend on subclass propagation.
         if (localMyPropertyChange(key, newValue, oldValue) ||
                 myPropertyChange(key, newValue, oldValue)) {
             return;
@@ -1030,7 +1010,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         int suspensionStopMessagesMs = configurationProvider.getIntPrpt(_suspensionStopMessagesAfter);
         if (suspensionDisableMs == 0) {
             suspensionActionDisable();
-            // worker was just disabled, nothing further to do
             return;
         } else if (suspensionStopMessagesMs == 0) {
             suspensionActionStopMessages();
@@ -1086,7 +1065,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                 "Worker: {} STOPPING receiving messages from router (and rerouting any messages in current queue) after suspension period: {}ms",
                 getFullName(), period);
         suspensionStopAcceptingMessages = true;
-        // drain our queue to router
         dequeueAllToRouter();
         if (suspensionMonitorExecutor != null && suspensionMonitorExecutor instanceof ScheduledThreadPoolExecutor tpe && tpe.getQueue().isEmpty()) {
             suspensionMonitorExecutor.shutdownNow();
@@ -1096,7 +1074,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
     private void registerPropertyChangeListener() {
         propertyChangeListener = this::myPropertyChange;
-        // register the property change hook
         configurationProvider.addPropertyChangeListener(propertyChangeListener);
     }
 
@@ -1133,26 +1110,20 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         } catch (FilterException fe) {
             switch (fe.getStatusCode()) {
                 case DROP:
-                    //We just drop the message
                     m = null;
                     break;
                 case RETRY:
-                    //We need to assign the filtered message object into the m variable.
                     m = (M) fe.getMessageObj();
-                    internalTries = getMaxRetries() + 1; //Will cause message to go out of the worker
+                    internalTries = getMaxRetries() + 1;
                     break;
                 case RESCHEDULE:
-                    //At the moment the reschedule policy is not implemented and its
-                    //status fallback status is the re-enqueue status. We just inform
-                    //the user and let the re-enqueue to take care of it.
                     logger.warn("The RESCHEDULE filter is not yet implemented. Fallback to REENQUEUE.");
                     // fall through
                 case UNKNOWN:
                 case REENQUEUE:
                 default:
-                    //We need to assign the filtered message object into the m variable.
                     m = (M) fe.getMessageObj();
-                    internalTries = getMaxRetries() + 1; //Will cause message to go out of the worker
+                    internalTries = getMaxRetries() + 1;
                     enqueueInstead = true;
                     break;
             }
@@ -1244,15 +1215,12 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             failedMsgCounter.remove(msg.msgId);
             checkAfterDoMessageSuccessFilters(msg);
         } catch (FilterException fe) {
-            //after message success, we do not expect to handle any filter exception
             logger.warn("unexpected filter exception onMessageSuccess {}", MessageTrace.identifiers(msg), fe);
         }
     }
 
     protected void handleMessageFailInWorker(String id, M m, boolean enqueueInstead) {
-        //No more trials in the worker
         if (m != null) {
-            //The message was not delivered by the worker, see what to do with it
             try {
                 logger.info("{}: requeueing: {}", id, m);
                 if (enqueueInstead) {
@@ -1287,7 +1255,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
     }
 
     protected M doFailDelayWorkerRetryPolicyAction(M m, int tries) {
-        //Use a policy on what to do, allowing other workers to override it and make it better fit their needs
         FailDelayPolicyAction action = failDelayPolicy.getActionForMessage(m, FailDelayPolicy.Stage.WORKER_RETRY, tries);
         if (action.sleepBeforeActionMs > 0) {
             sleeper.sleep(action.sleepBeforeActionMs, TimeUnit.MILLISECONDS);
@@ -1304,7 +1271,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             case RE_ENQUEUE_ROUTER:
                 try {
                     if (++m.rtxCnt < 1) {
-                        //Increment re-try count to make sure that we stop at some point
                         m.rtxCnt = 1;
                     }
                     enqueueToRouter(m);
@@ -1326,7 +1292,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                 break;
             case SLEEP:
             default:
-                //Nothing to do
         }
         if (action.sleepAfterActionMs > 0) {
             sleeper.sleep(action.sleepAfterActionMs, TimeUnit.MILLISECONDS);
@@ -1343,7 +1308,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         switch (action.action) {
             case CUSTOM:
                 if (customFailAction(m, FailDelayPolicy.Stage.WORKER_END_RETRY, m.rtxCnt)) {
-                    //Default action is to enqueue to router, otherwise it will be just dropped
                     if (routerQueue == null) {
                         logger.warn("Worker {} does not have a reference to router", getFullName());
                         enqueueFallback(m);
@@ -1356,7 +1320,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             case RE_ENQUEUE_WORKER:
             case SLEEP:
             default:
-                //Avoid re-enqueuing to worker in order not to break configuration
+                // WHY: Avoid re-enqueueing to the same worker when its configuration says to return the message to the router.
                 logger.info("Overriding action {} and re-enqueuing to router instead", action.action);
                 //fall through
             case RE_ENQUEUE_ROUTER:
@@ -1440,7 +1404,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
      * @return true to continue with normal operations of the message, false to drop the message
      */
     protected boolean customFailAction(M msg, FailDelayPolicy.Stage stage, int trial) {
-        //Do nothing by default, return the message
         logger.warn("CustomFailAction is no-op in {}", getFullName());
         return true;
     }
@@ -1515,10 +1478,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                         continue;
                     }
                     if (msg == null) {
-                        // wait up to 200ms for the next Message
                         msg = msgQ.dequeue(200);
                     }
-                    // if no Message returned retry
                     if (msg == null) {
                         continue;
                     }
@@ -1548,7 +1509,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                         if (acceptedProvider != null) {
                             M attempt = msg;
                             String sourceId = attempt.serial;
-                            // In the queue flow a preparation error must not implicitly resubmit an already polled item.
+                            // WHY: In the queue flow a preparation error must not implicitly resubmit an already polled item.
                             msg = null;
                             @SuppressWarnings("unchecked")
                             var typedProvider = (OutboundProvider<M>) acceptedProvider;
@@ -1622,42 +1583,33 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                     if (printMsgs) {
                         logger.info("{}", msg);
                     }
-                    //Pass the message from the filters chain
                     checkBeforeDoMessageFilters(msg);
 
-                    //Handle the message
                     m = doMessage(id, msg);
 
-                    //If the message has been consumed, call the post consumption filters
                     if (m == null && isMessageHandlingSynchronous()) {
                         failedMsgCounter.remove(msg.msgId);
                         checkAfterDoMessageSuccessFilters(msg);
-                    } else if (m != null) { //Otherwise, call the post failed to be consumed filters
+                    } else if (m != null) {
                         checkAfterDoMessageFailureFilters(m);
                     }
                 } catch (FilterException fe) {
                     switch (fe.getStatusCode()) {
                         case DROP:
-                            //We just drop the message
                             m = null;
                             break;
                         case RETRY:
-                            //We need to assign the filtered message object into the m variable.
                             m = (M) fe.getMessageObj();
-                            internalTries = getMaxRetries() + 1; //Will cause message to go out of the worker
+                            internalTries = getMaxRetries() + 1;
                             break;
                         case RESCHEDULE:
-                            //At the moment the reschedule policy is not implemented and its
-                            //status fallback status is the re-enqueue status. We just inform
-                            //the user and let the re-enqueue to take care of it.
                             logger.warn("The RESCHEDULE filter is not yet implemented. Fallback to REENQUEUE.");
                             // fall through
                         case UNKNOWN:
                         case REENQUEUE:
                         default:
-                            //We need to assign the filtered message object into the m variable.
                             m = (M) fe.getMessageObj();
-                            internalTries = getMaxRetries() + 1; //Will cause message to go out of the worker
+                            internalTries = getMaxRetries() + 1;
                             enqueueInstead = true;
                             break;
                     }
@@ -1675,31 +1627,28 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                                     MessageTrace.identifiers(msg));
                         }
                     }
-                    break; //Stop trying in the worker
+                    break;
                 }
 
-                //We need to try the message again
                 int tries = internalTries;
                 Integer retries = failedMsgCounter.putIfAbsent(m.msgId, internalTries);
                 if (retries != null) {
-                    //Old value was set, so we check based on this trial + old trials
                     tries = retries + 1;
                     failedMsgCounter.put(m.msgId, tries);
-                } //else we use the current tries
+                }
 
                 if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_DELIVERY_RETRY)) {
                     logger.info("deliverMessage|retry|workerThread:{}|tries:{}|{}", id, tries, MessageTrace.identifiers(msg));
                 }
 
                 if (tries >= getMaxRetries() && getMaxRetries() != 0) {
-                    //Current retries + previous ones enforce us to break the loop
                     break;
                 }
 
                 m = doFailDelayWorkerRetryPolicyAction(m, tries);
 
                 if (m == null) {
-                    break; //Nothing more to process
+                    break;
                 }
             } while (true);
 

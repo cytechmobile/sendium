@@ -135,15 +135,12 @@ class ForwardDlrServiceTest {
         verifyNoInteractions(httpClient);
     }
 
-    // On the baseline, leave the fixed delay/no initialization unchanged so the tests
-    // fail on the observed retry timestamp or missing validation, not a missing Java API.
     private void setRetryInterval(Duration interval) {
         try {
             var field = ForwardDlrService.class.getDeclaredField("retryInterval");
             field.setAccessible(true);
             field.set(service, interval);
         } catch (NoSuchFieldException beforeConfiguration) {
-            // Exercise the baseline's hard-coded behavior.
         } catch (ReflectiveOperationException failure) {
             throw new AssertionError("HTTP callback retry interval must be configurable", failure);
         }
@@ -155,7 +152,6 @@ class ForwardDlrServiceTest {
             initialize.setAccessible(true);
             initialize.invoke(service);
         } catch (NoSuchMethodException beforeValidation) {
-            // The baseline has no retry-setting validation.
         } catch (InvocationTargetException failure) {
             if (failure.getCause() instanceof RuntimeException runtime) {
                 throw runtime;

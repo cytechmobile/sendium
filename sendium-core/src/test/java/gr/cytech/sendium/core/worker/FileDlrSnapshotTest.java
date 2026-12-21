@@ -27,13 +27,11 @@ class FileDlrSnapshotTest {
         seed(root, 1, "SMPP", "WAITING_PROVIDER", "system", 0);
 
         try (var storage = FileDlrStorage.open(root, Duration.ofMinutes(5), clock)) {
-            // Long past retention: a snapshot must not run cleanup.
             clock.set(Duration.ofDays(365).toMillis());
             assertThat(storage.readMetricSnapshot(10_003, Duration.ofSeconds(5)))
                     .contains(new DlrStorageBackend.ReceiptCounts(1, 10_000, 2));
             assertThat(storage.readMetricSnapshot(10_002, Duration.ofSeconds(5))).isEmpty();
 
-            // An already expired deadline interrupts the query without latching the store.
             assertThat(storage.readMetricSnapshot(20_000, System.nanoTime() - 1)).isEmpty();
             assertThat(storage.readMetricSnapshot(20_000, Duration.ofSeconds(5)))
                     .contains(new DlrStorageBackend.ReceiptCounts(1, 10_000, 2));

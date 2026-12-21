@@ -36,17 +36,12 @@ public class MessageUtil {
         if (msg.binheader == null || msg.binheader.isEmpty()) {
             return getSmsCnt(msg.body, msg.type, ccat);
         }
-        //if udh is not null, we assume that the message is 1 only
-        //so we trim the body if it more than the allowed
 
-        //udh is hex encoded, thus 2 chars for each byte
-        //multiplying by 4, in order to calculate bits (not bytes, so as to not lose precision using int)
+        // WHY: Count bits from hex characters to avoid rounding from integer byte arithmetic.
         int udhSize = msg.binheader.length() * 4;
-        //max bits (140 bytes is the max load of an sms, as the standard goes)
         int maxAvailableBodyBits = 140 * 8 - udhSize;
         switch (msg.type) {
             case StandardMessage.MSG_TEXT:
-                //length in bits
                 int charsCount = StandardMessage.getCharsCnt(msg.body, msg.type);
                 int textLng = charsCount * 7;
                 if (textLng > maxAvailableBodyBits) {
@@ -55,7 +50,6 @@ public class MessageUtil {
                     int bitsRemoved = 0;
                     while (bitsToRemove - bitsRemoved > 0) {
                         removeIndex--;
-                        //remove last characters from body, until it becomes less than the max allowed
                         char removedChar = msg.body.charAt(removeIndex);
                         bitsRemoved += (StandardMessage.isCharDoubleInGsm(removedChar) ? 2 : 1) * 7;
                     }
@@ -63,18 +57,16 @@ public class MessageUtil {
                 }
                 break;
             case StandardMessage.MSG_UCS2:
-                //length in bits
                 int charsCounter = StandardMessage.getCharsCnt(msg.body, msg.type);
-                //each ucs2 char is 2 bytes, so in bits is it 2*8
                 int ucs2Lng = charsCounter * 16;
                 if (ucs2Lng > maxAvailableBodyBits) {
-                    int charsToRemove = (ucs2Lng - maxAvailableBodyBits) / 16; //chars to remove
+                    int charsToRemove = (ucs2Lng - maxAvailableBodyBits) / 16;
                     int removeIndex = msg.body.length() - charsToRemove;
                     msg.body = msg.body.substring(0, removeIndex);
                 }
                 break;
             case StandardMessage.MSG_BINARY:
-                int binLng = msg.body.length() * 4; //we assume body is hex string encoded, so 2 chars for each byte
+                int binLng = msg.body.length() * 4;
                 if (binLng > maxAvailableBodyBits) {
                     msg.body = msg.body.substring(0, maxAvailableBodyBits / 4);
                 }
@@ -113,7 +105,6 @@ public class MessageUtil {
     }
 
     public static String getMessageReference(StandardMessage message) {
-        // The shared SMPP reassembler uses this reference to group received parts.
         return concatenation(message).map(part -> String.valueOf(message.owner_id) + ":" +
                 (part.referenceBits() == 8 ? HexFormat.of().withUpperCase().toHexDigits((byte) part.reference()) :
                         HexFormat.of().withUpperCase().toHexDigits((short) part.reference()))).orElse(null);
@@ -183,12 +174,10 @@ public class MessageUtil {
     }
 
     public static String validateText(String udh, String msgBody, int msgType, int maxBodyLength) {
-        // validate SMS body
         if (msgType == StandardMessage.MSG_TEXT) {
             msgBody = unicodeGreekToGSM(msgBody);
         }
 
-        // validate SMS length
         return validateSmsLength(udh, msgBody, msgType, maxBodyLength);
     }
 
@@ -236,13 +225,13 @@ public class MessageUtil {
         int charCount = 0;
         char[] chars = text.toCharArray();
         for (char ch : chars) {
-            count++;    //add one to the count
+            count++;
             charCount++;
             boolean escapedChar = TwoByteCharacters.contains(ch);
             if (escapedChar) {
                 count++;
             }
-            if (chopExtra && count > maxLength) { //loop exit condition, if we want to chop text at 160
+            if (chopExtra && count > maxLength) {
                 return new int[]{(escapedChar) ? count - 2 : count - 1, charCount - 1};
             }
         }
@@ -263,18 +252,17 @@ public class MessageUtil {
                 } else if ((bodyLng > 133) && ccat) {
                     return (bodyLng + 127) / 128;
                 } else {
-                    return -1; // this is just an error code
+                    return -1;
                 }
             case StandardMessage.MSG_UCS2:
                 if (bodyLng <= 70) {
-                    return 1; // + 1;// +1 because it is VAS
+                    return 1;
                 } else if ((bodyLng > 70) && ccat) {
-                    return ((bodyLng + 66) / 67); // + 1;// +1 because it is VAS
+                    return ((bodyLng + 66) / 67);
                 }
-                return ((bodyLng + 69) / 70); // * 2;
+                return ((bodyLng + 69) / 70);
             case StandardMessage.MSG_PING:
             case StandardMessage.MSG_FLASH:
-                // we only send those kinds up to 160 chars/sms (no concatenation)
                 return 1;
             case StandardMessage.MSG_VIBER:
                 return (bodyLng + 999) / 1_000;

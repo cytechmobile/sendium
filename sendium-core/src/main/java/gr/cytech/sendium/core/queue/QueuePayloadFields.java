@@ -63,7 +63,7 @@ final class QueuePayloadFields {
     }
 
     static IllegalArgumentException corrupt() {
-        // Do not attach parser exceptions: their messages can contain SMS bodies or extension values.
+        // WHY: Do not attach parser exceptions: their messages can contain SMS bodies or extension values.
         return new IllegalArgumentException("queuePayload|error|reason:invalidMessageField");
     }
 

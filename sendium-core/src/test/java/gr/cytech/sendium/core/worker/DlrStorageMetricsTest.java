@@ -44,7 +44,7 @@ class DlrStorageMetricsTest {
             @Override public void close() { }
         };
         var previousLevel = logger.getLevel();
-        // CI uses ERROR globally; explicitly enable the startup warning being asserted here.
+        // WHY: CI uses ERROR globally; explicitly enable the startup warning being asserted here.
         logger.setLevel(Level.ALL);
         logger.addHandler(handler);
         ManagedDlrStorage managed;
@@ -116,7 +116,6 @@ class DlrStorageMetricsTest {
         assertThat(metadata("available")).isZero();
         assertThat(occupancy("pending_forward")).isNaN();
         verifyNoInteractions(storage);
-        // Clear meter identities before binding an independent collector to this test registry.
         registry.clear();
         collector = collector(true);
         when(storage.readMetricSnapshot(anyInt(), any())).thenReturn(Optional.of(new DlrStorageBackend.ReceiptCounts(0, 0, 0)));

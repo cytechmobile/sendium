@@ -35,7 +35,6 @@ class FileDlrFaultRecoveryIT {
     private static final List<String> NON_ROOT = List.of("--user", "1000:1000",
             "--tmpfs", "/full:size=512k,uid=1000,gid=1000,mode=0700",
             "--tmpfs", "/data:size=64m,uid=1000,gid=1000,mode=0700",
-            // The driver extracts its native library to java.io.tmpdir, which must allow execution.
             "--tmpfs", "/tmp:size=64m,mode=1777,exec");
 
     @TempDir static Path staging;
@@ -90,13 +89,11 @@ class FileDlrFaultRecoveryIT {
                 check(failure.getMessage().contains("sqliteCode13"), "disk full reported: " + failure.getMessage());
                 check(threw(() -> storage.getState(acknowledged.getFirst())), "store stays unavailable after ENOSPC");
             }
-            // In place without headroom: either refused or intact, never reset.
             try (var reopened = FileDlrStorage.open(full)) {
                 check(reopened.getState(acknowledged.getLast()).isPresent(), "in-place reopen kept acknowledged state");
             } catch (DlrStorageException refused) {
                 System.out.println("diskFull|inPlace:refused|reason:" + refused.getMessage());
             }
-            // The stopped namespace, copied with any journal to a volume with headroom, keeps every acknowledgement.
             copyTree(full, roomy);
             try (var recovered = FileDlrStorage.open(roomy)) {
                 for (String id : acknowledged) {

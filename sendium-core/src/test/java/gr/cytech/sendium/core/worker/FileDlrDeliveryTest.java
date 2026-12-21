@@ -39,7 +39,6 @@ class FileDlrDeliveryTest {
             List<MessageState> claimed = storage.claimDueHttpDeliveries(1);
             assertThat(claimed).extracting(MessageState::getGatewayMsgId).containsExactly(first.getGatewayMsgId());
             assertThat(claimed.getFirst().getDeliveryAttemptCount()).isEqualTo(1);
-            // The live lease hides the first receipt; the third is not due yet.
             assertThat(storage.claimDueHttpDeliveries(10)).extracting(MessageState::getGatewayMsgId)
                     .containsExactly(second.getGatewayMsgId());
         }

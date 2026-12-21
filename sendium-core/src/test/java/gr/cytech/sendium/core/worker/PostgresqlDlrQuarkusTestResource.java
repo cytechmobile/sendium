@@ -44,7 +44,6 @@ public class PostgresqlDlrQuarkusTestResource implements QuarkusTestResourceLife
             try {
                 Files.deleteIfExists(smppConfiguration);
             } catch (IOException ignored) {
-                // Temporary test configuration is also cleaned by the operating system.
             }
         }
     }

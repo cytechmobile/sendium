@@ -43,17 +43,15 @@ import java.nio.charset.StandardCharsets;
 public class VFGRCharset extends ISO88591Charset {
     @Override
     public byte[] encode(CharSequence str0) {
-        // first, convert UNICODE to GSM
         byte[] latinBytes = super.encode(str0);
 
-        //let's try to find greek CAPITALS and ? and replace them as necessary
         for (int i = 0; i < latinBytes.length; i++) {
             if (latinBytes[i] == (byte) 0x3F) {
-                //we found a '?' get the original character and re-map
+                // WHY: Check the original character before replacing GSM question marks so literal question marks survive.
                 char original = str0.charAt(i);
                 switch (original) {
                     case '?':
-                        break; //it actually was a ?
+                        break;
                     case '\u0394': //Δ
                         latinBytes[i] = (byte) 0x10;
                         break;
@@ -158,11 +156,6 @@ public class VFGRCharset extends ISO88591Charset {
 
     public static void main(String[] args) throws UnsupportedEncodingException {
         String gsmFull = "@£$¥èéùìòØøÅå Δ_ΦΓΛΩΠΨΣΘΞÆæßÉ !#¤%&\\'()*+,-./ :;<=>? ¡ABCDEFGHIJKLMNO PQRSTUVWXYZÄÖÑÜ§ ¿abcdefghijklmno pqrstuvwxyzäöñüà ^{}[~]| €";
-        /*String hex = "7E 21 40 23 24 25 5E 26 2A 28 29 5F 2B 2D 3D 5B 5D 7B 7D 3B 27 3A 22 2C 2E 3C 3E 2F 3F 5C 7C".replace(" ", "");
-        byte[] hexb = HexUtil.toByteArray(hex);
-        System.out.println(Arrays.toString(hexb));
-        System.out.println(new String(hexb, CharsetUtil.NAME_ISO_8859_1));
-        System.out.println(new String(new byte[]{(byte) 0x3A}));*/
         String unmapped = "ΔΦΓΛΩΠΨΣΘΞ~!@#$%^&()_+-=[]{};',.€";
         for (char c : unmapped.toCharArray()) {
             byte[] gsmb = CharsetUtil.encode("" + c, CharsetUtil.CHARSET_GSM);
@@ -171,9 +164,7 @@ public class VFGRCharset extends ISO88591Charset {
             String latx = HexUtil.toHexString(latb);
             System.out.println(
                     "char: " + c +
-                            // " lat:  " + Arrays.toString(gsmb) +
                             " latx: " + latx +
-                            // " gsm:  " + Arrays.toString(gsmb) +
                             " gsmx: " + gsmx
             );
         }

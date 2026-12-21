@@ -39,7 +39,6 @@ public class NativeApiAuthenticationFilter implements ContainerRequestFilter {
             return;
         }
         String key = authorization.substring(authorization.indexOf(' ') + 1).stripLeading();
-        // Resolve every request against the latest successfully reloaded snapshot, not a key cache.
         var credential = credentials.getValidCredentials().get(key);
         if (credential == null || credential.type() != CredentialType.HTTP ||
                 credential.apiKey() == null || credential.apiKey().isBlank() || !key.equals(credential.apiKey())) {

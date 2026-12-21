@@ -76,7 +76,7 @@ class FileDlrResourceTest {
                 check(storage.readMetricSnapshot(BACKLOG, Duration.ofSeconds(30)).orElseThrow().failedReturn() == 0,
                         "failures drained");
             }
-            // Deleted pages are reused, not returned to the file system; no shrinkage is expected.
+            // WHY: Deleted pages are reused, not returned to the file system; no shrinkage is expected.
             System.out.printf("backlog ok|fileBytesBefore:%d|fileBytesAfter:%d|maxHeapBytes:%d%n", before,
                     Files.size(database), Runtime.getRuntime().maxMemory());
         }

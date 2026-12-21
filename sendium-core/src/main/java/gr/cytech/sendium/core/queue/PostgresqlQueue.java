@@ -35,7 +35,7 @@ public final class PostgresqlQueue extends JdbcQueue {
     private void prepareWorkerTable() {
         try (var connection = dataSource.getConnection();
              var statement = connection.createStatement()) {
-            // Check first so a runtime role can open an existing, pre-provisioned table.
+            // WHY: Check first so a runtime role can open an existing, pre-provisioned table.
             boolean exists;
             try (var result = statement.executeQuery("SELECT to_regclass('" + table + "') IS NOT NULL")) {
                 exists = result.next() && result.getBoolean(1);

@@ -104,16 +104,16 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     }
 
     protected final String[][] prms = {
-            {"host", "localhost"}//0
+            {"host", "localhost"}
             , {"port", "27777"}
             , {"username", "smsp"}
             , {"password", "psms"}
             , {"extra.hosts", ""}
             , {"backup.hosts", ""}
-            , {"src.addr.ton", "2"} //todo enter correct default values for src and dest ton and npi
+            , {"src.addr.ton", "2"}
             , {"src.addr.npi", "1"}
             , {"src.addr.autodetect", "true"}
-            //This is an unspoken convention that we use this(2) as default (use kannel defaults values even though 1 is for International numbers)
+            // WHY: TON 2 matches Kannel's default; SMPP TON 1 is the international type.
             , {"dest.addr.ton", "2"}
             , {"dest.addr.npi", "1"}
             , {"reconnection.threads", "1"}
@@ -139,12 +139,12 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             , {"addressRangeTon", ""}
             , {"addressRangeNpi", ""}
             , {"addressRange", ""}
-            , {"interfaceVersion", String.valueOf(SmppConstants.VERSION_3_4)} //52->3.4 51->3.3
+            , {"interfaceVersion", String.valueOf(SmppConstants.VERSION_3_4)} // WHY: The wire values 52 and 51 mean SMPP 3.4 and 3.3.
             , {"service", ""}
             , {"priority", ""}
             , {"esm.class", ""}
             , {"esm.class.override", "false"}
-            // WARNING: "GSM" charset works with CharsetUtil, not with new String(bytes, charset)
+            // WHY: WARNING: "GSM" charset works with CharsetUtil, not with new String(bytes, charset)
             // this is why our SmppServer defaults to GSM7 for gsm charset, because it uses new String
             , {"dcs.charset.map",
             SmppConstants.DATA_CODING_DEFAULT + "_" + CharsetUtil.NAME_GSM + "," +
@@ -152,26 +152,25 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
                     SmppConstants.DATA_CODING_LATIN1 + "_" + CharsetUtil.NAME_ISO_8859_1 + "," +
                     SmppConstants.DATA_CODING_UCS2 + "_" + CharsetUtil.NAME_UCS_2 + "," +
                     SmppConstants.DATA_CODING_8BIT + "_" + CHARSET_HEX}
-            , {"dcs.charset.ext", ""} //should be in the format: <DCS1>_<CHARSET-NAME1>,<DCS2>_<CHARSET-NAME2>
+            , {"dcs.charset.ext", ""}
             , {"msgType.dcs.map", StandardMessage.MSG_TEXT + "_" + SmppConstants.DATA_CODING_DEFAULT + "," +
                       StandardMessage.MSG_UCS2 + "_" + SmppConstants.DATA_CODING_UCS2 + "," + StandardMessage.MSG_BINARY + "_" + SmppConstants.DATA_CODING_8BIT}
-            , {"dlr.charset.fixed", ""} //if we want to use a fixed character set for all DLRs
-            , {"ccat.8bit", "true"} //true: use 8-bit ccat false: use 16-bit ccat
+            , {"dlr.charset.fixed", ""}
+            , {"ccat.8bit", "true"}
             , {"msg.id.type", Integer.toString(MsgIdType.StringLiteral.ordinal())}
             , {"status.retry.worker", SmppConstants.STATUS_MSGQFUL + "," + SmppConstants.STATUS_THROTTLED}
             , {"status.retry.router", ""}
             , {"status.retry.router.removeHlr", "true"}
             , {"status.fail", ""}
             , {"status.default", NackHandlePolicy.RETRY_WORKER.name()}
-            //a comma-separated list of <tag_name>_<tag_key_as_short> (e.g. tlv_1400)
             , {"registered.tlvs.submit", ""}
             , {"registered.tlvs.mo", ""}
             , {"registered.tlvs.dlr", ""}
             , {"msg.hash.prefix", ""}
             , {"ssl", "false"}
             , {"ssl.trustAll", "false"}
-            , {"dlr.errcodes", ""} //comma-separated list of gatewayErrorCode_ourErrorCode: e.g. 0_0,1000_1
-            , {"resp.errcodes", ""} //comma-separated list of gatewayErrorCode_ourErrorCode: e.g. 0_0,1000_1
+            , {"dlr.errcodes", ""}
+            , {"resp.errcodes", ""}
             , {"local.bind.host", ""}
             , {"connection.healthcheck", "false"}
             , {"reconnection.stability.threshold.millis", "5000"}
@@ -179,7 +178,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             , {"forward.mo.format", "JSON"}
     };
 
-    //sessionHandlers contains all connections, no matter what type
     protected final SmppConnectionManager<SmppClientSessionHandler> sessionHandlers = new SmppConnectionManager<>();
     protected boolean retryRouterRemoveHlr;
     protected ImmutableMap<Byte, String> codingCharsetMap;
@@ -282,11 +280,9 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     private Counter failedCorrelationWrites;
     private Counter failedRejectionReceiptOffers;
 
-    //for fast initialization
     protected SmppClientWorker() {
     }
 
-    //for tests only
     protected SmppClientWorker(
             SendiumConfigurationProvider configurationProvider,
             Queue routerQ,
@@ -410,12 +406,11 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
 
     @Override
     public Thread start() {
-        // first connection check should be immediate (before worker threads start), so as to avoid losing
+        // WHY: first connection check should be immediate (before worker threads start), so as to avoid losing
         // messages due to suspension for not having established connections
         suspendAuto = false;
         checkConnections();
         if (!isKeepOnRunning()) {
-            // our check resulted in becoming disabled, skip start at all
             return null;
         }
         scheduleConnectionsCheck();
@@ -760,7 +755,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             providerCorrelations.put(new Key(getDlrProviderName(), providerMessageId),
                     new Correlation(message.serial, message.dlrReturnMetadata, Instant.now()));
         } catch (RuntimeException failure) {
-            // The provider already accepted the SMS; losing its receipt correlation must not retry submission.
+            // WHY: The provider already accepted the SMS; losing its receipt correlation must not retry submission.
             failedCorrelationWrites.increment();
             logger.warn("providerCorrelation|error|sourceId:{}|worker:{}|providerMessageId:{}|reason:mapWriteFailed|failureType:{}",
                     MessageTrace.value(message.serial), MessageTrace.value(getFullName()), MessageTrace.value(providerMessageId),
@@ -1034,9 +1029,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     }
 
     public void configMessageHashPrefix() {
-        //the message hash prefix for dlr uniqueness is: type + host + port + user
-        //this allows to have multiple clients (multiple instances of the worker, not multiple connections within the worker)
-        //connecting to the same SMSC (host/port/user) and dealing with the received DLRs (which the host might send to either instance)
+        // WHY: Scope receipt correlation to the SMSC account because the provider can deliver a receipt to another worker instance.
         String prefix = configurationProvider.getPrpt(_msgHashPrefix);
         if (prefix == null || prefix.isBlank()) {
             this.messageHashPrefix = getInstanceName();
@@ -1149,7 +1142,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             submit.setRegisteredDelivery(pMsg.acked ?
                     SmppConstants.REGISTERED_DELIVERY_SMSC_RECEIPT_REQUESTED :
                     SmppConstants.REGISTERED_DELIVERY_SMSC_RECEIPT_NOT_REQUESTED);
-            //if we have concatenated sms, or if we had udh
             if (!esmClassOverride && (ccatBodies.length > 1 || (pMsg.binheader != null && !pMsg.binheader.isEmpty()))) {
                 submit.setEsmClass(SmppConstants.ESM_CLASS_UDHI_MASK);
             }
@@ -1173,14 +1165,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
                 submit.setPriority(msgPriority);
             }
 
-            /*
-            //the following fields are not being set
-            submit.setScheduleDeliveryTime();
-            submit.setProtocolId();
-            submit.setReplaceIfPresent();
-            submit.setDefaultMsgId();
-            submit.setValidityPeriod();
-            */
             pMsg.smsSubmitCnt = ccatBodies.length;
             if (ccatBodies.length == 1 || requests.isEmpty()) {
                 submit.setReferenceObject(pMsg);
@@ -1220,7 +1204,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             var dlrBody = CHARSET_HEX.equals(charset) ? new String(deliverSm.getShortMessage()) :
                     CharsetUtil.decode(deliverSm.getShortMessage(), charset);
             if (!Strings.isNullOrEmpty(dlrBody) && !charset.equals(CharsetUtil.NAME_GSM) && !dlrBody.startsWith("id:")) {
-                // attempt to re-parse the dlr with gsm charset and auto-fix
                 try {
                     var gsmBody = CharsetUtil.decode(deliverSm.getShortMessage(), CharsetUtil.NAME_GSM);
                     if (!Strings.isNullOrEmpty(gsmBody) && gsmBody.startsWith("id:")) {
@@ -1235,7 +1218,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
                         charset);
                 dlrBody = new String(deliverSm.getShortMessage());
             }
-            // the original parseShortMessage method will throw an exception if err field is more than 3 chars
+            // WHY: the original parseShortMessage method will throw an exception if err field is more than 3 chars
             // among other validations it performs. The extended one does not throw exception for invalid fields
             var receipt = DeliveryReceipt.parseShortMessage(dlrBody, ZoneOffset.UTC, false, false);
             int state = SmppServerUtil.decodeFinalState(receipt.getState());
@@ -1281,8 +1264,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             resp.setCommandStatus(SmppConstants.STATUS_SYSERR);
             return CompletableFuture.completedFuture(resp);
         } catch (Exception e) {
-            //our own extended delivery receipt parsing method will not throw exception for dlr field validation
-            //so this means that something else went really wrong
             logger.warn("caught exception while parsing dlr {}", MessageTrace.pdu(deliverSm), e);
             PduResponse resp = deliverSm.createResponse();
             resp.setCommandStatus(SmppConstants.STATUS_SYSERR);
@@ -1295,7 +1276,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
                                             String to, String body, int state, String errorCode, Map<String, String> tlvs) {
         PduResponse response = deliverSm.createResponse();
         var key = new Key(getDlrProviderName(), providerMessageId);
-        // The standalone Accepted queue uses StandardMessage for both SMS and internal work.
         @SuppressWarnings("unchecked")
         M raw = (M) new RawProviderDlr(key, from, to, body, state, errorCode, tlvs);
         try {
@@ -1380,8 +1360,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             logger.debug("added tlvs:{} to mo:{}", mo.tlvs, mo);
         }
 
-        //todo: what benefit can possibly come from truncating the received message?
-        //text = SMS_Validation.validateText(udh, text == null ? "" : text, smtype, max_length);
         text = text.replace("\0", "");
 
         mo.from = request.getSourceAddress().getAddress();
@@ -1532,7 +1510,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
                     msg, providerMessageId, hashedProviderMessageId, "" + commandStatus,
                     StandardMessage.DLR_STAT_FAILED, errorCode, null);
         } catch (DlrStorageException e) {
-            // A submit_sm_resp cannot be rejected or retried by this client. Keep the session callback alive and
+            // WHY: A submit_sm_resp cannot be rejected or retried by this client. Keep the session callback alive and
             // avoid losing the upstream connection as well.
             logger.error("Failed to persist submission failure DLR providerMessageId={} {}: {}",
                     MessageTrace.value(providerMessageId), MessageTrace.identifiers(msg), e.getMessage());
@@ -1550,7 +1528,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         if (msg.msgId < 0) {
             return null;
         }
-        // The message was sent, so record its return metadata and provider correlation atomically.
         final String providerMessageId = getProviderMessageId(respMessageId);
         if (providerMessageId == null) {
             logger.warn("Provider accepted message without a usable message ID {}", MessageTrace.identifiers(msg));
@@ -1562,7 +1539,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         try {
             updateSendStatusAndExtID(hashedProviderMessageId, msg, providerMessageId);
         } catch (DlrStorageException e) {
-            // The SMSC has already produced its response, so there is no protocol acknowledgement available to
+            // WHY: The SMSC has already produced its response, so there is no protocol acknowledgement available to
             // request a retry. Isolate the storage failure from Cloudhopper's response callback.
             logger.error("Failed to record provider acceptance {} {}: {}",
                     MessageTrace.value(providerMessageId), MessageTrace.identifiers(msg), e.getMessage());
@@ -1761,14 +1738,11 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     }
 
     public void scheduleConnectionsCheck() {
-        //cancel any previous check connections task, so that we don't have
-        //multiple ones scheduled
         if (checkConnectionsFuture != null) {
             checkConnectionsFuture.cancel(true);
             checkConnectionsFuture = null;
         }
 
-        //set up check connections task
         checkConnectionsFuture = reconnectionExecutor.scheduleWithFixedDelay(
                 this::checkConnections,
                 0,
@@ -1777,14 +1751,11 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     }
 
     public void schedulePeriodicEnquireLinks() {
-        //cancel any previous enquire links task, so that we don't have
-        //multiple ones scheduled
         if (enquireLinksFuture != null) {
             enquireLinksFuture.cancel(true);
             enquireLinksFuture = null;
         }
 
-        //set up enquire links task
         long enquireLinksIntervalMs = configurationProvider.getLongPrpt(_enquireLinkInterval);
         if (enquireLinksIntervalMs <= 0) {
             logger.info("disabling enquire links, due to negative/zero interval: {}", enquireLinksIntervalMs);
@@ -1811,7 +1782,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         configuration.getLoggingOptions().setExcludeLogPdus(getExcludeLogPdus());
         String packageName = SmppClientWorker.class.getPackageName();
         configuration.getLoggingOptions().setLoggerName(packageName + "." + getInstanceName());
-        //enable monitoring (request expiration)
         configuration.setRequestExpiryTimeout(configurationProvider.getLongPrpt(_requestTout));
         configuration.setWindowMonitorInterval(configurationProvider.getLongPrpt(_windowMonitorInterval));
         configuration.setCountersEnabled(configurationProvider.getBlnPrpt(_counters));
@@ -1823,15 +1793,9 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         String iv = configurationProvider.getPrpt(_interfaceVersion);
 
         if (configurationProvider.getBlnPrpt(_ssl)) {
-            // create a SSL configuration
             SslConfiguration sslConfig = new SslConfiguration();
-            // Which trusts all certs by default. You can turn this off with
             sslConfig.setTrustAll(configurationProvider.getBlnPrpt(_sslTrustAll));
 
-            // sslConfig.setValidateCerts(false);
-            // sslConfig.setValidatePeerCerts(false);
-
-            // And add it to the configuration:
             configuration.setSslConfiguration(sslConfig);
         }
 
@@ -1858,7 +1822,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             }
             configuration.setAddressRange(addrRange);
         } catch (NumberFormatException e) {
-            //case where the TON or NPI value is not a valid byte
             logger.error("Invalid byte value in address range TON/NPI configuration: {}", e.getMessage());
         }
         try {
@@ -1914,7 +1877,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         if (checkConnectivity) {
             long lifespan = System.currentTimeMillis() - handler.getSessionStartTime();
             long threshold = configurationProvider.getIntPrpt(_reconnectionStabilityThreshold);
-            // if threshold is 0 skip the interval mechanism and retry immediately
             if (threshold > 0 && lifespan < threshold) {
                 if (debug) {
                     logger.info("{}: Connection lasted only {} ms. Unstable connection detected. " +
@@ -2004,7 +1966,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     }
 
     protected void addRemoveConnections(ConnectionConfiguration currentConnections, ConnectionConfiguration configuredConnections) {
-        //try to add any missing connection types (from current to config)
         for (var handler : sessionHandlers.getAllHandlers()) {
             if (currentConnections.get(handler.info) > configuredConnections.get(handler.info)) {
                 removeConnection(handler, true);
@@ -2046,46 +2007,37 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
 
     public final void checkConnections() {
         try {
-            //remove closed/unbinding connections
             removeInvalidConnections();
 
-            //verify that the configuration specifies at least 1 transmitter and 1 receiver
             var config = getConnectionsConfiguration();
             if (config.hasNoTrasmitters()) {
                 long reconnectInterval = configurationProvider.getLongPrpt(_reconnectInterval);
                 logger.warn("PAUSING: Invalid connection types specified in configuration, missing at least 1 transceiver or 1 transmitter! " +
                         "Current configuration values are: {}. Rescheduling checks for connections in {} millis.", config, reconnectInterval);
-                //set to suspended, until we've established the connections
                 initiateAutoSuspension();
                 if (!isKeepOnRunning()) {
                     return;
                 }
             }
 
-            //check sessionHandlers and count current types
             var current = getCurrentConnections();
             final boolean previousSuspendAuto = suspendAuto;
             if (!suspendAuto && current.hasNoTrasmitters()) {
                 suspendAuto = true;
             }
 
-            //add/remove connections to match config
             addRemoveConnections(current, config);
 
-            //let's check if the connections we added got us connectivity
             if (!verifyConnectivity()) {
                 if (!previousSuspendAuto) {
                     long reconnectInterval = configurationProvider.getLongPrpt(_reconnectInterval);
                     logger.warn("PAUSING: current connections:{} PAUSING until there are at least 1 transceiver or 1 transmitter connection. " +
                             "Rescheduling checks for connections in {} millis", current, reconnectInterval);
-                    //set to suspended, until we've established the connections
                     initiateAutoSuspension();
                 }
                 return;
             }
 
-            //we've established enough connections to be up and running
-            //check if we've automatically got to suspend
             if (suspendAuto) {
                 logger.info("UNPAUSING: reverting automatic pause, since we've established required connections");
                 endAutoSuspension();

@@ -37,7 +37,6 @@ class NativeMessageTrustedProxyHttpTest {
                     .header("Content-Type", "application/json").header("X-Forwarded-For", "203.0.113.9")
                     .POST(HttpRequest.BodyPublishers.ofString("{\"from\":\"Brand\",\"to\":\"123\",\"text\":\"Hello\"}"));
             assertThat(client.send(request.build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(202);
-            // An untrusted client address remains forbidden even when an unenabled header claims an allowed one.
             request.setHeader("X-Forwarded-For", "203.0.113.10").header("Forwarded", "for=203.0.113.9");
             assertThat(client.send(request.build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(403);
         }

@@ -66,7 +66,6 @@ class FileDlrOwnershipTest {
 
         assertThatThrownBy(() -> FileDlrStorage.open(root)).isInstanceOf(DlrStorageException.class);
 
-        // Rejection never resets or replaces the existing database, and releases ownership.
         assertThat(Files.readAllBytes(database)).isEqualTo(before);
         assertThatThrownBy(() -> FileDlrStorage.open(root)).isInstanceOf(DlrStorageException.class)
                 .hasMessageNotContaining("ownershipConflict");

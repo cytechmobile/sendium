@@ -98,7 +98,7 @@ class PostgresqlDlrRuntimeIT {
         assertThat(meterRegistry.getMeters())
                 .extracting(meter -> meter.getId().getName())
                 .anyMatch(name -> name.startsWith("agroal"));
-        // A scheduled refresh may already own the collector, so a manual call can be skipped.
+        // WHY: A scheduled refresh may already own the collector, so a manual call can be skipped.
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         do {
             storageMetrics.collect();

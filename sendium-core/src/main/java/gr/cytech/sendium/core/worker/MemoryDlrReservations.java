@@ -51,7 +51,7 @@ public final class MemoryDlrReservations implements OutboundDlrPolicy {
                 throw new DlrAdmissionException(DlrAdmissionException.Reason.CAPACITY_EXCEEDED,
                         "dlrAdmission|rejected|reason:capacityExceeded|maxTrackedSubmissions:" + maximum);
             }
-            // Identity, rather than just the source key, fences a delayed rollback after reacquisition.
+            // WHY: Identity, rather than just the source key, fences a delayed rollback after reacquisition.
             var hold = new Source();
             sources.put(source, hold);
             return () -> rollback(source, hold);
@@ -157,7 +157,7 @@ public final class MemoryDlrReservations implements OutboundDlrPolicy {
                 throw new Blocked(BlockReason.CAPACITY, required.size(), maximum);
             }
             verifyRecoveryDebit(recovered);
-            // No mutation until the entire required set fits. In particular, recovery never
+            // WHY: No mutation until the entire required set fits. In particular, recovery never
             // holds a subset while waiting for another recovered execution to release capacity.
             for (SourceId source : required) {
                 sources.computeIfAbsent(source, _ -> new Source()).outbound = true;
@@ -243,7 +243,7 @@ public final class MemoryDlrReservations implements OutboundDlrPolicy {
         }
     }
 
-    // Backend-only operations below run under this same owner lock; they invoke no callbacks.
+    // WHY: Backend-only operations below run under this same owner lock; they invoke no callbacks.
     void attach() {
         verifyAvailable();
         if (attached) {

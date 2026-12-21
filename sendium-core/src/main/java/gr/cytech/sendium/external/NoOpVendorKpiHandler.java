@@ -6,7 +6,6 @@ public class NoOpVendorKpiHandler implements VendorKpiHandler {
 
     @Override
     public void configure(SendiumConfigurationProvider cp, Object worker) {
-        // No operation
     }
 
     @Override

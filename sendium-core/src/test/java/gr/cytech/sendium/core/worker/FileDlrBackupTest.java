@@ -54,7 +54,6 @@ class FileDlrBackupTest {
             clock.set(2_000);
             storage.failDelivery(failed.getGatewayMsgId(), 1, "gone");
         }
-        // The owner is stopped: copy the complete namespace, then let the original diverge.
         copyTree(live, backup);
         String expected = snapshot(backup);
         try (var storage = FileDlrStorage.open(live, LEASE, clock)) {
@@ -69,7 +68,6 @@ class FileDlrBackupTest {
                     .returns(1, MessageState::getDeliveryAttemptCount)
                     .returns("timeout", MessageState::getLastDeliveryResult)
                     .returns(5_000L, MessageState::getNextAttemptAt);
-            // The restored SMPP lease still fences a second start until it expires.
             assertThat(storage.startDeliveryAttempt(smpp.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP))
                     .isEmpty();
             assertThat(storage.getState(failed.getGatewayMsgId()).orElseThrow().getDeliveryStatus())
@@ -84,7 +82,6 @@ class FileDlrBackupTest {
                     .isEqualTo("2000");
         }
 
-        // A live owner cannot be backed up into, or restored over, by a second owner.
         try (var owner = FileDlrStorage.open(restored, LEASE, clock)) {
             assertThatThrownBy(() -> FileDlrStorage.open(restored, LEASE, clock))
                     .isInstanceOf(DlrStorageException.class).hasMessageContaining("ownershipConflict");

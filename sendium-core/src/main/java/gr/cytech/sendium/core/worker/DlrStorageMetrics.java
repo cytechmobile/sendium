@@ -98,7 +98,6 @@ public class DlrStorageMetrics {
             }
             snapshot = new Snapshot(null, 0, snapshot.timestamp());
         } catch (RuntimeException failure) {
-            // Monitoring is deliberately independent of readiness and normal receipt processing.
             snapshot = new Snapshot(null, 0, snapshot.timestamp());
         } finally {
             collecting.set(false);

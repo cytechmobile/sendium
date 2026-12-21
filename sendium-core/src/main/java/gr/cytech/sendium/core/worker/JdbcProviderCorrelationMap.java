@@ -117,7 +117,7 @@ abstract class JdbcProviderCorrelationMap implements ProviderCorrelationMap {
             statement.setObject(1, timestamp(now.minus(RETENTION)));
             statement.executeUpdate();
         } catch (SQLException failure) {
-            // Lookups always exclude expired entries even if physical cleanup fails.
+            // WHY: Lookups always exclude expired entries even if physical cleanup fails.
             logger.warn("providerCorrelation|error|action:expire|sqlState:{}", failure.getSQLState());
         }
     }
@@ -154,7 +154,7 @@ abstract class JdbcProviderCorrelationMap implements ProviderCorrelationMap {
     }
 
     private static IllegalStateException storageFailure(String operation, SQLException failure) {
-        // Driver diagnostics may include callback data.
+        // WHY: Driver diagnostics may include callback data.
         return new IllegalStateException("providerCorrelation|error|action:" + operation + "|sqlState:" + failure.getSQLState());
     }
 }

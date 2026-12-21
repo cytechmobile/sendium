@@ -34,7 +34,6 @@ public class OutTask<M extends StandardMessage> implements Runnable {
         }
         try {
             if (pdu.isResponse()) {
-                //for responses, the pdu contains the handler as a reference object
                 msg = null;
                 Object ref = pdu.getReferenceObject();
                 SmppServerSessionHandler handler;
@@ -46,7 +45,6 @@ public class OutTask<M extends StandardMessage> implements Runnable {
                 }
                 success = handler.sendPduResponse((PduResponse) pdu);
             } else {
-                //for requests, the pdu contains an array with the handler and possibly the original message (dlr/mo)
                 if (dlrReference != null) {
                     msg = null;
                     deliverMsgId = dlrReference.receiptMessageId();

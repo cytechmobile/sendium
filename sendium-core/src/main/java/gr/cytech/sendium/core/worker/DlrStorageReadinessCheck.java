@@ -31,7 +31,7 @@ public class DlrStorageReadinessCheck implements HealthCheck {
             storage.verifyAvailable();
             return response.up().build();
         } catch (RuntimeException e) {
-            // An unchecked escape would otherwise reach SmallRye, which replaces the whole payload with the raw
+            // WHY: An unchecked escape would otherwise reach SmallRye, which replaces the whole payload with the raw
             // exception message and drops both the check name and the sanitized reason. Keep details in the log only.
             logger.warn("dlrStorageReadiness|error|backend:{}|reason:unavailable", MessageTrace.value(backend), e);
             return down(response);

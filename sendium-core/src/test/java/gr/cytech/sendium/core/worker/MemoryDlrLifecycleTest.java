@@ -32,7 +32,6 @@ class MemoryDlrLifecycleTest {
         var a = reserve(owner);
         var b = reserve(owner);
         var duplicate = reserve(owner);
-        // Receipt return IDs intentionally omit the separately accepted duplicate.
         state.setReassembledParts(List.of(a.value().toString(), b.value().toString()));
         owner.associateExecution(state.getGatewayMsgId(), Set.of(a, b, duplicate));
         try (var storage = storage(owner, clock)) {

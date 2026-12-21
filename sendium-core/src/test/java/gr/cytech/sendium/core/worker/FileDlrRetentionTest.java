@@ -50,7 +50,6 @@ class FileDlrRetentionTest {
             active.add(retrying.getGatewayMsgId());
             failed = failedAt(storage, 0);
 
-            // A month later the next write runs the periodic cleanup.
             clock.set(30 * WEEK);
             storage.recordProviderAccepted(httpState(), "P", "trigger");
             assertThat(storage.getState(failed.getGatewayMsgId())).isEmpty();
@@ -95,7 +94,6 @@ class FileDlrRetentionTest {
             clock.set(WEEK + Duration.ofHours(1).toMillis());
             MessageState trigger = httpState();
             storage.recordProviderAccepted(trigger, "P", "trigger");
-            // Three cleanup units of at most 1,000 rows each, then the triggering write.
             assertThat(committedFailures).containsExactly("1001", "1", "0", "0");
             assertThat(storage.getState(trigger.getGatewayMsgId())).isPresent();
         }
@@ -110,7 +108,7 @@ class FileDlrRetentionTest {
             int[] commits = {0};
             storage.beforeCommit = c -> {
                 if (++commits[0] == 2) {
-                    c.close(); // the second unit cannot publish
+                    c.close();
                 }
             };
             clock.set(WEEK + Duration.ofHours(1).toMillis());
@@ -120,7 +118,6 @@ class FileDlrRetentionTest {
                     .isInstanceOf(DlrStorageException.class);
         }
         try (Connection connection = raw(root)) {
-            // The first unit stays committed; the failed unit and the triggering write are absent.
             assertThat(single(connection, FAILED_COUNT)).isEqualTo("1001");
             assertThat(single(connection, "SELECT count(*) FROM dlr_message WHERE delivery_status = 'PENDING'"))
                     .isEqualTo("5");

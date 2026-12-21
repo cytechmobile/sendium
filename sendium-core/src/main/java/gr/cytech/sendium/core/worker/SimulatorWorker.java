@@ -120,7 +120,7 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
             throw new IllegalArgumentException("simulatorSubmission|error|reason:notAnSms");
         }
         final Settings current = settings;
-        // One logical provider request; no SMPP PDU segmentation or network protocol is simulated.
+        // WHY: One logical provider request; no SMPP PDU segmentation or network protocol is simulated.
         String providerId = "sim-" + UUID.randomUUID();
         String hashed = getHashedMessageID(providerId);
         message.extrid = providerId;

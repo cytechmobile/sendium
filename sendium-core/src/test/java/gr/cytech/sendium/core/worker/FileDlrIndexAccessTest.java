@@ -77,7 +77,6 @@ class FileDlrIndexAccessTest {
                     message.setString(5, waiting ? "SENT" : "DELIVERED");
                     message.setString(6, http ? "HTTP" : "SMPP");
                     message.setString(7, waiting ? "WAITING_PROVIDER" : "PENDING");
-                    // Pending HTTP backlog is scheduled in the future, so it is not due.
                     if (http) {
                         message.setLong(8, 1_000_000_000L + i);
                     } else {

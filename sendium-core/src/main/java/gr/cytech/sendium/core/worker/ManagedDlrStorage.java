@@ -57,7 +57,6 @@ public class ManagedDlrStorage implements DlrStorage {
     @ConfigProperty(name = "sendium.dlr.delivery-claim-duration", defaultValue = "5M")
     Duration deliveryClaimDuration;
 
-    // Read once at startup; there is no runtime backend switching or fallback.
     @Inject
     @ConfigProperty(name = "sendium.dlr.storage.backend", defaultValue = "postgresql")
     String selectedBackend = "postgresql";
@@ -184,12 +183,11 @@ public class ManagedDlrStorage implements DlrStorage {
     private FileDlrStorage openFile() {
         String configured = filePath.map(String::strip).filter(path -> !path.isEmpty())
                 .orElseThrow(() -> new IllegalStateException("dlrStorage|error|backend:file|reason:missingPath"));
-        // Stored with millisecond precision; a positive sub-millisecond value would become zero.
         if (fileFailedRetention == null || fileFailedRetention.isNegative() || fileFailedRetention.toMillis() < 1) {
             throw new IllegalStateException("dlrStorage|error|backend:file|reason:invalidFailedRetention");
         }
         Path directory = canonical(Path.of(configured));
-        // Keep the managed receipt database and outbound queue files in independently owned directories.
+        // WHY: Keep the managed receipt database and outbound queue files in independently owned directories.
         if (outboundFilePath.isPresent() && !outboundFilePath.get().isBlank()) {
             Path outbound = canonical(Path.of(outboundFilePath.get().strip()));
             if (directory.startsWith(outbound) || outbound.startsWith(directory)) {
@@ -203,7 +201,7 @@ public class ManagedDlrStorage implements DlrStorage {
         return file;
     }
 
-    // Resolves symbolic links in the nearest existing ancestor, so a not-yet-created path below a linked parent is
+    // WHY: Resolves symbolic links in the nearest existing ancestor, so a not-yet-created path below a linked parent is
     // compared by its physical location. A dangling link is not skipped: toRealPath fails and startup is refused.
     private static Path canonical(Path path) {
         Path absolute = path.toAbsolutePath().normalize();

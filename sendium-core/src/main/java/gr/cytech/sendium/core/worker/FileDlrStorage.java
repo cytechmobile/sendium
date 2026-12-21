@@ -43,7 +43,7 @@ import java.util.UUID;
 final class FileDlrStorage implements DlrStorageBackend {
     static final String DATABASE_FILE = "dlr.db";
     static final String LOCK_FILE = "owner.lock";
-    static final int APPLICATION_ID = 0x53444C52; // "SDLR"
+    static final int APPLICATION_ID = 0x53444C52;
     static final int SCHEMA_VERSION = 1;
     static final String CORRELATION_OWNER_SQL =
             "SELECT gateway_message_id FROM provider_correlation WHERE provider_name = ? AND provider_message_id = ?";
@@ -57,7 +57,6 @@ final class FileDlrStorage implements DlrStorageBackend {
             WHERE system_id = ? AND delivery_channel = 'SMPP' AND delivery_status = 'PENDING'
             ORDER BY resolved_at, created_at, gateway_message_id
             """;
-    // Live leases inside the due range are skipped while scanning the due index.
     static final String DUE_HTTP_SQL = """
             SELECT gateway_message_id FROM dlr_message
             WHERE delivery_channel = 'HTTP' AND delivery_status = 'PENDING' AND next_attempt_at <= ?
@@ -65,7 +64,6 @@ final class FileDlrStorage implements DlrStorageBackend {
             ORDER BY next_attempt_at, gateway_message_id
             LIMIT ?
             """;
-    // Only terminal delivery failures expire; active work is never selected.
     static final String EXPIRED_FAILURES_SQL = """
             DELETE FROM dlr_message WHERE gateway_message_id IN (
                 SELECT gateway_message_id FROM dlr_message
@@ -158,7 +156,6 @@ final class FileDlrStorage implements DlrStorageBackend {
             """;
     private static final ObjectMapper JSON = new JsonMapper();
 
-    // Test seam: runs inside each write transaction just before commit.
     SqlHook beforeCommit = ignored -> { };
     private final Path directory;
     private final FileChannel ownerChannel;
@@ -191,10 +188,9 @@ final class FileDlrStorage implements DlrStorageBackend {
         return open(directory, claimDuration, DEFAULT_FAILED_RETENTION, clock);
     }
 
-    // Takes exclusive ownership of the directory, then opens or initializes its database.
     static FileDlrStorage open(Path directory, Duration claimDuration, Duration failedRetention, Clock clock) {
         Objects.requireNonNull(clock, "clock");
-        // Durations are stored in milliseconds; a positive sub-millisecond value would truncate to zero.
+        // WHY: Durations are stored in milliseconds; a positive sub-millisecond value would truncate to zero.
         if (claimDuration == null || claimDuration.isNegative() || claimDuration.toMillis() < 1) {
             throw new IllegalArgumentException("Delivery claim duration must be at least one millisecond");
         }
@@ -244,7 +240,7 @@ final class FileDlrStorage implements DlrStorageBackend {
         Path database = directory.resolve(DATABASE_FILE);
         boolean created = !Files.exists(database);
         if (!created && Files.size(database) == 0) {
-            // SQLite would silently treat an empty file as a new database.
+            // WHY: SQLite would silently treat an empty file as a new database.
             throw new DlrStorageException("fileDlrOpen|error|reason:emptyDatabaseFile");
         }
         SQLiteConfig config = new SQLiteConfig();
@@ -253,7 +249,7 @@ final class FileDlrStorage implements DlrStorageBackend {
         config.setTransactionMode(SQLiteConfig.TransactionMode.IMMEDIATE);
         config.enforceForeignKeys(true);
         config.setBusyTimeout(0);
-        config.setCacheSize(-8192); // about 8 MiB of page cache; not a total memory bound
+        config.setCacheSize(-8192); // WHY: about 8 MiB of page cache; not a total memory bound
         SQLiteDataSource source = new SQLiteDataSource(config);
         source.setUrl("jdbc:sqlite:" + database);
         connection = source.getConnection();
@@ -264,7 +260,7 @@ final class FileDlrStorage implements DlrStorageBackend {
         } else {
             verifySchema();
         }
-        // Prove the store is writable before declaring availability.
+        // WHY: Prove the store is writable before declaring availability.
         write("startup probe", c -> {
             try (PreparedStatement probe = c.prepareStatement(
                     "INSERT INTO dlr_meta (meta_key, meta_value) VALUES ('startup_probe', ?) " +
@@ -348,7 +344,6 @@ final class FileDlrStorage implements DlrStorageBackend {
             c -> resolveIn(c, providerName, providerMessageId, status, dlrState, errorCode));
     }
 
-    // Applies events in order as one transaction: either every result is published or none is.
     @Override
     public synchronized List<ProviderDlrEvent.Result> applyProviderBatch(List<ProviderDlrEvent> events) {
         List<ProviderDlrEvent> batch = List.copyOf(events);
@@ -401,7 +396,7 @@ final class FileDlrStorage implements DlrStorageBackend {
             correlation.setLong(4, state.getTimestamp());
             correlation.executeUpdate();
         }
-        // A reused provider ID transfers ownership; the previous waiting owner no longer claims it.
+        // WHY: A reused provider ID transfers ownership; the previous waiting owner no longer claims it.
         try (PreparedStatement previous = c.prepareStatement(CLEAR_PREVIOUS_OWNER_SQL)) {
             previous.setLong(1, state.getTimestamp());
             previous.setString(2, providerName);
@@ -489,7 +484,6 @@ final class FileDlrStorage implements DlrStorageBackend {
                 return Optional.empty();
             }
         }
-        // First terminal outcome wins: every part correlation of the message is consumed together.
         deleteCorrelations(c, gatewayId);
         return stateIn(c, gatewayId);
     }
@@ -564,7 +558,6 @@ final class FileDlrStorage implements DlrStorageBackend {
         });
     }
 
-    // Read-only and side-effect free: no cleanup runs, and an over-budget snapshot is reported unavailable.
     @Override
     public synchronized Optional<ReceiptCounts> readMetricSnapshot(int maxRows, Duration timeout) {
         if (maxRows < 1 || maxRows == Integer.MAX_VALUE || timeout == null || timeout.getNano() != 0 ||
@@ -577,7 +570,7 @@ final class FileDlrStorage implements DlrStorageBackend {
     synchronized Optional<ReceiptCounts> readMetricSnapshot(int maxRows, long deadlineNanos) {
         requireAvailable();
         try {
-            // JDBC query timeouts are not an elapsed-execution deadline; SQLite's progress callback is.
+            // WHY: JDBC query timeouts are not an elapsed-execution deadline; SQLite's progress callback is.
             ProgressHandler.setHandler(connection, 1_000, new ProgressHandler() {
                 @Override
                 protected int progress() {
@@ -616,7 +609,6 @@ final class FileDlrStorage implements DlrStorageBackend {
         }
     }
 
-    // Deletes at most one bounded unit of expired terminal failures in its own transaction.
     synchronized int expireFailures(int unit) {
         if (unit < 1) {
             throw new IllegalArgumentException("Cleanup unit must be positive");
@@ -637,7 +629,6 @@ final class FileDlrStorage implements DlrStorageBackend {
         }
     }
 
-    // Runs at most once per interval from a write; each full unit commits separately until the backlog drains.
     private void checkExpiry() {
         if (expiring || clock.millis() - lastExpiryCheck < EXPIRY_CHECK_INTERVAL_MILLIS) {
             return;
@@ -653,7 +644,6 @@ final class FileDlrStorage implements DlrStorageBackend {
         }
     }
 
-    // Existing contract: returns the complete ordered result for one system; it is not paginated.
     @Override
     public synchronized List<MessageState> listPendingSmppDeliveries(String systemId) {
         if (systemId == null || systemId.isBlank()) {
@@ -673,7 +663,6 @@ final class FileDlrStorage implements DlrStorageBackend {
         });
     }
 
-    // Each returned receipt's attempt and lease are committed before it is returned.
     @Override
     public synchronized List<MessageState> claimDueHttpDeliveries(int limit) {
         if (limit < 1) {
@@ -712,7 +701,6 @@ final class FileDlrStorage implements DlrStorageBackend {
             stateIn(c, gatewayId) : Optional.empty());
     }
 
-    // Successful completion of the current attempt removes the record and its correlations (cascade).
     @Override
     public synchronized boolean completeDelivery(String gatewayMsgId, int expectedAttempt) {
         return finishAttempt("complete DLR delivery", gatewayMsgId, expectedAttempt,
@@ -747,7 +735,6 @@ final class FileDlrStorage implements DlrStorageBackend {
                 """, normalizeResult(result), clock.millis());
     }
 
-    // Applies an outcome only when the expected attempt is still the current one (stale-attempt fence).
     private boolean finishAttempt(String operation, String gatewayMsgId, int expectedAttempt, String sql,
                                   String result, Long timestamp) {
         if (expectedAttempt < 1) {

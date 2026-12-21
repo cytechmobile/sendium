@@ -58,7 +58,7 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
 
     @Override
     public void configMaxRate(String accountId) {
-        //no-op, exists for compatibility with the server handler
+        // WHY: This no-op keeps the client handler compatible with the server handler.
     }
 
     @Override
@@ -97,7 +97,6 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
         switch (pduRequest.getCommandId()) {
             case SmppConstants.CMD_ID_DELIVER_SM:
                 DeliverSm deliverSm = (DeliverSm) pduRequest;
-                //check if this is a dlr or an mo:
                 if (SmppUtil.isMessageTypeAnyDeliveryReceipt(deliverSm.getEsmClass())) {
                     if (smppClientWorker.isDlrProcessingAsynchronous()) {
                         long processingStart = System.currentTimeMillis();
@@ -109,8 +108,7 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
                     resp = smppClientWorker.parseDlrAndCreateResponse(deliverSm);
                 } else if (SmppUtil.isMessageTypeIntermediateDeliveryReceipt(deliverSm.getEsmClass())) {
                     resp = deliverSm.createResponse();
-                    // create an empty success response so the carrier knows we got it,
-                    // but DO NOT send it to parseDlr or parseMo.
+                    // WHY: Acknowledge the carrier PDU even when it cannot be routed to the DLR or MO parser.
                 } else {
                     resp = smppClientWorker.parseMoAndCreateResponse(deliverSm);
                 }
@@ -118,7 +116,6 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
                 logger.debug("responding to request:{} with resp:{}", pduRequest, resp);
                 break;
             case SmppConstants.CMD_ID_SUBMIT_SM:
-                //smsc sent sms to us!?! treating this another way of receiving an mo too
                 SubmitSm submitSm = (SubmitSm) pduRequest;
                 resp = smppClientWorker.parseMoAndCreateResponse(submitSm);
                 logger.debug("responding to request:{} with resp:{}", pduRequest, resp);
@@ -129,9 +126,6 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
                 logger.trace("responding to enquire link request:{} with resp:{}", pduRequest, resp);
                 break;
             case SmppConstants.CMD_ID_UNBIND:
-                //TODO: how to handle this? just checking for connections won't cut it
-                //should I remove this connection up front?
-                //removeConnectionAndReconnect(this);
                 resp = pduRequest.createResponse();
                 resp.setReferenceObject(this);
                 logger.info("responding to unbind request {} with resp {}", MessageTrace.pdu(pduRequest), MessageTrace.pdu(resp));
@@ -139,7 +133,6 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
             default:
                 logger.debug("{}: received (invalid/not handled) pdu request: {}", this, pduRequest);
                 resp = SmppServerUtil.createGenericNack(pduRequest, SmppConstants.STATUS_INVCMDID);
-                //worker.enqueueOut(resp);
                 break;
         }
 
@@ -176,8 +169,6 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
 
         switch (pduRequest.getCommandId()) {
             case SmppConstants.CMD_ID_SUBMIT_SM:
-                //if I have saved a message object as a reference object
-                //then just re-enqueue the msg
                 if (pduRequest.getReferenceObject() != null) {
                     if (smppClientWorker.handleCoordinatedResponse(pduRequest.getReferenceObject(),
                             SmppConstants.STATUS_DELIVERYFAILURE, null, ProviderRequestMetrics.Result.TIMEOUT)) {
@@ -192,11 +183,9 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
                 }
                 break;
             case SmppConstants.CMD_ID_ENQUIRE_LINK:
-                //we have an expired enquire link, we need to re-connect
                 handleFailedEnquireLink();
                 break;
             default:
-                //is it OK to just ignore all other expired requests?
         }
     }
 
@@ -227,11 +216,7 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
     public void fireExpectedPduResponseReceived(PduAsyncResponse pduAsyncResponse) {
         logger.trace("{}: received expected response PDU: {}", this, pduAsyncResponse.getResponse());
 
-        /**
-         * Its possible the response PDU really isn't the correct PDU we were waiting for,
-         * so we should verify it. For example it is possible that a "Generic_Nack" could
-         * be returned by the remote endpoint in response to a PDU.
-         */
+        // WHY: A peer may answer with a generic NACK rather than the response type expected for the request.
         switch (pduAsyncResponse.getRequest().getCommandId()) {
             case SmppConstants.CMD_ID_SUBMIT_SM:
                 SubmitSm submit = (SubmitSm) pduAsyncResponse.getRequest();
@@ -246,7 +231,6 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
                 SubmitSmResp resp = (SubmitSmResp) pduAsyncResponse.getResponse();
                 int statusCode = resp.getCommandStatus();
                 StandardMessage msg = (StandardMessage) submit.getReferenceObject();
-                // ask worker to handle response
                 String respMessageId = resp.getMessageId();
                 if (msg == null) {
                     logger.warn("{} no attached message for submit {} with response {}", this,
@@ -392,7 +376,6 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
         lastPduTimestamp = System.currentTimeMillis();
 
         pdu.setReferenceObject(this);
-        // Accept pdu for processing up chain
         logger.trace("{}: firePduReceived {} ", this, pdu);
         return true;
     }

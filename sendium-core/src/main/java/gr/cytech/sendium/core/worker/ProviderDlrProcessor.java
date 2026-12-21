@@ -124,7 +124,7 @@ public class ProviderDlrProcessor implements AutoCloseable {
                         batch.add(next);
                     }
                 } catch (InterruptedException e) {
-                    // A forced shutdown must never acknowledge a batch that has not committed.
+                    // WHY: A forced shutdown must never acknowledge a batch that has not committed.
                 }
                 if (!batch.isEmpty()) {
                     persist(List.copyOf(batch));
@@ -178,7 +178,7 @@ public class ProviderDlrProcessor implements AutoCloseable {
         if (!pending.completed().compareAndSet(false, true)) {
             return;
         }
-        // Completion can write SMPP responses; keep that I/O off the persistence worker too.
+        // WHY: Completion can write SMPP responses; keep that I/O off the persistence worker too.
         try {
             completions.execute(() -> {
                 try {

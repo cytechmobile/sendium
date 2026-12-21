@@ -19,7 +19,7 @@ import java.util.stream.Stream;
  */
 public final class FileDlrRestartSupport {
     public static final String JAVA_IMAGE = System.getenv().getOrDefault("SENDIUM_E2E_JAVA_IMAGE", "eclipse-temurin:25-jre");
-    // Failsafe puts the packaged module jar on the classpath instead of target/classes.
+    // WHY: Failsafe puts the packaged module jar on the classpath instead of target/classes.
     private static final List<String> LIBRARIES = List.of("sendium-core-", "sqlite-jdbc-", "slf4j-api-", "jackson-core-",
             "jackson-databind-", "jackson-annotations-");
     private static final String DATABASE = "dlr.db";
@@ -45,7 +45,7 @@ public final class FileDlrRestartSupport {
         return staging;
     }
 
-    // Surefire/Failsafe expose the test classpath as a property; exec:java uses an isolated URL class loader.
+    // WHY: Surefire/Failsafe expose the test classpath as a property; exec:java uses an isolated URL class loader.
     private static List<Path> classpathEntries() {
         List<Path> entries = new ArrayList<>();
         String classpath = System.getProperty("surefire.test.class.path");
@@ -54,7 +54,6 @@ public final class FileDlrRestartSupport {
                 try {
                     entries.add(Path.of(url.toURI()));
                 } catch (java.net.URISyntaxException | IllegalArgumentException ignored) {
-                    // Non-file entries cannot be staged.
                 }
             }
             return entries;

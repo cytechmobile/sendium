@@ -201,7 +201,7 @@ class SmppClientWorkerTest {
                 }, false);
             }
 
-            // Verify shared gating directly: a real burst-permitting limiter cannot promise a fixed send interval.
+            // WHY: Verify shared gating directly: a real burst-permitting limiter cannot promise a fixed send interval.
             limiterFactory.verify(() -> RateLimiter.create(2.0), times(1));
             verify(limiter, times(3)).acquire();
             assertThat(worker.permits).isEqualTo(3);

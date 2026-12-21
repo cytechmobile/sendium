@@ -24,7 +24,6 @@ class FileDlrPublicationTest {
         MessageState failed = httpState();
         try (var storage = FileDlrStorage.open(root)) {
             storage.recordProviderAccepted(committed, "P", "X");
-            // The transfer to the new owner is fully applied before a constraint violation aborts it.
             storage.beforeCommit = c -> {
                 try (Statement statement = c.createStatement()) {
                     statement.executeUpdate("UPDATE dlr_message SET dlr_mask = 9");
@@ -46,7 +45,6 @@ class FileDlrPublicationTest {
 
     @Test
     void uncertainCommitLatchesUnavailable() {
-        // Commit fails because the connection is gone mid-transaction.
         MessageState lost = httpState();
         try (var storage = FileDlrStorage.open(root)) {
             storage.beforeCommit = c -> c.close();
@@ -56,7 +54,6 @@ class FileDlrPublicationTest {
         }
         try (var reopened = FileDlrStorage.open(root)) {
             assertThat(reopened.getState(lost.getGatewayMsgId())).isEmpty();
-            // A real SQLITE_FULL inside the transaction also disables the adapter.
             MessageState full = httpState();
             reopened.beforeCommit = c -> {
                 try (Statement statement = c.createStatement()) {
