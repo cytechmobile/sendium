@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+if git diff --cached --quiet --diff-filter=AMR -- ':(glob)sendium-core/**/*.java' ':(glob)sendium-app/**/*.java'; then
+    exit 0
+fi
+
+exec ./mvnw -q -N -Plocal-comment-check exec:exec
