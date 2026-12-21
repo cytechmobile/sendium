@@ -60,7 +60,7 @@ class RegionalAws:
 
 class ResolutionTests(unittest.TestCase):
     def test_memory_dlr_resolution_skips_database_lookup(self):
-        preset = request({"dlr_storage": "memory"})["preset"]
+        preset = request({"storage_profile": "memory"})["preset"]
         aws = RegionalAws()
         call = aws.call
         def no_rds(service, operation, **parameters):
@@ -72,7 +72,7 @@ class ResolutionTests(unittest.TestCase):
         self.assertFalse(any(service == "rds" for service, _, _ in aws.calls))
 
     def test_file_dlr_resolution_skips_database_lookup(self):
-        preset = request({"dlr_storage": "file"})["preset"]
+        preset = request({"storage_profile": "file"})["preset"]
         aws = RegionalAws()
         call = aws.call
         def no_rds(service, operation, **parameters):
@@ -216,7 +216,7 @@ class ControllerTests(unittest.TestCase):
     def test_stack_parameters_select_dlr_storage(self):
         for storage in ("postgresql", "file", "memory"):
             with self.subTest(storage=storage), tempfile.TemporaryDirectory() as directory:
-                preset = request({"dlr_storage": storage})["preset"]
+                preset = request({"storage_profile": storage})["preset"]
                 resolved = resolve_aws.resolve(RegionalAws(), preset, "eu-west-1")
                 plan = {"region": "eu-west-1", "repository": CONTEXT["repository"], "runIdentity": "gh-12345-2",
                         "runStack": "sendium-perf-run-gh-12345-2"}
@@ -245,7 +245,7 @@ class ControllerTests(unittest.TestCase):
     def test_file_dlr_controller_runs_without_resolved_database_version(self):
         with tempfile.TemporaryDirectory() as directory:
             req, bundles = test_prepare.ArtifactTests().fixtures(directory)
-            req["preset"]["runtime"]["dlrStorage"] = "file"
+            req["preset"]["runtime"].update(messageStorageProfile="file", dlrStorage="file")
             inputs = prepare.verify_bundles(req, bundles)
             resolved = resolve_aws.resolve(RegionalAws(), req["preset"], "eu-west-1")
             resolved["database"] = {"provisioned": False, "resourceMetricsRequired": False}

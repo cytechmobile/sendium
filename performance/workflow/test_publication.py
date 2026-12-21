@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import prepare
-from application_runtime import STORAGE_PROFILES
+from application_runtime import ACCEPTED_BACKENDS
 import publish
 import recover
 import test_prepare
@@ -19,7 +19,7 @@ from test_prepare import WORKFLOW, request
 
 
 def measured():
-    req = request({"offered_rate": 1, "measurement_seconds": 1, "warmup_seconds": 0, "dlr_enabled": False})
+    req = request({"offered_rate": 1, "measurement_seconds": 1, "warmup_seconds": 0, "dlr_enabled": False, "storage_profile": "postgresql"})
     report = publish.unavailable(req, "FIXTURE")
     report["validity"] = {"status": "inconclusive", "exitCode": 0, "reasons": [{"code": "RESOURCE_GAPS", "message": "Synthetic fixture lacks resources",
         "scope": "resources", "severity": "INCONCLUSIVE"}]}
@@ -62,7 +62,7 @@ class PublicationTests(unittest.TestCase):
         for runtime in ("jvm", "native"):
             with self.subTest(runtime=runtime), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                req = request({"application_runtime": runtime, "dlr_storage": "file"})
+                req = request({"application_runtime": runtime, "storage_profile": "file"})
                 report = publish.unavailable(req, "FIXTURE")
                 self.assertEqual(report["configuration"]["infrastructure"]["database"],
                                  {"provisioned": False, "resourceMetricsRequired": False})
@@ -80,7 +80,8 @@ class PublicationTests(unittest.TestCase):
 
     def test_measured_file_dlr_report_passes_publication_without_rds_evidence(self):
         req, report = measured()
-        req["preset"]["runtime"]["dlrStorage"] = "file"
+        req["preset"]["runtime"].update(messageStorageProfile="file", dlrStorage="file")
+        report["configuration"]["application"]["messageStorageProfile"] = "file"
         report["configuration"]["application"]["dlrStorage"] = "file"
         report["configuration"]["infrastructure"]["database"] = {"provisioned": False, "resourceMetricsRequired": False}
         publish.validate(report, req)
@@ -98,13 +99,13 @@ class PublicationTests(unittest.TestCase):
             publish.validate(publish.read(root / "published/results.json"), req)
 
     def test_full_profiles_are_preserved_and_wrong_stage_labels_rejected(self):
-        for profile in STORAGE_PROFILES:
+        for profile in ACCEPTED_BACKENDS:
             req = request({"storage_profile": profile})
             report = publish.unavailable(req, "FIXTURE")
             self.assertEqual(report["configuration"]["application"]["messageStorageProfile"], profile)
             publish.validate(report, req)
             report["configuration"]["application"]["messageStorageProfile"] = (
-                "file/file/file" if profile != "file/file/file" else "file/memory/memory")
+                "file" if profile != "file" else "memory")
             with self.assertRaisesRegex(ValueError, "storage profile mismatch"):
                 publish.validate(report, req)
 
@@ -112,11 +113,11 @@ class PublicationTests(unittest.TestCase):
         for runtime in ("jvm", "native"):
             for backend in ("memory", "file"):
                 with self.subTest(runtime=runtime, backend=backend):
-                    req = request({"application_runtime": runtime, "storage_profile": backend + "/memory/memory"})
+                    req = request({"application_runtime": runtime, "storage_profile": backend})
                     report = publish.unavailable(req, "FIXTURE")
-                    self.assertEqual(report["configuration"]["application"]["messageStorageProfile"], backend + "/memory/memory")
+                    self.assertEqual(report["configuration"]["application"]["messageStorageProfile"], backend)
                     publish.validate(report, req)
-                    self.assertIn(backend + "/memory/memory", publish.fallback_markdown(report))
+                    self.assertIn(backend, publish.fallback_markdown(report))
                     if backend == "file":
                         report["configuration"]["application"].pop("messageStorageProfile")
                         with self.assertRaisesRegex(ValueError, "storage profile mismatch"):
@@ -125,7 +126,7 @@ class PublicationTests(unittest.TestCase):
     def test_file_dlr_label_is_preserved(self):
         for runtime in ("jvm", "native"):
             with self.subTest(runtime=runtime):
-                req = request({"application_runtime": runtime, "dlr_storage": "file"})
+                req = request({"application_runtime": runtime, "storage_profile": "file"})
                 report = publish.unavailable(req, "FIXTURE")
                 self.assertEqual(report["configuration"]["application"]["dlrStorage"], "file")
                 publish.validate(report, req)
@@ -135,7 +136,7 @@ class PublicationTests(unittest.TestCase):
         for runtime in ("jvm", "native"):
             with self.subTest(runtime=runtime), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                req = request({"application_runtime": runtime, "dlr_storage": "memory"})
+                req = request({"application_runtime": runtime, "storage_profile": "memory"})
                 report = publish.unavailable(req, "FIXTURE")
                 publish.validate(report, req)
                 self.assertEqual(report["configuration"]["application"]["dlrStorage"], "memory")
@@ -155,7 +156,7 @@ class PublicationTests(unittest.TestCase):
     def test_mislabelled_dlr_storage_results_are_rejected(self):
         for requested, published in (("file", "postgresql"), ("postgresql", "file")):
             with self.subTest(requested=requested, published=published):
-                req = request({"dlr_storage": requested})
+                req = request({"storage_profile": requested})
                 report = publish.unavailable(req, "FIXTURE")
                 report["configuration"]["application"]["dlrStorage"] = published
                 with self.assertRaisesRegex(ValueError, "Published DLR storage mismatch"):
@@ -349,7 +350,8 @@ class PublicationTests(unittest.TestCase):
             self.assertTrue(final["measurementMetadata"]["resourcesFinalized"])
             publish.immutable(original, final)
             self.assertIn("One-minute", markdown)
-            req["preset"]["runtime"]["dlrStorage"] = "file"
+            req["preset"]["runtime"].update(messageStorageProfile="file", dlrStorage="file")
+            original["configuration"]["application"]["messageStorageProfile"] = "file"
             original["configuration"]["application"]["dlrStorage"] = "file"
             original["configuration"]["infrastructure"]["database"] = {"provisioned": False, "resourceMetricsRequired": False}
             file_work = Path(directory) / "file-work"
@@ -367,7 +369,8 @@ class RecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             req, report = measured()
-            req["preset"]["runtime"]["dlrStorage"] = "file"
+            req["preset"]["runtime"].update(messageStorageProfile="file", dlrStorage="file")
+            report["configuration"]["application"]["messageStorageProfile"] = "file"
             report["configuration"]["application"]["dlrStorage"] = "file"
             infrastructure = report["configuration"]["infrastructure"]
             infrastructure["database"] = {"provisioned": False, "resourceMetricsRequired": False}

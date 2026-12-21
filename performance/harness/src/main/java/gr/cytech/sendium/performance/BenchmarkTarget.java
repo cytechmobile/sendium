@@ -66,6 +66,10 @@ public enum BenchmarkTarget {
      * Sendium is ready only when its readiness check reports the selected correlation backend.
      */
     boolean ready(int status, String body, ObjectMapper mapper, String dlrStorage) throws IOException {
+        return ready(status, body, mapper, dlrStorage, false);
+    }
+
+    boolean ready(int status, String body, ObjectMapper mapper, String dlrStorage, boolean requireAccepted) throws IOException {
         String expectedBackend = java.util.List.of("file", "memory").contains(dlrStorage) ? dlrStorage : "postgresql";
         if (this == KANNEL) {
             // This exercises smsbox's actual sendsms handler without admitting a probe SMS.
@@ -79,7 +83,7 @@ public enum BenchmarkTarget {
                 return "UP".equals(check.path("status").asText())
                         && expectedBackend.equals(check.path("data").path("correlationBackend").asText());
             }
-            if ("sendium-dlr-storage".equals(check.path("name").asText())
+            if (!requireAccepted && "sendium-dlr-storage".equals(check.path("name").asText())
                     && "UP".equals(check.path("status").asText())
                     && expectedBackend.equals(check.path("data").path("backend").asText())) { return true; }
         }

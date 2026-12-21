@@ -314,9 +314,10 @@ Task 2.5 verifies this launch path against actual Sendium and PostgreSQL.
 **DLR disabled means no receipt request or callback.** It does not change the
 selected standalone provider correlation backend. Generated configurations use
 PostgreSQL by default and record `dlrStorage` alongside the separate `dlrRequested`
-flag. For `dlr_storage=file` or `dlr_storage=memory` AWS runs, the deployment node
-selects the requested backend without provisioning PostgreSQL. File stores live in
-the run's `outbound/` directory. Readiness and reports use the selected backend.
+flag. The AWS workflow applies `storage_profile` to all Accepted queues and
+provider correlation. The `memory` default and `file` skip RDS. SQLite stores
+live in the gateway's per-run `outbound/` directory. Readiness and reports use
+the selected backend.
 See the
 [workflow guide](../workflow/README.md#sendium-build-and-runtime-details).
 

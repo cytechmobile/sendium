@@ -80,7 +80,7 @@ class ArchiveUploadTests(unittest.TestCase):
     def test_memory_backend_is_preserved_through_archive_and_upload(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            req = test_prepare.request({"dlr_storage": "memory"})
+            req = test_prepare.request({"storage_profile": "memory"})
             report = publish.unavailable(req, "FIXTURE")
             req, source = test_archive_package.ArchivePackageTests().fixture(root, req, report)
             (source / "evidence/rds-metrics.json").unlink()

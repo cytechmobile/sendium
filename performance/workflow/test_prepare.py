@@ -17,7 +17,6 @@ import prepare
 
 ROOT = Path(__file__).resolve().parents[2]
 PRESET = prepare.read(ROOT / "performance/presets/aws-private-jvm-v1.json")
-PRESET["runtime"]["messageStorageProfile"] = "memory/memory/memory"
 CONTEXT = {"ref": "refs/heads/feature/selected", "repository": "cytechmobile/sendium", "applicationCommit": "ab" * 20,
            "controllerRevision": "cd" * 20, "workflowRevision": "ef" * 20, "runId": "12345", "runAttempt": "2",
            "workflowRunUrl": "https://github.com/cytechmobile/sendium/actions/runs/12345"}
@@ -50,66 +49,39 @@ class InputTests(unittest.TestCase):
         self.assertEqual(context["controllerRevision"], "44" * 20)
         self.assertEqual(context["ref"], "refs/heads/feature/selected")
 
-    def test_full_storage_profiles_cover_runtime_and_ingress_with_memory_defaults(self):
-        profiles = ["memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file"]
-        field = WORKFLOW["on"]["workflow_dispatch"]["inputs"]["storage_profile"]
-        self.assertEqual(field["options"], profiles)
-        self.assertEqual(field["default"], "memory/memory/memory")
+    def test_dispatch_selects_one_backend_for_queues_and_correlation(self):
+        profiles = ["memory", "file", "postgresql"]
+        fields = WORKFLOW["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(fields), {"benchmark_target", "application_runtime", "ingress_mode", "application_branch",
+                                       "storage_profile", "sendium_instance_type", "harness_instance_type",
+                                       "offered_rate", "measurement_seconds"})
+        self.assertEqual(fields["storage_profile"]["options"], profiles)
+        self.assertEqual(fields["storage_profile"]["default"], "memory")
         for runtime in ("jvm", "native"):
             for ingress in ("http", "smpp"):
                 for profile in profiles:
-                    result = request({"storage_profile": profile, "application_runtime": runtime, "ingress_mode": ingress})
-                    self.assertEqual(result["preset"]["runtime"]["messageStorageProfile"], profile)
-                    self.assertEqual(result["preset"]["runtime"]["pendingBackend"], profile.split("/")[0])
-        for profile in ("pending-backend", "file/file/postgresql", "memory/file/file", "", None):
+                    effective = request({"storage_profile": profile, "application_runtime": runtime,
+                                         "ingress_mode": ingress})["preset"]["runtime"]
+                    self.assertEqual(effective["messageStorageProfile"], profile)
+                    self.assertEqual(effective["dlrStorage"], profile)
+                    self.assertNotIn("pendingBackend", effective)
+        for profile in ("file/file/file", "memory/memory/memory", "disabled", "", None):
             with self.subTest(profile=profile), self.assertRaises(ValueError):
                 request({"storage_profile": profile})
-        with self.assertRaises(ValueError):
-            request({"storage_profile": "file/file/file", "benchmark_target": "kannel"})
-
-    def test_dlr_storage_defaults_to_postgresql_and_accepts_file(self):
-        field = WORKFLOW["on"]["workflow_dispatch"]["inputs"]["dlr_storage"]
-        self.assertEqual(field["options"], ["postgresql", "file", "memory"])
-        self.assertEqual(field["default"], "postgresql")
-        self.assertEqual(request()["preset"]["runtime"]["dlrStorage"], "postgresql")
-        for runtime in ("jvm", "native"):
-            for ingress in ("http", "smpp"):
-                for profile in ("memory/memory/memory", "file/file/file"):
-                    with self.subTest(runtime=runtime, ingress=ingress, profile=profile):
-                        result = request({"dlr_storage": "file", "application_runtime": runtime,
-                                          "ingress_mode": ingress, "storage_profile": profile})
-                        self.assertEqual(result["preset"]["runtime"]["dlrStorage"], "file")
-
-    def test_dlr_storage_rejects_unknown_values_and_kannel(self):
-        for storage in ("ram", "disabled", "FILE", "", None):
-            with self.subTest(storage=storage), self.assertRaises(ValueError):
-                request({"dlr_storage": storage})
-        with self.assertRaisesRegex(ValueError, "Kannel cannot select Sendium file DLR storage"):
-            request({"dlr_storage": "file", "benchmark_target": "kannel"})
-        self.assertEqual(request({"dlr_storage": "postgresql", "benchmark_target": "kannel"})["preset"]["runtime"]["dlrStorage"],
-                         "postgresql")
-
-    def test_legacy_pending_input_is_removed_and_rejected(self):
-        self.assertEqual(request()["preset"]["runtime"]["pendingBackend"], "memory")
-        self.assertNotIn("pending_backend", WORKFLOW["on"]["workflow_dispatch"]["inputs"])
-        for backend in ("memory", "file", "", None):
-            with self.subTest(backend=backend), self.assertRaises(ValueError):
-                request({"pending_backend": backend})
-
-    def test_memory_dlr_selection_is_independent_of_runtime_ingress_and_sms_profile(self):
-        for runtime in ("jvm", "native"):
-            for ingress in ("http", "smpp"):
-                for profile in ("memory/memory/memory", "file/file/file"):
-                    with self.subTest(runtime=runtime, ingress=ingress, profile=profile):
-                        result = request({"dlr_storage": "memory", "application_runtime": runtime,
-                                          "ingress_mode": ingress, "storage_profile": profile})
-                        self.assertEqual(result["preset"]["runtime"]["dlrStorage"], "memory")
-        with self.assertRaises(ValueError):
-            request({"dlr_storage": "memory", "benchmark_target": "kannel"})
+        for field in ("dlr_storage", "pending_backend"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Unknown dispatch input"):
+                request({field: "file"})
+        for profile in ("file", "postgresql"):
+            with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, "Kannel cannot select Sendium storage"):
+                request({"storage_profile": profile, "benchmark_target": "kannel"})
+        self.assertEqual(request({"benchmark_target": "kannel"})["preset"]["runtime"]["dlrStorage"], "postgresql")
 
     def test_defaults_match_preset_and_dispatch_commit_is_independent_from_harness(self):
         result = request()
-        self.assertEqual(result["preset"], PRESET)
+        expected = json.loads(json.dumps(PRESET))
+        expected["runtime"].pop("pendingBackend")
+        expected["runtime"].update(messageStorageProfile="memory", dlrStorage="memory")
+        self.assertEqual(result["preset"], expected)
         self.assertEqual(result["runIdentity"], "gh-12345-2")
         self.assertEqual(result["provenance"]["applicationCommit"], CONTEXT["applicationCommit"])
         self.assertEqual(result["provenance"]["harnessRevision"], CONTEXT["controllerRevision"])
@@ -250,7 +222,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(job["env"]["APPLICATION_REF"], ref_expression)
                 for target, branch in (("sendium", "feature/selected"), ("sendium", ""), ("kannel", "")):
                     inputs = {"benchmark_target": target, "application_branch": branch,
-                              "storage_profile": "file/file/file" if branch else "memory/memory/memory"}
+                              "storage_profile": "file" if branch else "memory"}
                     application_sha = "ab" * 20 if branch else "12" * 20
                     application_ref = "refs/heads/" + branch if branch else "refs/heads/main"
                     context = {**CONTEXT, "ref": application_ref, "applicationCommit": application_sha}
@@ -270,12 +242,12 @@ class WorkflowTests(unittest.TestCase):
     def test_manual_inputs_match_defaults_and_current_documented_input_limit(self):
         self.assertEqual(set(WORKFLOW["on"]), {"workflow_dispatch"})
         inputs = WORKFLOW["on"]["workflow_dispatch"]["inputs"]
-        self.assertEqual(len(inputs), 14)
+        self.assertEqual(len(inputs), 9)
         self.assertNotIn("worker_tps", inputs)
         self.assertNotIn("drain_seconds", inputs)
         self.assertLessEqual(len(inputs), 25)
         normalized = request({key: value["default"] for key, value in inputs.items()})
-        self.assertEqual(normalized["preset"], PRESET)
+        self.assertEqual(normalized, request())
         self.assertEqual(normalized["preset"]["workload"]["workerTps"], 0)
         self.assertEqual(normalized["preset"]["workload"]["drainTimeoutSeconds"], 120)
 

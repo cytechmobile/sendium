@@ -12,7 +12,7 @@ from test_native_deployment import native_state
 
 class PendingStorageTests(unittest.TestCase):
     def test_full_profiles_reach_all_gateway_settings_and_effective_evidence(self):
-        profiles = ("memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file")
+        profiles = ("memory", "file", "postgresql")
         for runtime in ("jvm", "native"):
             for profile in profiles:
                 with self.subTest(runtime=runtime, profile=profile), tempfile.TemporaryDirectory() as directory:
@@ -25,23 +25,23 @@ class PendingStorageTests(unittest.TestCase):
                     write(node.root / "generated/harness/effective-configuration.json", {"applicationProperties": {}})
                     node.configure_storage()
                     environment = read(node.root / "generated/sendium/environment.json")
-                    accepted, destination, receipts = profile.split("/")
-                    self.assertEqual(environment["SENDIUM_MESSAGE_ACCEPTED_BACKEND"], accepted)
+                    self.assertEqual(environment["SENDIUM_MESSAGE_ACCEPTED_BACKEND"], profile)
+                    self.assertEqual(environment["SENDIUM_MESSAGE_PROVIDER_CORRELATION_BACKEND"], profile)
+                    self.assertEqual(environment["SENDIUM_MESSAGE_POSTGRESQL_ENABLED"], str(profile == "postgresql").lower())
                     worker_config = (node.root / "generated/sendium/conf/smsg.properties").read_text()
-                    self.assertIn(f"outSms.instance.provider.queue.backend={destination}", worker_config)
-                    self.assertIn(f"outSms.instance.dlrforward.queue.backend={receipts}", worker_config)
+                    for worker in ("provider", "correlate", "dlrforward", "moforward", "smpp"):
+                        self.assertIn(f"outSms.instance.{worker}.queue.backend={profile}", worker_config)
                     self.assertEqual(read(node.root / "generated/harness/effective-configuration.json")["messageStorageProfile"], profile)
-                    self.assertEqual("SENDIUM_MESSAGE_FILE_PATH" in environment, profile.startswith("file/"))
+                    self.assertEqual("SENDIUM_MESSAGE_FILE_PATH" in environment, profile == "file")
 
     def test_profiles_reach_gateway_documents_and_report_context_for_both_runtimes_and_ingresses(self):
         for runtime in ("jvm", "native"):
             for ingress in ("http", "smpp"):
-                for profile in ("memory/memory/memory", "file/memory/memory", "file/file/memory", "file/memory/file", "file/file/file"):
-                    backend = profile.split("/")[0]
+                for profile in ("memory", "file", "postgresql"):
                     with self.subTest(runtime=runtime, ingress=ingress, profile=profile):
                         state = native_state() if runtime == "native" else staged()
-                        state["preset"]["runtime"]["pendingBackend"] = backend
-                        state["preset"]["runtime"]["messageStorageProfile"] = profile
+                        state["preset"]["runtime"].pop("pendingBackend", None)
+                        state["preset"]["runtime"].update(messageStorageProfile=profile, dlrStorage=profile)
                         state["preset"]["workload"]["ingressMode"] = ingress
                         outputs = deployment_outputs()
                         instances = {outputs[source.title() + "InstanceId"]: {
@@ -49,11 +49,15 @@ class PendingStorageTests(unittest.TestCase):
                             "Placement": {"AvailabilityZone": "eu-west-1a"}, "ImageId": "ami-test", "RootDeviceName": "/dev/xvda",
                             "BlockDeviceMappings": [], "resolvedRootVolume": {}, "burstable": True} for source in ("sendium", "harness")}
                         documents = deploy.documents(state, outputs, instances, 60)
-                        self.assertEqual(documents["sendium"]["pendingBackend"], backend)
+                        self.assertNotIn("pendingBackend", documents["sendium"])
                         self.assertNotIn("pendingBackend", documents["harness"])
                         application = documents["harness"]["execution"]["context"]["application"]
                         self.assertEqual(application["messageStorageProfile"], profile)
                         self.assertEqual(documents["sendium"]["messageStorageProfile"], profile)
+                        self.assertEqual(application["dlrStorage"], profile)
+                        self.assertEqual(documents["sendium"]["dlrStorage"], profile)
+                        self.assertEqual("database" in documents["sendium"]["deployment"], profile == "postgresql")
+                        self.assertEqual("databaseSecretArn" in documents["sendium"], profile == "postgresql")
 
     def test_node_configures_only_selected_backend_and_preserves_existing_spool_content(self):
         for backend in ("memory", "file"):
@@ -86,6 +90,8 @@ class PendingStorageTests(unittest.TestCase):
                          {"pendingBackend": "file", "benchmarkTarget": "kannel"},
                          {"messageStorageProfile": "memory/file/file"},
                          {"messageStorageProfile": "file/file/file", "pendingBackend": "memory"},
+                         {"messageStorageProfile": "file", "dlrStorage": "memory"},
+                         {"messageStorageProfile": "postgresql", "source": "harness"},
                          {"messageStorageProfile": "file/file/file", "source": "harness"},
                          {"messageStorageProfile": "file/file/file", "benchmarkTarget": "kannel"}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):

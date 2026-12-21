@@ -18,7 +18,7 @@ import time
 
 from aws_cli import AwsCli, AwsError
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "contracts"))
-from application_runtime import validate_runtime_mode, verify_elf_header, storage_profile, dlr_storage
+from application_runtime import ACCEPTED_BACKENDS, validate_runtime_mode, verify_elf_header, storage_profile, dlr_storage
 
 
 ROOT = Path("/var/lib/sendium-benchmark")
@@ -152,14 +152,13 @@ class Node:
             raise ValueError("Unknown benchmark target")
         self.mode = validate_runtime_mode(document.get("applicationRuntime", "jvm"))
         self.storage_profile = storage_profile(document)
-        self.pending_backend = self.storage_profile.split("/")[0]
         self.dlr_storage = dlr_storage(document, self.target)
         if self.dlr_storage in ("file", "memory") and self.source != "sendium":
             raise ValueError(f"{self.dlr_storage.capitalize()} DLR storage belongs only to the Sendium gateway node")
-        if self.pending_backend not in ("memory", "file"):
-            raise ValueError("Pending backend must be memory or file")
-        if self.pending_backend == "file" and (self.target != "sendium" or self.source != "sendium"):
-            raise ValueError("File pending storage belongs only to the Sendium gateway node")
+        if (self.storage_profile in ACCEPTED_BACKENDS or self.storage_profile.startswith("file/")) and self.source != "sendium":
+            raise ValueError("Sendium queue storage belongs only to the Sendium gateway node")
+        if self.target == "kannel" and self.storage_profile != "memory/memory/memory":
+            raise ValueError("Kannel cannot select Sendium queue storage")
         if self.target == "kannel" and self.mode != "jvm":
             raise ValueError("Kannel cannot use Sendium native runtime settings")
         if self.source == "harness" and self.mode != "jvm":
@@ -279,11 +278,14 @@ class Node:
         self.status("configured")
 
     def configure_storage(self):
-        accepted, destination, receipts = self.storage_profile.split("/")
+        unified = self.storage_profile in ACCEPTED_BACKENDS
+        if unified:
+            accepted = destination = receipts = self.storage_profile
+        else:
+            accepted, destination, receipts = self.storage_profile.split("/")
         settings = {"sendium.message.accepted.backend": accepted,
                     "sendium.message.provider-correlation.backend": self.dlr_storage}
-        if self.dlr_storage == "postgresql":
-            settings["sendium.message.postgresql.enabled"] = "true"
+        settings["sendium.message.postgresql.enabled"] = str(self.dlr_storage == "postgresql").lower()
         if "file" in (accepted, destination, receipts, self.dlr_storage):
             outbound = self.root / "outbound"
             outbound.mkdir(mode=0o700, exist_ok=True)
@@ -292,6 +294,8 @@ class Node:
                            "outSms.instance.correlate.queue.backend": receipts,
                            "outSms.instance.dlrforward.queue.backend": receipts,
                            "outSms.instance.moforward.queue.backend": receipts}
+        if unified:
+            worker_settings["outSms.instance.smpp.queue.backend"] = accepted
         workers_path = self.root / "generated/sendium/conf/smsg.properties"
         workers_path.parent.mkdir(exist_ok=True)
         existing_workers = workers_path.read_text() if workers_path.exists() else ""
