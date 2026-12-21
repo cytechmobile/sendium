@@ -94,7 +94,7 @@ class KannelResourceIT {
     void testStandardMessageRouting() throws InterruptedException {
         given()
                 .queryParam("to", "123456789")
-                .queryParam("text", "Hello%20World") // URL encoded "Hello World"
+                .queryParam("text", "Hello%20World") // WHY: The URL uses a fixed encoded value so this test exercises decoding independently of the encoder.
                 .queryParam("from", "Sender")
                 .queryParam("username", usernamekannel)
                 .queryParam("password", passwordKannel)
@@ -114,7 +114,7 @@ class KannelResourceIT {
     @Test
     @DisplayName("Should correctly decode text when explicit charset (ISO-8859-7) is provided")
     void testExplicitCharsetDecoding() throws InterruptedException {
-        // "Γεια" (Greek for Hello) encoded in ISO-8859-7 is %C3%E5%E9%E1
+        // WHY: Keep a fixed ISO-8859-7 byte sequence so the expected text does not depend on the encoder under test.
         given()
                 .queryParam("to", "123456")
                 .queryParam("from", "Sender")
@@ -135,7 +135,7 @@ class KannelResourceIT {
     @Test
     @DisplayName("Should fallback to UTF-16BE when coding=2 (UCS-2) and no charset is provided")
     void testImplicitUcs2CharsetDecoding() throws InterruptedException {
-        // "Hi" in UTF-16BE is 0x00 0x48 0x00 0x69 -> URL encoded: %00%48%00%69
+        // WHY: Keep explicit UTF-16BE bytes so the fixture distinguishes UTF-16BE from UTF-8.
         given()
                 .queryParam("to", "123456")
                 .queryParam("from", "Sender")
@@ -157,7 +157,6 @@ class KannelResourceIT {
     @Test
     @DisplayName("Should fallback to UTF-8 gracefully if an invalid charset is provided")
     void testInvalidCharsetFallback() throws InterruptedException {
-        // "Hello" in standard UTF-8 URL encoding
         given()
                 .queryParam("to", "123456")
                 .queryParam("text", "Hello")

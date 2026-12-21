@@ -175,24 +175,22 @@ public class KannelResource {
                 msg.owner_id = account;
             }
 
-            // Determine the effective charset based on Kannel specifications
             String effectiveCharset = charset;
             if (effectiveCharset == null || effectiveCharset.isEmpty()) {
-                int effectiveCoding = 0; // Default to 7 bits
+                int effectiveCoding = 0;
                 if (coding != null) {
                     effectiveCoding = coding;
                 } else if (udh != null && !udh.isEmpty()) {
-                    effectiveCoding = 1; // Sets coding to 8bits if udh is defined
+                    effectiveCoding = 1;
                 }
 
                 if (effectiveCoding == 2) {
-                    effectiveCharset = "UTF-16BE"; // Defaults to UTF-16BE if coding is UCS-2
+                    effectiveCharset = "UTF-16BE";
                 } else {
-                    effectiveCharset = "UTF-8"; // Defaults to UTF-8 if coding is 7 bits (or as a safe 8-bit fallback)
+                    effectiveCharset = "UTF-8";
                 }
             }
 
-            // Decode the message body using the determined charset
             msg.body = decodeTextParam(text, effectiveCharset);
 
             if (priority != null) {

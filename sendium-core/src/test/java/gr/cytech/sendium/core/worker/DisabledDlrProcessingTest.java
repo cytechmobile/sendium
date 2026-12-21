@@ -95,7 +95,6 @@ public class DisabledDlrProcessingTest {
             field.setAccessible(true);
             field.set(storage, maximum);
         } catch (NoSuchFieldException beforeActivation) {
-            // The baseline rejects memory/disabled during initialize, rather than failing test compilation.
         } catch (ReflectiveOperationException failure) {
             throw new AssertionError(failure);
         }

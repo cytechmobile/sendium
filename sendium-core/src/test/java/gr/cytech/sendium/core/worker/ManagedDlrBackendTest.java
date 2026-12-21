@@ -91,7 +91,7 @@ class ManagedDlrBackendTest {
     private ManagedDlrStorage storage(DlrStorageBackend backend, SimpleMeterRegistry metrics) throws Exception {
         var storage = new ManagedDlrStorage();
         storage.meterRegistry = metrics;
-        // Exercise a non-PostgreSQL delegate without adding a production setter only for tests.
+        // WHY: Exercise a non-PostgreSQL delegate without adding a production setter only for tests.
         Field delegate = ManagedDlrStorage.class.getDeclaredField("delegate");
         delegate.setAccessible(true);
         delegate.set(storage, backend);

@@ -158,7 +158,6 @@ public class SmppServerUtil {
 
         byte[][] byteMessagesArray;
         if (byteSingleMessage.length > maximumSingleMessageSize) {
-            // split message according to the maximum length of a segment
             byteMessagesArray = splitMessage(byteSingleMessage, messageRefNum, maximumMultipartMessageSegmentSize, ccat8bit);
         } else {
             byteMessagesArray = new byte[][]{byteSingleMessage};
@@ -181,7 +180,6 @@ public class SmppServerUtil {
         byte udhieSarLength;
         byte[] referenceNumber;
 
-        // generate udh data and reference number
         if (ccat8bit) {
             udhieHeaderLength = 0x05;
             udhieIdentifierSar = 0x00;
@@ -194,7 +192,6 @@ public class SmppServerUtil {
             referenceNumber = copyShort2Bytes(messageRefNum);
         }
 
-        // determine how many messages have to be sent
         int numberOfSegments = message.length / maximumMultipartMessageSegmentSize;
         int messageLength = message.length;
         if (numberOfSegments > 255) {
@@ -205,12 +202,10 @@ public class SmppServerUtil {
             numberOfSegments++;
         }
 
-        // prepare array for all of the msg segments
         byte[][] segments = new byte[numberOfSegments][];
 
         int lengthOfData;
 
-        // split the message adding required headers
         for (int i = 0; i < numberOfSegments; i++) {
             if (numberOfSegments - i == 1) {
                 lengthOfData = messageLength - i * maximumMultipartMessageSegmentSize;
@@ -218,27 +213,19 @@ public class SmppServerUtil {
                 lengthOfData = maximumMultipartMessageSegmentSize;
             }
 
-            // new array to store the header
             segments[i] = new byte[(ccat8bit ? 6 : 7) + lengthOfData];
 
-            // UDH header
-            // doesn't include itself, its header length
+            // WHY: The UDH length excludes the length byte itself.
             segments[i][0] = udhieHeaderLength;
-            // SAR identifier
             segments[i][1] = udhieIdentifierSar;
-            // SAR length
             segments[i][2] = udhieSarLength;
-            // reference number (same for all message parts)
             int segmentIdx = 3;
             for (byte ref : referenceNumber) {
                 segments[i][segmentIdx++] = ref;
             }
-            // total number of segments
             segments[i][segmentIdx++] = (byte) numberOfSegments;
-            // segment number
             segments[i][segmentIdx++] = (byte) (i + 1);
 
-            // copy the data into the array
             System.arraycopy(message, (i * maximumMultipartMessageSegmentSize), segments[i], segmentIdx, lengthOfData);
 
         }

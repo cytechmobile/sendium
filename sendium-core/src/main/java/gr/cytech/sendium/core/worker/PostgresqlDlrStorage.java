@@ -348,7 +348,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
              PreparedStatement statement = connection.prepareStatement(SCHEMA_PROBE_SQL)) {
             statement.executeQuery();
         } catch (SQLException e) {
-            // Keep the probe's SQL diagnostics in its cause/message without adding another log event.
+            // WHY: Keep the probe's SQL diagnostics in its cause/message without adding another log event.
             throw new DlrStorageException(
                     "dlrStorageAvailability|error|backend:postgresql|reason:schemaProbeFailed|sqlState:" +
                             MessageTrace.value(e.getSQLState()) + "|errorCode:" + e.getErrorCode(), e);
@@ -357,7 +357,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     @Override
     public void close() {
-        // The datasource belongs to the container, not this adapter.
+        // WHY: The datasource belongs to the container, not this adapter.
     }
 
     private UUID prepareAccepted(MessageState state, String providerName, String providerMessageId) {
@@ -573,7 +573,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
                 statement.setArray(3, providerIds);
                 statement.execute();
             }
-            // Read owners after row-lock waits, not from the locking statement's older snapshot.
+            // WHY: Read owners after row-lock waits, not from the locking statement's older snapshot.
             try (PreparedStatement statement = connection.prepareStatement(BATCH_CORRELATION_OWNERS_SQL)) {
                 statement.setArray(1, providers);
                 statement.setArray(2, providerIds);
@@ -820,7 +820,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     private void lockCorrelation(Connection connection, String providerName,
                                  String providerMessageId) throws SQLException {
-        // Keep this separate so the following statement takes a fresh snapshot after any lock wait.
+        // WHY: Keep this separate so the following statement takes a fresh snapshot after any lock wait.
         try (PreparedStatement statement = connection.prepareStatement(LOCK_CORRELATION_SQL)) {
             statement.setString(1, providerName);
             statement.setString(2, providerMessageId);
@@ -840,7 +840,7 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
 
     private Optional<UUID> lockCorrelationOwner(Connection connection, String providerName,
                                                 String providerMessageId) throws SQLException {
-        // A fresh mutation snapshot must include correlations committed while waiting for the message lock.
+        // WHY: A fresh mutation snapshot must include correlations committed while waiting for the message lock.
         try (PreparedStatement statement = connection.prepareStatement(LOCK_CORRELATION_OWNER_SQL)) {
             statement.setString(1, providerName);
             statement.setString(2, providerMessageId);

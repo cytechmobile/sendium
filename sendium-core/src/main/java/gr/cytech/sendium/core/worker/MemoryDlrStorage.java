@@ -79,7 +79,7 @@ final class MemoryDlrStorage implements DlrStorageBackend {
             String id = MemoryDlrReservations.gatewayId(prepared.getGatewayMsgId());
             Execution execution = owner.execution(id);
             if (execution.terminal) {
-                // A terminal receipt may beat another provider part's acceptance handoff.
+                // WHY: A terminal receipt may beat another provider part's acceptance handoff.
                 // The first result wins, but that valid late handoff must still let outbound
                 // processing finish. Retained execution ownership prevents resurrection.
                 return null;
@@ -87,7 +87,7 @@ final class MemoryDlrStorage implements DlrStorageBackend {
             long now = clock.millis();
             long expires = execution.firstCorrelations.containsKey(key) ?
                     execution.firstCorrelations.get(key) : deadline(now, correlationTtl);
-            // An expired handoff retry is acknowledged idempotently, never given a new TTL.
+            // WHY: An expired handoff retry is acknowledged idempotently, never given a new TTL.
             if (expires <= now) {
                 return null;
             }

@@ -136,7 +136,6 @@ class ProviderDlrProcessorTest {
                 try {
                     done = release.await(5, TimeUnit.SECONDS);
                 } catch (InterruptedException ignored) {
-                    // Simulate a JDBC call that cannot be interrupted while waiting for the server.
                 }
             }
             returned.countDown();

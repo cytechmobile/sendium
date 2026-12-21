@@ -138,7 +138,7 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
                 enqueueToRouterQueue(msg);
                 msg = null;
             } catch (InterruptedException ie) {
-                // ignore it. we will retry
+                // WHY: Leave the message pending so an interrupted enqueue can be retried.
             }
         }
     }
@@ -159,7 +159,7 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
             RoutingLookupResult result = lookupRoutingForMessage(msg, targets.defaultTable);
             boolean sent = sendMessageToTargets(msg, result);
             if (sent) {
-                msg = null; //Avoid further handling in finally block;
+                msg = null;
             } else {
                 if (MessageTrace.shouldLog(getConfigString(MessageTrace.TRACE_MODE), MessageTrace.EVENT_ROUTING_MISS)) {
                     logger.warn("routeMessage|miss|action:requeue|{}", MessageTrace.identifiers(msg));
@@ -216,7 +216,6 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
                 if (debugRouting) {
                     logger.info("Message: ({}) has target: ({})", msg, target);
                 }
-                // Suppressing unchecked cast since we know workers take StandardMessage
                 if (MessageTrace.shouldLog(getConfigString(MessageTrace.TRACE_MODE), MessageTrace.EVENT_ROUTED)) {
                     logger.info("routeMessage|success|target:{}|{}", MessageTrace.value(target.getFullName()), MessageTrace.identifiers(msg));
                 }
@@ -245,7 +244,6 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
         public RoutingTargets(Map<String, RoutingTable> tables, Map<String, AbstractOutWorker> workers) {
             this.routingTables = tables;
             this.workers = workers;
-            // Assumes both environments name the default table "default"
             this.defaultTable = routingTables.get("default");
         }
 

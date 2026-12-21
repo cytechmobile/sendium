@@ -29,7 +29,6 @@ public class ServerConnections {
         boolean added = connections.get(accountId).add(handler);
         logger.info("new session handler for account:{} was added:{}", accountId, added);
 
-        //increase the connections counter for this specific IP
         String ip = handler.getSession().getConfiguration().getHost();
         conPerIPCounters.putIfAbsent(ip, new AtomicInteger());
         conPerIPCounters.get(ip).incrementAndGet();

@@ -6,7 +6,6 @@ import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Correlation;
 
 import java.util.HashMap;
 
-/** Correlated receipt ready to route to the client forwarder. */
 public final class ClientDlr extends ForwardWork {
     final boolean providerRejected;
 

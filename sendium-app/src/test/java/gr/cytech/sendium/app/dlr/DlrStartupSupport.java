@@ -35,7 +35,7 @@ public final class DlrStartupSupport {
                          DlrStartupSupport.class);
                     extra.accept(archive);
                 })
-                // Isolate unrelated protocol workers, but include the real conditional DLR beans above.
+                // WHY: Isolate unrelated protocol workers, but include the real conditional DLR beans above.
                 .overrideConfigKey("quarkus.arc.exclude-dependency.core.group-id", "gr.cytech")
                 .overrideConfigKey("quarkus.arc.exclude-dependency.core.artifact-id", "sendium-core")
                 .overrideConfigKey("sendium.dlr.persistence.enabled", "false")

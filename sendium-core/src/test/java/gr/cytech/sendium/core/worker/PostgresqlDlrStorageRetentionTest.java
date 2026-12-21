@@ -44,7 +44,6 @@ class PostgresqlDlrStorageRetentionTest {
         doNothing().when(read).setObject(anyInt(), org.mockito.ArgumentMatchers.any());
 
         when(connection.prepareStatement(anyString())).thenAnswer(invocation -> {
-            // Only the retention statements filter on an age threshold.
             if (invocation.<String>getArgument(0).contains("created_at <")) {
                 retentionAttempts.incrementAndGet();
                 throw new SQLException("permission denied for table", "42501");

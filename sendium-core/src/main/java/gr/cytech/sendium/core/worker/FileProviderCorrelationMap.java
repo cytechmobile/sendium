@@ -9,9 +9,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
-/** Standalone provider correlations persisted in a local SQLite file. */
 public final class FileProviderCorrelationMap extends JdbcProviderCorrelationMap {
-    private static final int APPLICATION_ID = 0x534F5543; // SOUC
+    private static final int APPLICATION_ID = 0x534F5543;
     private static final String SCHEMA = """
             CREATE TABLE provider_correlation (
                 provider_name TEXT NOT NULL,

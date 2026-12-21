@@ -50,7 +50,6 @@ public class RoutingLookupResult {
         }
 
         public void setReachedLast(boolean reachedLast) {
-            //Nothing to do, cannot alter it
         }
     }
 }

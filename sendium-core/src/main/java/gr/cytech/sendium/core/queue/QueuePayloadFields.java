@@ -2,7 +2,6 @@ package gr.cytech.sendium.core.queue;
 
 import tools.jackson.databind.JsonNode;
 
-/** Strict field readers shared by the queue payload and its extension values. */
 final class QueuePayloadFields {
     private QueuePayloadFields() {
     }
@@ -63,7 +62,7 @@ final class QueuePayloadFields {
     }
 
     static IllegalArgumentException corrupt() {
-        // Do not attach parser exceptions: their messages can contain SMS bodies or extension values.
+        // WHY: Do not attach parser exceptions: their messages can contain SMS bodies or extension values.
         return new IllegalArgumentException("queuePayload|error|reason:invalidMessageField");
     }
 

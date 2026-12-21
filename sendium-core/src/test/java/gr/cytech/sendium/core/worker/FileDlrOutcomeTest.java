@@ -78,7 +78,6 @@ class FileDlrOutcomeTest {
                     .isPresent();
             assertThat(storage.correlationOwner("P", "X")).isEmpty();
             assertThat(storage.resolveDlr("P", "X", MessageState.MessageStatus.DELIVERED, 1, "0")).isEmpty();
-            // A second terminal outcome does not replace the first.
             assertThat(storage.recordProviderRejected(correlated, "P", null, StandardMessage.DLR_STAT_FAILED, "99"))
                     .isEmpty();
         }

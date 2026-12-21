@@ -57,6 +57,11 @@ These instructions apply to all work in this repository.
 - When a missing prerequisite is discovered, distinguish work genuinely necessary to complete the approved task from optional support for another consumer. Do not describe optional consumer support as a required prerequisite.
 - Apply this scope check when creating the plan, not only while coding. Clearly label cross-repository additions so they cannot enter scope through a broad task title or an assumed design decision.
 
+## Branch Names
+
+- Use `<type>/<short-kebab-case-description>` for new branches, for example `chore/java-comment-cleanup`. Use the type that best describes the work, such as `feat`, `fix`, `docs`, or `ci`.
+- Check workspace-generated branch names before the first push and rename them if needed. Keep published PR branches as-is unless a rename is requested.
+
 ## Commits
 
 - Every commit must include a Developer Certificate of Origin `Signed-off-by:` trailer. Create commits with `git commit -s` and use the contributor's configured name and email.

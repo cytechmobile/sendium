@@ -72,7 +72,6 @@ public class NativeE2eSmoke {
     private static final HttpClient HTTP = HttpClient.newHttpClient();
     private static final boolean PENDING_RESTART = Boolean.parseBoolean(System.getenv("SENDIUM_E2E_PENDING_RESTART"));
     private static final String STORAGE_PROFILE = storageProfile(System.getenv("SENDIUM_E2E_STORAGE_PROFILE"), PENDING_RESTART);
-    // Test-only selector for the harness; file mode runs its own retained-volume DLR scenarios.
     private static final String DLR_BACKEND = dlrBackend(System.getenv("SENDIUM_E2E_DLR_BACKEND"), PENDING_RESTART);
     private static final boolean FILE_DLR = DLR_BACKEND.equals("file");
     private static final boolean MEMORY_DLR = DLR_BACKEND.equals("memory");
@@ -120,7 +119,7 @@ public class NativeE2eSmoke {
                 return port;
             }
         } catch (NumberFormatException invalid) {
-            // Report a fixed configuration error without echoing an arbitrary environment value.
+            // WHY: Keep the exception message fixed so environment values cannot leak into diagnostics.
         }
         throw new IllegalArgumentException("SENDIUM_E2E_SMPP_PORT must be an integer between 1 and 65535");
     }
@@ -186,7 +185,6 @@ public class NativeE2eSmoke {
         String dlrVolume = containerName + "-dlr";
         Process container = null;
 
-        // File mode fails the first HTTP callback so the persisted retry must survive a replacement.
         try (UpstreamSmppServer upstream = new UpstreamSmppServer(UPSTREAM_SMPP_PORT);
              CallbackServer callbackServer = new CallbackServer(FILE_DLR || MEMORY_DLR ? 1 : 0)) {
             upstream.start();
@@ -285,7 +283,7 @@ public class NativeE2eSmoke {
         int first = upstream.receivedSubmits.get() + 1;
         upstream.setAutomaticDelivery(false);
         try {
-            // Deliberately omit the capacity setting: this must qualify the application's actual default.
+            // WHY: Deliberately omit the capacity setting: this must qualify the application's actual default.
             startScenario(name, work, upstream, Map.of("SENDIUM_DLR_STORAGE_BACKEND", "memory",
                     "JAVA_TOOL_OPTIONS", "-Xms512m -Xmx512m -XX:+UseG1GC"));
             String baseline = memorySample(name, "baseline");
@@ -312,7 +310,6 @@ public class NativeE2eSmoke {
                     }
                 }
             }
-            // 500 disconnected SMPP deliveries, 99,000 unresolved correlations.
             runBoundedSmppBatch(first, 500, upstream::sendDeliveryReceipt);
             callbacks.failAll = true;
             double retries = successfulStorageOperationCount(get("/q/metrics").body(), "retry_delivery");
@@ -337,7 +334,7 @@ public class NativeE2eSmoke {
             memorySample(name, "occupied-100000");
             require(submitHttpRaw(callbacks, "capacity-overload", true).statusCode() == 503,
                     "Full memory capacity did not reject HTTP overload");
-            // A separate account must probe overload: binding the receipt owner would
+            // WHY: A separate account must probe overload: binding the receipt owner would
             // immediately replay its pending deliveries and legitimately free capacity.
             try (var probe = new DownstreamSmppClient("capacity-probe")) {
                 probe.start();
@@ -380,7 +377,7 @@ public class NativeE2eSmoke {
         }
     }
 
-    // Below the 1,000-PDU SMPP window; never queue the entire 100,000-source workload.
+    // WHY: Below the 1,000-PDU SMPP window; never queue the entire 100,000-source workload.
     // Every network acknowledgement and task failure is observed within one batch deadline.
     static void runBoundedSmppBatch(int first, int count, IntConsumer operation) throws Exception {
         require(count > 0 && count <= 1_000, "SMPP qualification batch must contain 1..1000 operations");
@@ -441,7 +438,6 @@ public class NativeE2eSmoke {
     }
 
     private static void verifyRecoveredMemoryCapacity(UpstreamSmppServer upstream, CallbackServer callbacks) throws Exception {
-        // Each subcase has its own retained SMS volume, never a retained DLR store.
         for (int limit : List.of(4, 2, 3)) {
             String name = "sendium-e2e-recovery-" + UUID.randomUUID().toString().substring(0, 8);
             Path work = Files.createTempDirectory("sendium-memory-recovery-");
@@ -548,8 +544,6 @@ public class NativeE2eSmoke {
         try {
             startScenario(name, work, upstream, recoverySettings("memory", 8));
             var blocked = new ArrayList<String>();
-            // Incomplete multipart groups with three separately accepted duplicate parts each.
-            // Reassembly at 1s makes two atomic three-slot groups; neither fits a reduced limit of two.
             try (var client = new DownstreamSmppClient()) {
                 client.start();
                 for (int reference = 1; reference <= 2; reference++) {
@@ -671,7 +665,6 @@ public class NativeE2eSmoke {
         submitHttp(callbacks, "memory-lost-correlation", true);
         require(upstream.awaitSubmitCount(submit), "Lost-correlation source did not reach provider");
         awaitSuccessfulStorageOperation("provider_batch", batches);
-        // Keep a disconnected downstream delivery as well as an unresolved provider correlation.
         int smppSubmit = submit + 1;
         try (var client = new DownstreamSmppClient()) {
             client.start();
@@ -691,7 +684,7 @@ public class NativeE2eSmoke {
         String output = readDockerLogs(name);
         require(output.contains("receiveDlr|unresolved|reason:unknown_or_expired_provider_message|providerMessageId:e2e-" + submit),
                 "Old provider receipt was not demonstrably unmatched");
-        // A fresh receipt provides an observable replay/dispatch barrier, rather than a sleep-only negative check.
+        // WHY: A fresh receipt provides an observable replay/dispatch barrier, rather than a sleep-only negative check.
         try (var client = new DownstreamSmppClient()) {
             client.start();
             verifySmppSubmitGetsDeliverSmWithAutomaticReceipt(upstream, client);
@@ -798,7 +791,7 @@ public class NativeE2eSmoke {
             require(response.statusCode() == HttpURLConnection.HTTP_ACCEPTED, "File-mode HTTP admission failed: " + response.statusCode());
             String gatewayId = response.body().trim();
             require(upstream.awaitSubmitCount(1), "Upstream did not receive the file-mode HTTP message");
-            // The provider receipt is withheld until the acceptance and its correlation are committed.
+            // WHY: The provider receipt is withheld until the acceptance and its correlation are committed.
             awaitSuccessfulStorageOperation("provider_batch", batches);
 
             require(stopContainer(name), "Cannot forcibly remove the container holding the correlation");
@@ -811,7 +804,7 @@ public class NativeE2eSmoke {
             List<String> rows = inspectDlr(helper, volume);
             require(rows.size() == 1 && rows.getFirst().startsWith(gatewayId + "|HTTP|PENDING|1|") &&
                     !rows.getFirst().endsWith("|-"), "Persisted HTTP retry was not retained: " + rows);
-            // The retry interval is fixed at one hour; move only the stored due time to simulate it elapsing.
+            // WHY: The retry interval is fixed at one hour; move only the stored due time to simulate it elapsing.
             var due = FileDlrRestartSupport.runJava(helper, List.of("-v", volume + ":/work/dlr"),
                     FileDlrRestartSupport.class.getName(), "makeDue", "/work/dlr");
             require(due.exitCode() == 0 && due.output().contains("madeDue:1"), "Cannot advance the stored retry: " + due.output());
@@ -846,7 +839,6 @@ public class NativeE2eSmoke {
                 require(upstream.awaitSubmitCount(2), "Upstream did not receive the file-mode SMPP message");
                 awaitSuccessfulStorageOperation("provider_batch", batches);
             }
-            // The client is now unbound; the provider acknowledgement follows durable resolution.
             upstream.sendDeliveryReceipt(2);
 
             require(stopContainer(name), "Cannot forcibly remove the container holding the SMPP receipt");
@@ -979,7 +971,7 @@ public class NativeE2eSmoke {
                         "-e", "SENDIUM_OUTBOUND_POSTGRESQL_PASSWORD=" + POSTGRESQL_PASSWORD));
             }
         } else if (FILE_DLR) {
-            // No PostgreSQL settings at all: file mode must not need them.
+            // WHY: No PostgreSQL settings at all: file mode must not need them.
             command.addAll(List.of("-v", containerName + "-dlr:/work/dlr",
                     "-e", "SENDIUM_DLR_STORAGE_BACKEND=file", "-e", "SENDIUM_DLR_STORAGE_FILE_PATH=/work/dlr"));
         } else if (MEMORY_DLR || DISABLED_DLR) {
@@ -1012,7 +1004,6 @@ public class NativeE2eSmoke {
 
     private static Process verifyPendingSurvivesReplacement(String name, Path workDir, UpstreamSmppServer upstream,
                                                             CallbackServer callbackServer) throws Exception {
-        // Deliver receipts only after replacements and required correlation handoffs have finished.
         upstream.setAutomaticDelivery(false);
         var accepted = new ArrayList<String>();
         Map<String, String> stageBefore = Map.of();
@@ -1044,7 +1035,7 @@ public class NativeE2eSmoke {
         Path properties = workDir.resolve("conf/smsg.properties");
         Files.writeString(properties, Files.readString(properties).replace("outSms.pause = true", "outSms.pause = false"));
         if (STORAGE_PROFILE.endsWith("file")) {
-            // An accidental reroute now finds no destination; only the committed assignment can dispatch.
+            // WHY: An accidental reroute now finds no destination; only the committed assignment can dispatch.
             setRoutingGate(workDir, true);
         }
         Process restarted = startReplacement(name, workDir, upstream);
@@ -1067,7 +1058,6 @@ public class NativeE2eSmoke {
                     require(!sourceExists(name, id), "Recorded assignment did not finish its required handoff");
                 }
             }
-            // Load configuration at replacement rather than relying on bind-mount file-watch events.
             require(stopContainer(name), "Cannot replace routing-gated container");
             setRoutingGate(workDir, false);
             restarted = startReplacement(name, workDir, upstream);
@@ -1365,7 +1355,6 @@ public class NativeE2eSmoke {
         private final HttpServer server;
         private volatile boolean failAll;
 
-        // The first `failures` callbacks receive HTTP 500, so Sendium must persist and retry them.
         private CallbackServer(int failures) throws IOException {
             server = HttpServer.create(new InetSocketAddress("0.0.0.0", 0), 0);
             server.createContext("/dlr", exchange -> {

@@ -51,7 +51,6 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
         pause = sendiumConfigurationHandler.getBlnPrpt(_pause);
         debugRouting = sendiumConfigurationHandler.getBlnPrpt(_debugRouting);
         failedq = new ConcurrentLinkedQueue<>();
-        //set targets to null, it will be initialized after parsing new table
         targets = null;
     }
 
@@ -103,7 +102,6 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
 
     protected void start() {
         final Instant start = Instant.now();
-        //make sure that we parse the routing table now
         parseNewRoutingTable(routingFileWatcher.getUpdatedRoutes(), outgoingSmsHandler.getWorkersCopy());
         restartExecutor();
         Instant end = Instant.now();
@@ -147,7 +145,6 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
                     tmpTargets.get(RoutingFileParser.DEFAULT_ROUTING_TABLE_NAME) == null ||
                     tmpTargets.get(RoutingFileParser.DEFAULT_ROUTING_TABLE_NAME).rules == null ||
                     tmpTargets.get(RoutingFileParser.DEFAULT_ROUTING_TABLE_NAME).rules.isEmpty()) {
-                //maybe create a default table instead
                 throw new Exception("no default routing table in new targets! " + tmpTargets);
             }
             targets = new RoutingTargets(tmpTargets, workerTargets);
@@ -191,7 +188,6 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
                             "You must address the error and then re-enqueue the messages, " +
                             "by setting the property: {} equal to true!",
                     MessageTrace.identifiers(msg), e, _enqueueFailedRouting[0]);
-            //sent error to external system ideally
         }
     }
 
@@ -268,7 +264,6 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
 
         if (targetWorker != null) {
             if (targetWorker.isFilter()) {
-                //Implement here the filter logic and continue
                 applyFilterToMessage(targetWorker, pMsg);
                 return RoutingLookupResult.EMPTY_RESULT;
             } else if (!targetWorker.acceptsMessages()) {
@@ -287,7 +282,6 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
         try {
             filter.doFilter(AbstractOutWorker.FilterLifecyclePhase.DURING_ROUTING, pMsg);
         } catch (FilterException fe) {
-            //We log here a debug message to inform the admin about the filtering
             if (logger.isDebugEnabled()) {
                 logger.debug("Filter({})->{}({}): {}",
                         fe.getFilter(),
@@ -296,14 +290,9 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
                         fe.getMessageObj());
             }
             switch (fe.getStatusCode()) {
-                //When the filter either modifies some fields of the messages or
-                //does not change any field must just let the messages go through
-                //the upcoming destinations.
                 case MODIFIED:
                 case UNCHANGED:
                     return;
-                //The drop,re-enqueue, re-schedule and unknown policy is handled
-                //by the caller
                 case DROP:
                 case REENQUEUE:
                 case RESCHEDULE:

@@ -16,7 +16,7 @@ public final class AccountSubmissionMetrics {
         try {
             registry.counter("sendium.sms.account.submissions", "ingress", ingress, "accountId", accountId).increment();
         } catch (RuntimeException ignored) {
-            // Optional monitoring must not turn a successful admission into a processing failure.
+            // WHY: Optional monitoring must not turn a successful admission into a processing failure.
         }
     }
 }

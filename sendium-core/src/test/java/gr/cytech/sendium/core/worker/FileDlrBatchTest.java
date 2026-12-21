@@ -57,7 +57,6 @@ class FileDlrBatchTest {
         MessageState h = httpState();
         var metrics = new SimpleMeterRegistry();
         var storage = FileDlrStorage.open(root);
-        // Every event is applied, then the commit fails with an uncertain outcome.
         storage.beforeCommit = c -> c.close();
         var managed = new ManagedDlrStorage();
         managed.meterRegistry = metrics;

@@ -57,7 +57,6 @@ public class SmppConnectionManager<T extends SmsgSmppSessionHandler> {
                 systemIdTransmittables.compute(handler.getSession().getConfiguration().getSystemId(),
                         (key, existingList) -> {
                             if (existingList == null) {
-                                //first key
                                 existingList = LoadBalancedLists.synchronizedList(new RoundRobinLoadBalancedList<>());
                             }
                             existingList.set(handler, Integer.MAX_VALUE);
@@ -79,7 +78,6 @@ public class SmppConnectionManager<T extends SmsgSmppSessionHandler> {
         if (handler.getSession() == null || handler.getSession().getBindType() == null ||
                 isTransmittable(handler.getSession().getBindType(), handler.getSession().getLocalType())) {
             logger.debug("removing trasmittable (or unidentified with empty session) handler");
-            //try to remove handler from all sets
             if (handler.isBackupConnection()) {
                 backupTransmittables.remove(handler);
             } else {
@@ -162,8 +160,7 @@ public class SmppConnectionManager<T extends SmsgSmppSessionHandler> {
             }
         }
 
-        //no transmitter with straight free window slot, so just return the next and hope that one slot
-        //will become free in the immediate future
+        // WHY: If every send window is full, return the next transmitter and let it wait for a slot.
         return list.getNext();
     }
 

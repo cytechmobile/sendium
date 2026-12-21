@@ -19,7 +19,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Shared SQL operations and metadata format for the durable provider correlation maps. */
 abstract class JdbcProviderCorrelationMap implements ProviderCorrelationMap {
     private static final Logger logger = LoggerFactory.getLogger(JdbcProviderCorrelationMap.class);
     private static final Duration CLEANUP_INTERVAL = Duration.ofHours(1);
@@ -117,7 +116,7 @@ abstract class JdbcProviderCorrelationMap implements ProviderCorrelationMap {
             statement.setObject(1, timestamp(now.minus(RETENTION)));
             statement.executeUpdate();
         } catch (SQLException failure) {
-            // Lookups always exclude expired entries even if physical cleanup fails.
+            // WHY: Lookups always exclude expired entries even if physical cleanup fails.
             logger.warn("providerCorrelation|error|action:expire|sqlState:{}", failure.getSQLState());
         }
     }
@@ -154,7 +153,7 @@ abstract class JdbcProviderCorrelationMap implements ProviderCorrelationMap {
     }
 
     private static IllegalStateException storageFailure(String operation, SQLException failure) {
-        // Driver diagnostics may include callback data.
+        // WHY: Driver diagnostics may include callback data.
         return new IllegalStateException("providerCorrelation|error|action:" + operation + "|sqlState:" + failure.getSQLState());
     }
 }

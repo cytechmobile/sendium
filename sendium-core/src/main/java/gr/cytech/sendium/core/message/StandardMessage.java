@@ -114,7 +114,6 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
      * Current network status code: Not enough balance
      */
     public static final int MSG_NETWORK_NOTBALANCE = -12;
-    /* The supported dlr states */
     public static final int DLR_STAT_DELIVRD = 1;
     public static final int DLR_STAT_EXPIRED = 2;
     public static final int DLR_STAT_DELETED = 3;
@@ -130,7 +129,6 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
     public static final int DLR_STAT_USER4 = 13;
     public static final int DLR_STAT_USER5 = 14;
     public static final int DLR_STAT_SEEN = 15;
-    /* The supported dlr err codes */
     public static final int DLR_ERR_SUCCESS = 0;
     public static final int DLR_ERR_UNKNOWN_SUBSCR = 1;
     public static final int DLR_ERR_UNIDENT_SUBSCR = 2;
@@ -356,20 +354,19 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
         this.marginStatus = MarginStatus.NOT_CALCULATED;
     }
 
-    // --- Static Utility Methods ---
 
     public static boolean isCharDoubleInGsm(char character) {
         switch (character) {
-            case '\f':  //FORM FEED
-            case '^':  //CIRCUMFLEX ACCENT
-            case '{':  //LEFT CURLY BRACKET
-            case '}':  //RIGHT CURLY BRACKET
-            case '\\':  //REVERSE SOLIDUS
-            case '[':  //LEFT SQUARE BRACKET
-            case '~':  //TILDE
-            case ']':  //RIGHT SQUARE BRACKET
-            case '|':  //VERTICAL LINE
-            case '\u20ac': //EURO SIGN
+            case '\f':
+            case '^':
+            case '{':
+            case '}':
+            case '\\':
+            case '[':
+            case '~':
+            case ']':
+            case '|':
+            case '\u20ac':
                 return true;
             default:
                 return false;
@@ -441,7 +438,6 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
         }
     }
 
-    // --- Core Methods ---
 
     public Object getAttr(String attrName) {
         if (attrs == null) {
@@ -527,7 +523,6 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
         return msg;
     }
 
-    // --- Dynamic Value Accessors (Core Fields) ---
 
     public void setValue(int pidx, String pvalue) throws IllegalArgumentException {
         switch (pidx) {
@@ -839,8 +834,8 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
     }
 
     public enum MarginStatus {
-        NOT_CALCULATED, // 0 - Default, Router skipped it
-        KNOWN,          // 1 - Calculated successfully
-        UNKNOWN         // 2 - Calculation failed (missing data)
+        NOT_CALCULATED,
+        KNOWN,
+        UNKNOWN
     }
 }

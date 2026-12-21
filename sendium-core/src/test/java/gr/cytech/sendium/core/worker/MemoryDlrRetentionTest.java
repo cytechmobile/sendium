@@ -53,8 +53,6 @@ class MemoryDlrRetentionTest {
             clock.set(200);
             assertThat(storage.cleanup(2)).isEqualTo(2);
             assertThat(owner.usedCapacity()).isEqualTo(3);
-            // No completion or storage callback is invoked by this synchronous backend.
-            // Another thread can acquire the shared owner immediately after the bounded call.
             try (var threads = Executors.newSingleThreadExecutor()) {
                 assertThat(threads.submit(owner::usedCapacity).get(5, TimeUnit.SECONDS)).isEqualTo(3);
             }

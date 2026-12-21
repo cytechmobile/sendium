@@ -51,7 +51,6 @@ public class RoutingFileWatcher {
         File file = new File(pathStr);
         ensureDirectoryExists(file);
 
-        // Perform initial load immediately on startup
         reloadRoutingConfiguration(file);
 
         this.watcherThread = Thread.ofVirtual().name("sendium-routing-watcher").start(() -> runWatcher(file));

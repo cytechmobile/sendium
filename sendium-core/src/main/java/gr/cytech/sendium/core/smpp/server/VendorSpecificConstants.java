@@ -2,7 +2,6 @@ package gr.cytech.sendium.core.smpp.server;
 
 public class VendorSpecificConstants {
 
-    //Provider specific codes
     /**
      * Insufficient credits to send message
      */

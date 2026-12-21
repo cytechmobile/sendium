@@ -15,7 +15,6 @@ import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 
-/** Shared operations for the PostgreSQL and local SQLite queues. */
 abstract class JdbcQueue extends Queue<StandardMessage> {
     private static final long POLL_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
     final DataSource dataSource;
@@ -135,7 +134,7 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
         try {
             return codec.decode(payload);
         } catch (RuntimeException failure) {
-            // JSON parser diagnostics can include excerpts from the stored message.
+            // WHY: JSON parser diagnostics can include excerpts from the stored message.
             throw new IllegalStateException("pollQueueWork|error|reason:invalidPayload|failureType:" +
                     failure.getClass().getSimpleName());
         }
@@ -242,7 +241,7 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
     }
 
     static IllegalStateException storageFailure(String operation, SQLException failure) {
-        // Driver diagnostics may contain column values. Keep the SQL state but omit payload details.
+        // WHY: Driver diagnostics may contain column values. Keep the SQL state but omit payload details.
         return new IllegalStateException(operation + "|error|sqlState:" + failure.getSQLState());
     }
 

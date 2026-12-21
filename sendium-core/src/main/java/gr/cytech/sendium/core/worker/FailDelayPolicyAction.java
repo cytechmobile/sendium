@@ -1,8 +1,5 @@
 package gr.cytech.sendium.core.worker;
 
-/**
- * Created by peponakis on 4/5/16.
- */
 public class FailDelayPolicyAction {
 
     /**

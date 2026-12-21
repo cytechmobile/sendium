@@ -119,7 +119,7 @@ class NativeMessageResourceIT {
         assertThat(acceptedQueue.poll()).isNotNull().extracting(message -> message.owner_id).isEqualTo("account-one");
         assertThat(acceptedQueue.poll()).isNotNull().extracting(message -> message.owner_id).isEqualTo("account-two");
 
-        TimeUnit.MILLISECONDS.sleep(250); // Space file updates beyond the watcher's existing debounce interval.
+        TimeUnit.MILLISECONDS.sleep(250); // WHY: Space file updates beyond the watcher's existing debounce interval.
         Files.writeString(Path.of(credentialsPath), "credentials: []\n");
         await(() -> credentials.getValidCredentials().isEmpty());
         given().auth().oauth2(key).contentType("application/json").body("{}")

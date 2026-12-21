@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 
 /** A destructive queue persisted in one local SQLite file. */
 public final class FileQueue extends JdbcQueue {
-    private static final int APPLICATION_ID = 0x534F5551; // SOUQ
+    private static final int APPLICATION_ID = 0x534F5551;
     private static final Pattern WORKER_NAME = Pattern.compile("[a-z_][a-z0-9_]{0,56}");
     private static final String SCHEMA = """
             CREATE TABLE queue_work (
@@ -39,7 +39,7 @@ public final class FileQueue extends JdbcQueue {
 
     @Override
     String rowLockClause() {
-        // SQLite's IMMEDIATE transaction serializes writers before selecting rows.
+        // WHY: SQLite's IMMEDIATE transaction serializes writers before selecting rows.
         return "";
     }
 

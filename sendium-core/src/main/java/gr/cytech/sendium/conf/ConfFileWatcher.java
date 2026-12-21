@@ -35,7 +35,6 @@ public class ConfFileWatcher {
     private static final Logger logger = LoggerFactory.getLogger(ConfFileWatcher.class);
     private static final String CONFIG_PATH_KEY = "smsg.properties.file.path";
 
-    // Debounce time: ignore events happening closer than this
     private static final long DEBOUNCE_DELAY_MS = 200;
     private static final long RESTART_DELAY_MS = 5000;
     @Inject SendiumConfigurationHandler configHandler;
@@ -54,7 +53,6 @@ public class ConfFileWatcher {
         File file = new File(pathStr);
         ensureDirectoryExists(file);
 
-        // Load and push initial state to config handler
         logger.info("Loading initial configuration from: {}", file);
         reloadConfiguration(file);
 
@@ -118,7 +116,7 @@ public class ConfFileWatcher {
 
                         if (!key.reset()) {
                             logger.warn("WatchKey invalid (Directory deleted?). Restarting watcher service...");
-                            break; // Break INNER loop to trigger restart in OUTER loop
+                            break;
                         }
                     }
                 }
@@ -154,20 +152,17 @@ public class ConfFileWatcher {
 
         boolean hasChanges = false;
 
-        // --- 1. Detect Updates & Additions ---
         for (Map.Entry<String, String> entry : newFileProps.entrySet()) {
             String key = entry.getKey();
             String newVal = entry.getValue();
             String oldVal = lastKnownFileState.get(key);
 
             if (oldVal == null) {
-                // CASE: NEW KEY
                 configHandler.set(key, newVal);
                 configHandler.firePropertyChangeEvent(key, newVal, null);
                 logger.info("[CONFIG ADDED] {} = {}", key, maskSecret(key, newVal));
                 hasChanges = true;
             } else if (!newVal.equals(oldVal)) {
-                // CASE: VALUE CHANGED
                 configHandler.set(key, newVal);
                 configHandler.firePropertyChangeEvent(key, newVal, oldVal);
                 logger.info(
@@ -182,7 +177,6 @@ public class ConfFileWatcher {
         for (Map.Entry<String, String> entry : lastKnownFileState.entrySet()) {
             String key = entry.getKey();
             if (!newFileProps.containsKey(key)) {
-                // CASE: REMOVED KEY
                 configHandler.remove(key);
                 configHandler.firePropertyChangeEvent(key, null,  entry.getValue());
                 logger.info(
@@ -195,7 +189,6 @@ public class ConfFileWatcher {
             logger.info("Configuration reload completed successfully.");
         }
 
-        // Update state to reflect current file content
         this.lastKnownFileState = newFileProps;
     }
 

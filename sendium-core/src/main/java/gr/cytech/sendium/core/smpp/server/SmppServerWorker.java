@@ -199,7 +199,6 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         this.authProvider = new BasicSmppAuthenticationProvider(this);
         this.submitProcessor = new BasicSubmitSmProcessor(this);
         configurationProvider.loadDefaultParams(getParamPrefix(), allPrms);
-        // Initialize the new BindHandler using our injected interfaces
         this.bindHandler = new SmppServerBindHandler<M>(this, authProvider, submitProcessor);
         this.inEventQueue = new LinkedBlockingQueue<>();
         this.msgRefNumGenerator = new AtomicInteger();
@@ -512,8 +511,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         if (inactivityTime > 0) {
             inactivityTimeFuture = monitorExecutor.scheduleWithFixedDelay(
                     new InactivityTimeTask(this),
-                    inactivityTime + 1, //we need the executor to check for inactive sessions
-                    inactivityTime + 1, //with a small delay. That's why we add + 1 minute.
+                    inactivityTime + 1,
+                    inactivityTime + 1,
                     TimeUnit.MINUTES);
         } else {
             inactivityTimeFuture.cancel(false);
@@ -543,7 +542,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 logger.info("started stats monitor thread");
             }
 
-            //re-schedule it now with the new statistics print period
+            // WHY: Reschedule when the configured period changes so the old interval does not stay active.
             serverStatsScheduledFuture = statsManager.scheduleWithFixedDelay(
                     new PrintStatisticsTask(this),
                     statisticsPrintPeriod,
@@ -770,7 +769,6 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         if (session == null || !session.isBound()) {
             return false;
         }
-        // Accepted uses StandardMessage for its standalone workers.
         @SuppressWarnings("unchecked")
         M message = (M) receipt;
         try {
@@ -851,7 +849,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
     protected DeliverSm getDeliverSm(M pMsg, String messageId, int errorCode, Address sender, Address receiver,
                                      byte coding, byte requestDelivery, String charset)
             throws SmppInvalidArgumentException {
-        var submitDate = ZonedDateTime.now(ZoneOffset.UTC); // Ideally fetch from pMsg if populated
+        var submitDate = ZonedDateTime.now(ZoneOffset.UTC);
         var doneDate = ZonedDateTime.now(ZoneOffset.UTC);
 
         final var deliveryReceipt = new DeliveryReceipt(messageId, 1, 1, submitDate, doneDate, SmppServerUtil.encodeFinalState(pMsg.state),
@@ -994,7 +992,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 enqueueNoExceptions(message);
             }
         } else {
-            //should there be done something else for responses?
+            // WHY: Only failed deliver_sm requests need receipt requeueing; responses have no receipt to restore.
         }
     }
 
@@ -1161,7 +1159,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         if (printMsgs) {
             logger.debug("OUT: {}", event);
         }
-        // using execute instead of submit, so as to not wrap our OutTask runnable with a FutureTask and
+        // WHY: using execute instead of submit, so as to not wrap our OutTask runnable with a FutureTask and
         // our PriorityBlockingQueue can prioritize it as needed
         outExecutor.execute(new OutTask<M>(this, event));
         if (event instanceof SubmitSmResp && acceptedSubmissions != null) {
@@ -1480,12 +1478,11 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         }
 
         private FailDelayPolicyAction onWorkerRetry(StandardMessage msg, int trial) {
-            //Can't do anything right now, re-enqueue and try again later
             return reEnqueueDelayed;
         }
 
         private FailDelayPolicyAction onWorkerEndRetry(StandardMessage msg, int trial) {
-            //Too many failures for owner, re-enqueue to router to allow others to continue
+            // WHY: Return the message to the router after repeated owner failures so other owners can continue.
             return reEnqueueRouter;
         }
     }

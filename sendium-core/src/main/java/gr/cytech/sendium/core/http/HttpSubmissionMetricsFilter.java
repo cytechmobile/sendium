@@ -8,7 +8,6 @@ import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.ext.Provider;
 
-/** Counts one HTTP submission decision, including authentication and framework rejections. */
 @Provider
 public class HttpSubmissionMetricsFilter implements ContainerResponseFilter {
     private static final String COUNTED = HttpSubmissionMetricsFilter.class.getName() + ".counted";

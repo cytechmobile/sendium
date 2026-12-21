@@ -202,7 +202,6 @@ public class CredentialFileWatcher {
             String apiKey,
             Set<String> allowedIps
     ) {
-        // Basic validation to ensure the required fields exist based on type
         public boolean isValid() {
             if (type == CredentialType.SMPP) {
                 return systemId != null && password != null;
@@ -230,8 +229,7 @@ public class CredentialFileWatcher {
          * @return true if allowed, false otherwise
          */
         public boolean isIpAllowed(String ip) {
-            // NOTE: If allowedIps is null or empty, this implementation defaults to "allow all".
-            // If your security policy requires strict whitelisting, change this to return false.
+            // WHY: An omitted or empty allowlist means unrestricted access under the credential file contract.
             if (allowedIps == null || allowedIps.isEmpty()) {
                 return true;
             }

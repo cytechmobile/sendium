@@ -123,10 +123,7 @@ public class SmppServerSessionHandler<M extends StandardMessage> implements Smsg
                 worker.enqueueOut(resp);
                 break;
         }
-        //never return response
-        //that would mean that the worker threads in the nio event loop group
-        //would get stuck writing the response in the channel
-        //instead let only threads in outExecutor to get stuck writing
+        // WHY: Let the outbound executor write responses so channel writes cannot block the NIO event loop.
         return null;
     }
 
@@ -198,11 +195,7 @@ public class SmppServerSessionHandler<M extends StandardMessage> implements Smsg
             return;
         }
 
-        /*
-         * Its possible the response PDU really isn't the correct PDU we were waiting for,
-         * so we should verify it. For example it is possible that a "Generic_Nack" could
-         * be returned by the remote endpoint in response to a PDU.
-         */
+        // WHY: A peer may answer with a generic NACK rather than the response type expected for the request.
         if (pduAsyncResponse.getResponse().getCommandStatus() != SmppConstants.STATUS_OK) {
             logger.warn("{}: pdu response with error status received {}", this, MessageTrace.pdu(pduAsyncResponse.getResponse()));
         }
@@ -309,10 +302,8 @@ public class SmppServerSessionHandler<M extends StandardMessage> implements Smsg
     public boolean firePduReceived(Pdu pdu) {
         lastPduTimestamp = System.currentTimeMillis();
 
-        // Accept pdu for processing up chain
         logger.trace("{}: firePduReceived {} ", this, pdu);
 
-        //if the pdu is a submit / data /deliver request, try to apply rate limit
         if (pdu.isRequest() &&
                 (pdu.getCommandId() == SmppConstants.CMD_ID_SUBMIT_SM ||
                         pdu.getCommandId() == SmppConstants.CMD_ID_DATA_SM ||
@@ -348,7 +339,6 @@ public class SmppServerSessionHandler<M extends StandardMessage> implements Smsg
      * @return boolean allow PDU sending. If false PDU would be discarded.
      */
     public boolean firePduDispatch(Pdu pdu) {
-        // Accept pdu for processing up chain
         logger.trace("{}: firePduDispatch {} ", this, pdu);
 
         if (getSession().hasCounters()) {
@@ -464,7 +454,6 @@ public class SmppServerSessionHandler<M extends StandardMessage> implements Smsg
         byte[] data = null;
 
         if (submitSm.getShortMessageLength() == 0) {
-            // check if short message is in message payload TLV
             var messagePayloadTlv = submitSm.getOptionalParameter(SmppConstants.TAG_MESSAGE_PAYLOAD);
             if (messagePayloadTlv != null) {
                 data = messagePayloadTlv.getValue();
@@ -494,7 +483,7 @@ public class SmppServerSessionHandler<M extends StandardMessage> implements Smsg
         int smtype;
         String text;
         switch (submitSm.getDataCoding()) {
-            case SmppConstants.DATA_CODING_UCS2:  // UNICODE MESSAGE
+            case SmppConstants.DATA_CODING_UCS2:
                 smtype = StandardMessage.MSG_UCS2;
                 maxLength = Constants.UCS_LENGTH;
                 text = SmppServerUtil.getMessageBody(data, worker.getCharsetUcs2());

@@ -92,7 +92,7 @@ public final class MemoryDlrHeapProbe {
     }
 
     private static long residentBytes() throws java.io.IOException {
-        // RSS is optional evidence. Committed virtual memory is not an RSS substitute.
+        // WHY: RSS is optional evidence. Committed virtual memory is not an RSS substitute.
         if (!System.getProperty("os.name").equals("Linux")) {
             return -1;
         }
@@ -159,7 +159,6 @@ public final class MemoryDlrHeapProbe {
                         state.setReassembledParts(sources.stream().map(source -> source.value().toString()).sorted().toList());
                     }
                     owner.prepareProvider(state.getGatewayMsgId(), sources);
-                    // Four IDs model provider splits and a replacement, not four ingress slots.
                     for (int alias = 0; alias < 4; alias++) {
                         storage.recordProviderAccepted(state, "P", providerId(first, alias));
                     }
@@ -215,7 +214,6 @@ public final class MemoryDlrHeapProbe {
         }
 
         void drain() throws ReflectiveOperationException {
-            // Exercise successful HTTP delivery before expiring unresolved/SMPP obligations.
             clock.set(31_000);
             int delivered = 0;
             List<MessageState> due;

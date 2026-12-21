@@ -120,10 +120,8 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
         String key = propertyChangeEvent.getKey();
         if (instanceMatcher.reset(key).matches()) {
             startStopWorker(instanceMatcher.group(1), Boolean.parseBoolean(propertyChangeEvent.getNewValue()));
-            // re-configure here the filters lists for all the instances
             parseAndSetFiltersListsFor(null);
         } else if (filtersMatcher.reset(key).matches()) {
-            // re-configure here the filters lists for the specific instance
             List<String> workers = new ArrayList<>();
             workers.add(filtersMatcher.group(1));
             parseAndSetFiltersListsFor(workers);
@@ -142,12 +140,10 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
         List<String> startWorkersList = getAllEnabledWorkersFromConfiguration();
 
         try (var ex = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("StandardOutgoingWorkerHandler-Start-", 1).factory())) {
-            // start the instances
             List<Future<?>> startFutures = new ArrayList<>(startWorkersList.size());
             for (String workerName : startWorkersList) {
                 startFutures.add(ex.submit(() -> startStopWorker(workerName, true)));
             }
-            //now make sure all workers are started
             for (int i = 0; i < startFutures.size(); i++) {
                 var f = startFutures.get(i);
                 try {
@@ -157,15 +153,13 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
                 }
             }
         }
-        // configure the filters lists
         parseAndSetFiltersListsFor(startWorkersList);
     }
 
     private List<String> getAllEnabledWorkersFromConfiguration() {
         List<String> enabledWorkers = new ArrayList<>();
         var confKeys = configurationHandler.getAllKeysReadOnly();
-        // search for the instances
-        //Use new matcher instance to avoid thread issues (pattern.matcher(CharSequence) is thread safe)
+        // WHY: Matchers are mutable and not thread-safe, so each lookup needs its own matcher.
         Matcher matcher = instancePattern.matcher("");
         for (String key : confKeys) {
             if (matcher.reset(key).matches()) {
@@ -227,7 +221,7 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
             return null;
         }
 
-        logger.info("Starting: ({})", worker.getFullName()); //
+        logger.info("Starting: ({})", worker.getFullName());
         worker.start();
 
         if (worker.isKeepOnRunning()) {
@@ -235,7 +229,7 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
             return worker;
         }
 
-        logger.warn("Worker did NOT start: ({})", worker.getFullName()); //
+        logger.warn("Worker did NOT start: ({})", worker.getFullName());
         return null;
     }
 
@@ -305,15 +299,11 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
 
     private void parseAndSetFiltersListsFor(List<String> workers) {
         if (workers == null) {
-            //If the workers list is null we update all workers
             workers = getAllEnabledWorkersFromConfiguration();
         }
 
-        //configure the filters lists in order
         for (String workerName : workers) {
-            //Get the worker and check if there are any filters defined
             AbstractOutWorker worker = outSmsWorkers.get(workerName);
-            //Filters cannot have their own filters
             if (worker != null && !worker.isFilter()) {
                 worker.setBeforeDoMsgFilters(parseFilters(worker, worker.getBeforeDoMsgFiltersList()));
                 worker.setAfterDoMsgSuccessFilters(parseFilters(worker, worker.getAfterDoMsgSuccessFiltersList()));
@@ -340,7 +330,6 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
                         logger.warn("Set Filters ({}): The {} was IGNORED because it's not a filter.",
                                 worker.getFullName(), filterName);
                     } else {
-                        //Add the filter in the list
                         filters.add(filter);
                         logger.debug("Set Filters ({}): The filter {} was added.",
                                 worker.getFullName(), filter.getFullName());
@@ -362,14 +351,6 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
             return List.of();
         }
 
-        //Stream the definition line (e.g. " filter_type.name, filter_type.name2, filter_type2.name3 ")
-        //and split it using the ',' as separator (produces a String[] -a Stream of 1 String[])
-        //re-stream the generated String[] (instead of continuing with 1 element -being out String[]- we make it a new stream of Strings)
-        //trim each String, to remove whitespace
-        //then split each one using the '.' as separator (produces a String[] for each String in the Stream -a Stream of String[]s-)
-        //using filter we keep only those String[]s that have 2 elements (e.g. {"filter_type","name"})
-        //then keep only the 2nd element (the name of the filter)
-        //and finally store it in a list
         return Arrays.stream(definition.split(",")).map(String::trim)
                 .map(filterFullName -> filterFullName.split("\\."))
                 .filter(splitVals -> splitVals.length == 2)
@@ -408,7 +389,7 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
         return outSmsWorkers;
     }
 
-    // Helper class required by CDI to perform dynamic string lookups on Annotations
+    // WHY: CDI needs an annotation literal for dynamic lookup by annotation value.
     public static class WorkerTypeLiteral extends AnnotationLiteral<WorkerType> implements WorkerType {
         private final String value;
 

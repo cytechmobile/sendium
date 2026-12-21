@@ -137,7 +137,7 @@ public class ForwardDlrService {
 
     private void dispatch(MessageState dueState, Map<String, Semaphore> hostLimits) {
         String gatewayMsgId = dueState.getGatewayMsgId();
-        // Submission rejection is Kannel bit 16, not a failed handset receipt (bit 2).
+        // WHY: Submission rejection is Kannel bit 16, not a failed handset receipt (bit 2).
         int eventType = "provider_rejected".equals(dueState.getLastDeliveryResult()) ?
                 16 : mapToKannelType(dueState.getStatus());
         if (dueState.getHttpCallbackFormat() == HttpCallbackFormat.KANNEL_GET && (dueState.getDlrMask() & eventType) == 0) {

@@ -9,7 +9,6 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 
-/** PostgreSQL implementation of the standalone provider correlation map. */
 public final class PostgresqlProviderCorrelationMap extends JdbcProviderCorrelationMap {
     public PostgresqlProviderCorrelationMap(DataSource dataSource) {
         this(dataSource, Clock.systemUTC());

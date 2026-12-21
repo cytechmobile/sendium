@@ -104,7 +104,6 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
 
     @Override
     public String getHashedMessageID(String messageId) {
-        //note in case of smppclient this method is overridden
         if (messageId == null || messageId.isEmpty()) {
             return "";
         }

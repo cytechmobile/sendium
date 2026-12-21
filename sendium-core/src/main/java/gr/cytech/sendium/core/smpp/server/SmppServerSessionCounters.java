@@ -51,7 +51,6 @@ public class SmppServerSessionCounters {
     public void checkGetInRequestStats() {
         String stat = inRequest.checkGetStats();
 
-        //if we need to print the statistics based on the configuration
         if (stat != null && (count > 0 || period > 0)) {
             logger.info(stat);
         }
@@ -60,7 +59,6 @@ public class SmppServerSessionCounters {
     public void checkGetInResponsesStats() {
         String stat = inResponse.checkGetStats();
 
-        //if we need to print the statistics based on the configuration
         if (stat != null && (count > 0 || period > 0)) {
             logger.info(stat);
         }
@@ -69,7 +67,6 @@ public class SmppServerSessionCounters {
     public void checkGetOutRequestStats() {
         String stat = outRequest.checkGetStats();
 
-        //if we need to print the statistics based on the configuration
         if (stat != null && (count > 0 || period > 0)) {
             logger.info(stat);
         }
@@ -78,7 +75,6 @@ public class SmppServerSessionCounters {
     public void checkGetOutResponsesStats() {
         String stat = outResponse.checkGetStats();
 
-        //if we need to print the statistics based on the configuration
         if (stat != null && (count > 0 || period > 0)) {
             logger.info(stat);
         }

@@ -2,7 +2,6 @@ package gr.cytech.sendium.core.worker;
 
 import java.util.UUID;
 
-/** A provider MO with its configured HTTP callback. */
 public final class ClientMo extends ForwardWork {
     final String callbackUrl;
     final ForwardMoService.ForwardFormat callbackFormat;

@@ -45,7 +45,7 @@ public class MessagePartsHandler<M extends StandardMessage> {
 
     public MessagePartsHandler(MessagePartsEventsListener<M> listener, long timeoutInMilliseconds) {
         this(listener, timeoutInMilliseconds, new ScheduledThreadPoolExecutor(
-                1, //We just need a single thread with a meaningful name
+                1,
                 Thread.ofVirtual()
                         .name(listener.getName() + "-MessagePartsHandler-Executor-", 1)
                         .uncaughtExceptionHandler((thread, throwable) ->
@@ -56,10 +56,8 @@ public class MessagePartsHandler<M extends StandardMessage> {
     public synchronized boolean stop() {
         logger.info("Stopping MessagePartsHandler: {} ...", listener.getName());
 
-        //process any scheduled tasks and stop the executor
         executor.shutdown();
 
-        //notify the listener about any remaining received message parts
         for (Map.Entry<String, SortedSet<M>> entry : pendingMessageParts.entrySet()) {
             DelayedMessagePartsTask task = new DelayedMessagePartsTask(entry.getKey());
             task.call();
@@ -92,7 +90,6 @@ public class MessagePartsHandler<M extends StandardMessage> {
             throw new IllegalArgumentException("The provided message part does not contain a supported UDH");
         }
         String msgRefNum = MessageUtil.getMessageReference(part);
-        //Create an empty message parts container if such not exists
         SortedSet<M> receivedParts = pendingMessageParts.computeIfAbsent(msgRefNum,
                 k -> new ConcurrentSkipListSet<>(new MessagePartsComparator()));
 
@@ -103,19 +100,15 @@ public class MessagePartsHandler<M extends StandardMessage> {
 
         scheduledTasks.computeIfAbsent(msgRefNum, this::scheduleDelayedMessagePartsTask);
 
-        //check if we have received all the message parts
         if (receivedParts.size() == MessageUtil.getNumberOfTotalParts(part)) {
-            //cancel the task and get the message parts
             List<M> messageParts = cancelScheduledDelayedMessagePartsTask(msgRefNum);
             if (messageParts != null && !messageParts.isEmpty()) {
-                //notify the registered listener
                 listener.onMessagePartsHandlingEvent(MessagePartsEventType.COMPLETE, messageParts);
             }
         }
     }
 
     private Future<Boolean> scheduleDelayedMessagePartsTask(String msgRefNum) {
-        //schedule a task to notify the listener when a timeout occurs
         Callable<Boolean> delayedCall = new DelayedMessagePartsTask(msgRefNum);
         Future<Boolean> futureCall = executor.schedule(delayedCall, timeoutInMilliseconds, TimeUnit.MILLISECONDS);
         return futureCall;
@@ -194,14 +187,13 @@ public class MessagePartsHandler<M extends StandardMessage> {
 
         private boolean handleCurrentGroup() {
             try {
-                // A cancelled timer may still run after the reference has been reused for a new group.
+                // WHY: A cancelled timer may still run after the reference has been reused for a new group.
                 if (expectedParts != null && pendingMessageParts.get(msgRefNum) == expectedParts) {
                     pendingMessageParts.remove(msgRefNum);
                     Future<Boolean> task = scheduledTasks.remove(msgRefNum);
                     if (task != null) {
                         task.cancel(false);
                     }
-                    //notify the registered listener
                     listener.onMessagePartsHandlingEvent(MessagePartsEventType.DELAYED, new ArrayList<>(expectedParts));
                 }
             } catch (Exception ex) {

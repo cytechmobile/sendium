@@ -34,13 +34,12 @@ public class RoutingRule {
 
     @JsonCreator
     public RoutingRule(
-            // the old way of specifying a rule condition: field-policy-value, possible multiple using MULTI_RULE_SEPARATOR
+            // WHY: Keep accepting legacy field-policy-value conditions for existing routing configurations.
             @JsonProperty("field") String pField, @JsonProperty("policy") String pPol, @JsonProperty("value") String pValue,
-            // the target may contain the copied parameter by having prepended a '+'
+            // WHY: A leading '+' preserves the legacy copied-parameter syntax for routing targets.
             @JsonProperty("target") String pTarget, @JsonProperty("label") String pLabel,
-            // the new way of specifying rule conditions
             @JsonProperty("conditions") List<Condition> conditionList, @JsonProperty("copied") String pCopied,
-            // explicitly add stringValue and targetType fields here, in order to be ignored if contained in the json
+            // WHY: Explicitly consume these fields so previously serialized rules remain readable.
             @JsonProperty("stringValue") String stringValue, @JsonProperty("targetType") String targetType) {
         boolean copiedParam = "true".equals(pCopied);
         if (!Strings.isNullOrEmpty(pPol) || conditionList == null || conditionList.isEmpty()) {
@@ -70,7 +69,6 @@ public class RoutingRule {
             }
         }
 
-        // now, if there are comma-separated fields/policies/values, we need to flat map them to singles
         field = field.stream().flatMap(v -> Arrays.stream(v.split(MULTI_RULE_SEPARATOR))).toList();
         policy = policy.stream().flatMap(v -> Arrays.stream(v.split(MULTI_RULE_SEPARATOR))).toList();
         value = value.stream().flatMap(v -> Arrays.stream(v.split(MULTI_RULE_SEPARATOR))).toList();
@@ -247,8 +245,6 @@ public class RoutingRule {
         private short shortValue;
         private char charValue;
         private byte byteValue;
-        // whether the condition is on one of the routed message's fields (the default),
-        // or of the matching routing target (e.g. current queue size)
         private RouteField routingField;
         private TargetField targetRoutingField;
 
@@ -259,7 +255,7 @@ public class RoutingRule {
             value = pValue;
             initDefaultValues();
             parsePolicy();
-            if (polTp != 0) { // default (matches always)
+            if (polTp != 0) {
                 parseField();
                 parseValue();
             }
@@ -287,7 +283,6 @@ public class RoutingRule {
                     field = field.substring(TargetField.TARGET_FIELD_PREFIX.length());
                 }
 
-                //check if the field belongs to the routing target
                 if (field.equalsIgnoreCase(TargetField.queueSize.name())) {
                     fieldIdx = 0;
                     routingField = RouteField.TARGET;
@@ -313,35 +308,33 @@ public class RoutingRule {
             }
             routingField = RouteField.MESSAGE;
             fieldIdx = msgFieldIdx;
-            // just make sure that we won't get an IllegalArgumentException when
-            // accessing the Message get<*>Value methods
             switch (polTp) {
                 case 0:
-                    break; // nothing to check, Route always matches
+                    break;
                 case 1:
                     staticMsg.getValue(fieldIdx);
-                    break; // String
+                    break;
                 case 2:
                     staticMsg.getIntValue(fieldIdx);
-                    break; // int
+                    break;
                 case 3:
                     staticMsg.getBooleanValue(fieldIdx);
-                    break; // boolean
+                    break;
                 case 4:
                     staticMsg.getLongValue(fieldIdx);
-                    break; // long
+                    break;
                 case 5:
                     staticMsg.getDoubleValue(fieldIdx);
-                    break; // float/double
+                    break;
                 case 6:
                     staticMsg.getShortValue(fieldIdx);
-                    break; // short
+                    break;
                 case 7:
                     staticMsg.getCharValue(fieldIdx);
-                    break; // char
+                    break;
                 case 8:
                     staticMsg.getByteValue(fieldIdx);
-                    break; // byte
+                    break;
                 default:
                     throw new IllegalArgumentException("Unknown policy type");
             }
@@ -357,30 +350,30 @@ public class RoutingRule {
             }
             switch (polTp) {
                 case 0:
-                    break; // nothing to check, Route always matches
+                    break;
                 case 1:
-                    break; // String
+                    break;
                 case 2:
                     intValue = Integer.parseInt(value);
-                    break; // int
+                    break;
                 case 3:
                     booleanValue = Boolean.parseBoolean(value);
-                    break; // boolean
+                    break;
                 case 4:
                     longValue = Long.parseLong(value);
-                    break; // long
+                    break;
                 case 5:
                     doubleValue = Double.parseDouble(value);
-                    break; // float/double
+                    break;
                 case 6:
                     shortValue = Short.parseShort(value);
-                    break; // short
+                    break;
                 case 7:
                     charValue = value.charAt(0);
-                    break; // char
+                    break;
                 case 8:
                     byteValue = Byte.parseByte(value);
-                    break; // byte
+                    break;
                 default:
                     throw new IllegalArgumentException("Unknown policy type");
             }
@@ -546,31 +539,31 @@ public class RoutingRule {
             switch (polTp) {
                 case 0:
                     match = true;
-                    break; // Route always matches
+                    break;
                 case 1:
                     match = matchString(pMsg);
-                    break; // String
+                    break;
                 case 2:
                     match = matchInt(pMsg, target);
-                    break; // int
+                    break;
                 case 3:
                     match = matchBoolean(pMsg);
-                    break; // boolean
+                    break;
                 case 4:
                     match = matchLong(pMsg);
-                    break; // long
+                    break;
                 case 5:
                     match = matchDouble(pMsg);
-                    break; // float/double
+                    break;
                 case 6:
                     match = matchShort(pMsg);
-                    break; // short
+                    break;
                 case 7:
                     match = matchChar(pMsg);
-                    break; // char
+                    break;
                 case 8:
                     match = matchByte(pMsg);
-                    break; // byte
+                    break;
                 default:
                     match = false;
                     break;

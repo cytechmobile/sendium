@@ -25,14 +25,13 @@ public class CredentialFileParser {
             return Map.of();
         }
 
-        // Convert the List into a Map where the key is the systemId (SMPP) or apiKey(fallback to systemId)  (HTTP)
         return wrapper.credentials().stream()
                 .filter(CredentialFileWatcher.Credential::isValid)
                 .collect(Collectors.toMap(
                         CredentialFileWatcher.Credential::getLookupKey,
                         cred -> cred,
                         (existing, replacement) -> {
-                            // Handle cases where the operator accidentally copy-pasted the same systemId or apiKey twice
+                            // WHY: A duplicated entry in the credentials file should not prevent the remaining accounts from loading.
                             logger.warn("Duplicate credential key found. Overwriting with the latest entry.");
                             return replacement;
                         }

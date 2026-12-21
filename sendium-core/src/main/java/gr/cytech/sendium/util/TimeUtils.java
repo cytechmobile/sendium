@@ -53,8 +53,7 @@ public class TimeUtils {
     public static Time getUTCTimeFromStartOfDayFromString(String time) throws ParseException {
         SimpleDateFormat sdf = new SimpleDateFormat("HH:mm");
         sdf.setTimeZone(UTC_TIMEZONE);
-        //int offset = TimeZone.getDefault().getOffset(new Date().getTime());
-        return new Time(sdf.parse(time).getTime() /*- offset*/);
+        return new Time(sdf.parse(time).getTime());
     }
 
     public static int getUTCMillisFromStartOfDayFromString(String time) throws ParseException {

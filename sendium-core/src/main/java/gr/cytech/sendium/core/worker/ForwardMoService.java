@@ -62,7 +62,7 @@ public class ForwardMoService {
     }
 
     String buildForwardUrl(String template, MoContext ctx) {
-        // Encode values BEFORE replacing them in the URL to prevent malformed URIs
+        // WHY: Encode each substituted value before interpolation so it cannot make the callback URI malformed.
         String result = template.replace(PH_FROM, urlEncode(ctx.from()));
         result = result.replace(PH_TO, urlEncode(ctx.to()));
         result = result.replace(PH_TEXT, urlEncode(ctx.text()));
@@ -107,7 +107,7 @@ public class ForwardMoService {
         try {
             return MAPPER.writeValueAsString(ctx);
         } catch (JacksonException e) {
-            // Throwing an exception here ensures the failure is caught in doForward and triggers a retry,
+            // WHY: Propagate this failure to doForward so the callback can be retried.
             throw new RuntimeException("Failed to serialize MoContext to JSON", e);
         }
     }

@@ -26,7 +26,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class FileDlrDiagnosticsTest {
-    // operation|status followed by key:value fields whose values cannot contain delimiters or line breaks.
     private static final String STRUCTURED = "[A-Za-z]+\\|[a-z]+(\\|[A-Za-z]+:[^|\\r\\n]*)*";
     private static final boolean WINDOWS = System.getProperty("os.name").startsWith("Windows");
 
@@ -49,7 +48,7 @@ class FileDlrDiagnosticsTest {
         }
     };
 
-    // Strong references keep the configured levels; CI runs with QUARKUS_LOG_LEVEL=ERROR, which would
+    // WHY: Strong references keep the configured levels; CI runs with QUARKUS_LOG_LEVEL=ERROR, which would
     // otherwise filter the INFO/WARN events under test before they reach the handler.
     private final List<Logger> loggers = List.of(Logger.getLogger(ManagedDlrStorage.class.getName()),
             Logger.getLogger(FileDlrStorage.class.getName()));
@@ -75,7 +74,7 @@ class FileDlrDiagnosticsTest {
     @Test
     @SuppressWarnings("unchecked")
     void diagnosticsAreStructuredAndSanitized() throws Exception {
-        // Windows forbids pipes and line breaks in file names; elsewhere they must not split the log line.
+        // WHY: Windows forbids pipes and line breaks in file names; elsewhere they must not split the log line.
         Path directory = root.resolve(WINDOWS ? "dlr store" : "dlr a|b\r\nc");
         ManagedDlrStorage managed = new ManagedDlrStorage();
         managed.postgresqlDataSource = mock(InjectableInstance.class, RETURNS_DEEP_STUBS);
@@ -90,7 +89,6 @@ class FileDlrDiagnosticsTest {
             managed.close();
         }
 
-        // A cleanup unit that cannot publish logs a structured reason, not the receipt or its callback.
         var clock = new MutableClock();
         FileDlrStorage.open(directory, Duration.ofMinutes(5), clock).close();
         seed(directory, 3, "HTTP", "FAILED", "system", 0);
@@ -103,7 +101,6 @@ class FileDlrDiagnosticsTest {
             try {
                 storage.recordProviderAccepted(secret, "provider", "message-text");
             } catch (DlrStorageException expected) {
-                // The store is latched; only the diagnostics are inspected here.
             }
         }
 

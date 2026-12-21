@@ -75,13 +75,10 @@ public class InTask<M extends StandardMessage> implements Runnable {
         long start = System.currentTimeMillis();
         long remainingTime;
 
-        //as long as the batch has not completed and the maximum waiting time has not passed
-        //process if any events them as soon as possible
         do {
             remainingTime = start + maxWaitPeriod - System.currentTimeMillis();
             InEvent ine = null;
             try {
-                //gather and populate the in event with all needed information
                 ine = inEventsQueue.poll(remainingTime, TimeUnit.MILLISECONDS);
                 if (ine != null) {
                     processInEvent(ine);

@@ -31,17 +31,14 @@ public record Property(String key, String value, String label) {
         var k1Parts = Strings.nullToEmpty(k1).split("\\.");
         var k2Parts = Strings.nullToEmpty(k2).split("\\.");
 
-        // first try to order by level on param nesting
         if (k1Parts.length != k2Parts.length) {
             return k1Parts.length < k2Parts.length ? -1 : 1;
         }
 
-        // if we have params with different type of nesting, then order them by parent lexicographically
         if (k1Parts.length > 1 && k2Parts.length > 1 && !k1Parts[k1Parts.length - 2].equals(k2Parts[k2Parts.length - 2])) {
             return k1Parts[k1Parts.length - 2].compareTo(k2Parts[k2Parts.length - 2]);
         }
 
-        // give higher priority to specific props
         var priorityProps = List.of("enable", "class", "pause", "username", "password", "host", "port");
         var k1Idx = priorityProps.indexOf(k1Parts[k1Parts.length - 1]);
         var k2Idx = priorityProps.indexOf(k2Parts[k2Parts.length - 1]);
@@ -90,7 +87,6 @@ public record Property(String key, String value, String label) {
                 confs.add(key);
                 continue;
             } else {
-                //ignore everything else
                 continue;
             }
             String name = extractInstanceName(prefix, key);

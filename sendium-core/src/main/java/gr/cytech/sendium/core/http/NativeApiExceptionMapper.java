@@ -10,7 +10,6 @@ import jakarta.ws.rs.core.UriInfo;
 import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
 
-/** Gives native-path framework errors the same safe JSON envelope as admission/authentication. */
 @Provider
 @Priority(Priorities.USER - 100)
 public class NativeApiExceptionMapper implements ExceptionMapper<WebApplicationException> {

@@ -29,7 +29,6 @@ public class AccountConnections extends SmppConnectionManager<SmppServerSessionH
         }
     }
 
-    // Override the inactivity check to include the server logic
     @Override
     protected void checkHandlerForInactivity(SmppServerSessionHandler handler, long now, int maxInactivityTime) {
         int currentInactiveTime = (int) (now - handler.getLastPduTimestamp()) / 60000;

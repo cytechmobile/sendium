@@ -102,7 +102,6 @@ class DlrFileStartupTest {
     @Test
     @Order(4)
     void fileFailureAffectsOnlySanitizedReadiness() throws Exception {
-        // Another process holds an exclusive SQLite lock, so the next durable write cannot publish.
         try (Connection foreign = DriverManager.getConnection("jdbc:sqlite:" + DLR.resolve("dlr.db"));
              Statement statement = foreign.createStatement()) {
             statement.execute("BEGIN EXCLUSIVE");
@@ -134,7 +133,7 @@ class DlrFileStartupTest {
         return meter.getId().getTags().stream().map(Tag::getKey).collect(Collectors.toSet());
     }
 
-    // The class is loaded by JUnit and again by Quarkus; a system property keeps one root for both.
+    // WHY: The class is loaded by JUnit and again by Quarkus; a system property keeps one root for both.
     private static synchronized Path temporaryRoot() {
         String key = DlrFileStartupTest.class.getName() + ".root";
         String existing = System.getProperty(key);
