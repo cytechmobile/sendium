@@ -311,16 +311,13 @@ Quarkus reads `config/application.properties`; Sendium reads its generated
 not evaluate the JSON as shell commands. Copy the packaged application separately.
 Task 2.5 verifies this launch path against actual Sendium and PostgreSQL.
 
-The standalone application has PostgreSQL persistence enabled at build time.
-**DLR disabled means no receipt request or callback; it does not remove the
-datasource or disable the compiled persistence subsystem.** PostgreSQL remains
-configured in both modes, and the public configuration records `dlrStorage` as
-`postgresql` alongside the separate `dlrRequested` flag. For a `dlr_storage=file`
-or `dlr_storage=memory` AWS run, the deployment node selects that backend and records
-the exact `dlrStorage` value. Both omit the database; only file mode creates a DLR
-directory. Readiness must match the selected backend, and reports/finalization preserve
-its identity. This is separate from setting `dlr_enabled=false`; startup `disabled`
-handling is not a workflow option. See the
+**DLR disabled means no receipt request or callback.** It does not change the
+selected standalone provider correlation backend. Generated configurations use
+PostgreSQL by default and record `dlrStorage` alongside the separate `dlrRequested`
+flag. For `dlr_storage=file` or `dlr_storage=memory` AWS runs, the deployment node
+selects the requested backend without provisioning PostgreSQL. File stores live in
+the run's `outbound/` directory. Readiness and reports use the selected backend.
+See the
 [workflow guide](../workflow/README.md#sendium-build-and-runtime-details).
 
 The provider worker gets the exact workload TPS, one transceiver, explicit
@@ -358,12 +355,10 @@ Adapter cases send two warm-up messages and three measurement messages. Packaged
 CLI cases exercise fixed-rate phases with two warm-up and four measurement
 messages. Assertions verify admission, provider completion, receipt forwarding when requested, zero
 accounting violations/harness diagnostics, and exclusion of warm-up messages
-from measurement counts. Storage metrics must show provider acceptance,
-resolution, and successful downstream completion for all five DLR-enabled
-adapter messages (six for CLI cases), with no storage errors and no remaining
-message/correlation rows.
-DLR-disabled cases keep PostgreSQL available but require no tracking writes or
-generated/forwarded receipts.
+from measurement counts. DLR-enabled cases check client-return metrics and confirm
+that terminal receipts consume their rows in `sendium_outbound.provider_correlation`.
+DLR-disabled cases keep PostgreSQL available but expect no correlations or
+forwarded receipts.
 
 These are bounded functional checks with short fixed-rate phases, not capacity
 findings or throughput gates. AWS execution and remote resource collection

@@ -1,5 +1,9 @@
 # Filesystem Outbound Storage: Architecture and Operations
 
+> Historical reference for the superseded Pending/Selected/Routed spool.
+> Its deployment examples apply to older releases only. See
+> [Standalone Outbound Storage](14-outbound-storage.md) for the current pipeline.
+
 [Documentation map](DocumentationMap.md) · [Outbound lifecycle](14-outbound-storage.md) · [Source schema](15-pending-record-schema.md)
 
 ## What this profile guarantees

@@ -106,6 +106,9 @@ assert_contains 'postgres-data:/var/lib/postgresql/data' "$local_dir/compose.yml
 assert_contains 'postgres-data:' "$local_dir/compose.yml"
 assert_not_contains 'outSms.instance.upstream' "$local_dir/conf/smsg.properties"
 assert_not_contains 'upstream::default:' "$local_dir/conf/routingTable.conf"
+assert_contains 'correlate:workKind:equals:raw_provider_dlr' "$local_dir/conf/routingTable.conf"
+assert_contains 'dlrforward:workKind:equals:client_dlr' "$local_dir/conf/routingTable.conf"
+assert_contains 'SENDIUM_MESSAGE_PROVIDER_CORRELATION_BACKEND: postgresql' "$local_dir/compose.yml"
 assert_equals 600 "$(file_mode "$local_dir/.sendium.env")" ".sendium.env mode"
 assert_equals 600 "$(file_mode "$local_dir/conf/credentials.yml")" "credentials.yml mode"
 

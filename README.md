@@ -75,7 +75,7 @@ It asks you to choose one upstream option:
 2. **Existing SMPP provider:** Enter your provider host, port, credentials, and TLS choice. Quick Start uses a transceiver connection.
 3. **Local setup only:** Starts Sendium's local HTTP and SMPP interfaces without an outbound provider. You can explore the API, but messages cannot be delivered until an upstream route is configured.
 
-HTTP and SMPP ports are bound to `127.0.0.1` by default. Use the [Docker deployment guide](docs/02-docker-deployment.md) for generated-file details, manual setup, native images, and non-local deployments. Review [DLR persistence](docs/13-dlr-persistence.md) before changing database backends or volume handling.
+HTTP and SMPP ports are bound to `127.0.0.1` by default. Use the [Docker deployment guide](docs/02-docker-deployment.md) for generated-file details, manual setup, native images, and non-local deployments. Review [Standalone Outbound Storage](docs/14-outbound-storage.md) before changing storage backends or volume handling.
 
 See [One HTTP Client, One SMPP Provider](docs/01-architecture.md#one-http-client-one-smpp-provider) for a diagram showing which configuration file handles the client API key, routing rule, and upstream SMPP bind credentials.
 

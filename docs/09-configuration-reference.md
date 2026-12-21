@@ -61,13 +61,10 @@ pause, thread count and filter controls remain available. Outcome and receipt
 settings are snapshotted per submission, so later edits do not change an in-flight
 handoff retry.
 
-Use the normal HTTP callback or SMPP receipt-request options and enable Sendium
-DLR persistence as described in [DLR persistence](13-dlr-persistence.md). Both
-PostgreSQL and file storage use the same simulator path. The simulator first waits
-for correlation acceptance, then resolves the synthetic result. Failed handoffs
-retain pending SMS ownership and retry without counting another simulated send;
-once the DLR state is committed, the DLR backend owns callback retries or receipts
-for disconnected SMPP clients. Crash recovery remains at least once, not exactly once.
+Use the normal HTTP callback or SMPP receipt-request options and configure the
+[standalone forwarder and routing rules](05-routing-engine.md). The simulator enqueues
+an enriched client DLR directly in Accepted; it does not need a provider correlation
+or legacy DLR persistence. The forwarder handles [HTTP retries and unbound SMPP clients](13-dlr-persistence.md#standalone-accepted-flow).
 
 There is no configurable receipt delay or random outcome. One simulated request
 represents one logical routed SMS; long-message SMPP segmentation is not modeled.
@@ -98,57 +95,23 @@ settings in `smsg.properties`.
 
 | Property | Environment variable | Default |
 | :--- | :--- | :--- |
-| `sendium.message.pending.backend` | `SENDIUM_MESSAGE_PENDING_BACKEND` | `memory` |
-| `sendium.message.pending.path` | `SENDIUM_MESSAGE_PENDING_PATH` | None; required for `file` pending |
-| `sendium.message.router-queue.backend` | `SENDIUM_MESSAGE_ROUTER_QUEUE_BACKEND` | `memory` |
-| `sendium.message.routed-work.backend` | `SENDIUM_MESSAGE_ROUTED_WORK_BACKEND` | `memory` |
-| `sendium.message.pending.capacity` | `SENDIUM_MESSAGE_PENDING_CAPACITY` | `10000` |
-| `sendium.message.router-queue.capacity` | `SENDIUM_MESSAGE_ROUTER_QUEUE_CAPACITY` | `1000` |
-| `sendium.message.selection-batch-size` | `SENDIUM_MESSAGE_SELECTION_BATCH_SIZE` | `100` |
+| `sendium.message.accepted.backend` | `SENDIUM_MESSAGE_ACCEPTED_BACKEND` | `memory` |
+| `sendium.message.provider-correlation.backend` | `SENDIUM_MESSAGE_PROVIDER_CORRELATION_BACKEND` | `memory` |
+| `sendium.message.file.path` | `SENDIUM_MESSAGE_FILE_PATH` | Required for file storage |
+| `sendium.message.postgresql.enabled` | `SENDIUM_MESSAGE_POSTGRESQL_ENABLED` | `false` |
+| `sendium.message.accepted.capacity` | `SENDIUM_MESSAGE_ACCEPTED_CAPACITY` | `10000` for memory |
+| `sendium.message.accepted.poll-batch-size` | `SENDIUM_MESSAGE_ACCEPTED_POLL_BATCH_SIZE` | `500` |
 
-**`memory/memory/memory`**, **`file/memory/memory`**, **`file/file/memory`**, **`file/memory/file`** and **`file/file/file`** are selectable. Missing backend settings default to `memory`;
-explicitly empty, unknown, or unsupported values fail startup. Values are case-sensitive. Requests
-such as a file selected/routed backend with memory pending, or any PostgreSQL outbound combination fail
-with an error naming the supported profiles and configuration keys. There is no
-fallback to a less durable backend.
-
-Validation runs before Sendium's file-watcher and router/worker startup observers. The validated
-profile is retained for the process lifetime. Startup logs the effective profile and its durability limits.
-Memory pending is non-durable: accepted messages and in-flight work can be lost on restart. The current
-standalone pipeline binds HTTP/SMPP to one shared coordinator and executes bounded selection, routing,
-lifecycle-aware provider submission (SMPP clients or the simulator), retries and terminal handoffs. All capacity/batch settings must be positive.
-
-For `file` pending, set `sendium.message.pending.path` explicitly to a writable local spool directory.
-Only one process may own it. Startup validates and reconstructs retained sources before admission;
-unsafe storage fails closed. Retain the directory across process/container restarts. With memory routed,
-routing repeats after restart; memory selected also repeats selection. With file selected, committed
-selections (including identities, full source membership and selected payloads) restore without reselection.
-With file routed, committed assignments restore their payload and destination without selection/routing
-again, regardless of selected backend. Required DLR handoffs must succeed before accepted/selected cleanup.
-Power-loss durability and exactly-once delivery are not guaranteed.
-Drain the spool or preserve it for later file-profile recovery before switching to memory or rolling back;
-changing the selector does not migrate retained messages. Opening a spool with outstanding selected files
-under a memory selected backend, or outstanding routed files under memory routed, is rejected without fallback.
-Preserve a compatible binary and the entire spool
-if it cannot be drained; see the [rollback procedure](16-filesystem-pending-storage.md#rollback-or-switching-back-to-memory).
-
-Pending capacity counts retained accepted sources (including held multipart parts); router capacity
-counts the runtime window of queued plus taken unassigned selections. File-selected recovery keeps
-excess records on disk when capacity is lowered; it does not discard them or load the whole backlog.
-Routed capacity equals pending source capacity, so
-normal source-retaining operation does not introduce a smaller destination-record bound. Partial terminal
-cleanup may still occupy routed slots after sources are removed; such cleanup failures require retry.
-Selection and each destination take loop process at most the configured batch size per poll.
-For file routed storage, that batch size also bounds queued plus taken runtime payloads per requested
-destination; unopened destinations remain on disk. Reduced capacities do not discard recovered work.
+Set a worker's backend in `smsg.properties` with `outSms.instance.<name>.queue.backend`.
+Valid backend values are `memory`, `file`, and `postgresql`. Batch sizes and memory capacity
+must be positive. See [Standalone Outbound Storage](14-outbound-storage.md) for datasource settings
+and persistence behavior.
 See [Outbound Message Storage](14-outbound-storage.md).
 
-The producer and startup observer live only in `sendium-app`. Embedding `sendium-core` does not
-activate this validation, configure an outbound coordinator, or enforce the standalone profile list.
-Embedding applications own their assembly. Outbound message selectors do not change the independently
-configured DLR subsystem below.
+The Accepted lifecycle is assembled in `sendium-app`. Embedding `sendium-core` leaves
+queue and router assembly to the embedding application.
 
-## PostgreSQL Receipt Snapshot Metrics
+## Legacy Managed DLR Receipt Snapshot Metrics
 
 | Property | Environment variable | Default |
 | :--- | :--- | :--- |
@@ -157,16 +120,19 @@ configured DLR subsystem below.
 | `sendium.metrics.storage.timeout` | `SENDIUM_METRICS_STORAGE_TIMEOUT` | `2s` |
 | `sendium.metrics.storage.max-rows` | `SENDIUM_METRICS_STORAGE_MAX_ROWS` | `100000` |
 
-The single `enabled` switch defaults to `true` and controls only receipt snapshot reads from the selected DLR backend (PostgreSQL or file). Set it to `false` and restart to stop those reads. The standalone memory Pending/Selected/Routed gauges are always bound; admission/provider/receipt event counters, storage operations and normal processing are unchanged. Receipt collection only exists when the DLR persistence subsystem is configured. It reads at most `max-rows + 1` statuses and publishes complete counts only within the budget; disabled, failed, over-budget, uninitialized or stale snapshots are NaN, not zero.
+The single `enabled` switch defaults to `true` and controls only receipt snapshot reads from the managed DLR backend (PostgreSQL or file). Set it to `false` and restart to stop those reads. Admission and provider event counters and normal processing are unchanged. Receipt collection only exists when the managed DLR persistence subsystem is configured. It reads at most `max-rows + 1` statuses and publishes complete counts only within the budget; disabled, failed, over-budget, uninitialized or stale snapshots are NaN, not zero.
 
 Interval must be at least 1 second, query timeout a positive whole-second duration and row budget between 1 and 2147483646. These settings require restart. For PostgreSQL, timeout applies to the JDBC statement; connection acquisition retains the existing shared datasource limit (5 seconds by default). For file storage, it is an elapsed deadline that interrupts the snapshot query. No overlapping collection runs or scrape-triggered SQL are used. Memory occupancy stays live rather than following the refresh interval. See [Monitoring And Observability](08-monitoring-observability.md#storage-collection-controls-and-availability) for availability signals, cost limitations and shared-store deployment guidance.
 
-## DLR Storage Environment Variables
+## Legacy DLR Storage Environment Variables
+
+These settings configure the [deprecated Sendium-managed DLR subsystem](13-dlr-persistence.md#legacy-dlr-storage-reference).
+For standalone queues and provider correlation, use the [outbound settings above](#outbound-message-storage-profile).
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `SENDIUM_DLR_STORAGE_BACKEND` | `postgresql` | Startup-only DLR backend: `postgresql` or `file`. Other values fail startup. |
-| `SENDIUM_DLR_STORAGE_FILE_PATH` | None | Required for `file`: a local directory exclusively owned by one Sendium process, separate from the pending SMS path. |
+| `SENDIUM_DLR_STORAGE_BACKEND` | `postgresql` | Startup-only legacy backend: `postgresql`, `file`, `memory` or `disabled`. |
+| `SENDIUM_DLR_STORAGE_FILE_PATH` | None | Required for `file`: a local directory exclusively owned by one Sendium process. |
 | `SENDIUM_DLR_STORAGE_FILE_FAILED_RETENTION` | `7D` | File backend: positive retention of finally failed deliveries, measured from the failure. |
 | `SENDIUM_DLR_POSTGRESQL_JDBC_URL` | Empty | PostgreSQL JDBC URL. |
 | `SENDIUM_DLR_POSTGRESQL_USERNAME` | Empty | PostgreSQL role name when required by the database authentication method. |
@@ -179,13 +145,17 @@ Interval must be at least 1 second, query timeout a positive whole-second durati
 | `SENDIUM_DLR_BATCH_MAX_DELAY` | `500ms` | Positive maximum batch collection wait; full batches flush earlier. Database/backlog waiting is additional. |
 | `SENDIUM_DLR_BATCH_QUEUE_CAPACITY` | `10000` | Positive bound on provider events queued, persisting or completing per process. |
 
-PostgreSQL is the default DLR persistence backend, and startup is fail-closed. Startup requires a valid datasource URL and any username, password, certificates, or tokens required by the database authentication method; a bare launch fails rather than falling back to local or in-memory storage. Selecting `file` leaves the PostgreSQL datasource and migration inactive and requires only the file path. File storage is limited to one process and has documented corruption limits; PostgreSQL is recommended for critical or high-volume DLR production. See [DLR Persistence](13-dlr-persistence.md) for the complete durability contract.
+When the legacy subsystem is enabled, its backend defaults to PostgreSQL and requires a valid
+datasource and authentication configuration at startup. There is no automatic fallback.
+See the [legacy storage reference](13-dlr-persistence.md#legacy-dlr-storage-reference) for durability and backend details.
 
 ### Core Embedding
 
-`sendium.dlr.persistence.enabled` is a build-time setting. The `sendium-core` module leaves it undefined, which means disabled; the standalone `sendium-app` sets it to `true`.
+`sendium.dlr.persistence.enabled` is a build-time setting for the legacy subsystem. `sendium-core`
+leaves it undefined (disabled), and standalone `sendium-app` sets it to `false` by default.
 
-When disabled, Sendium does not create its DLR services, PostgreSQL datasource, Flyway migration, or storage readiness check. Submissions are still accepted and routed, but no gateway DLR state is stored and Sendium emits no delivery receipts of its own. An application that embeds `sendium-core` must declare the property as `true` before Quarkus augmentation to opt into the complete DLR subsystem, then provide the PostgreSQL settings above or select the file backend. The claim duration is configured with `sendium.dlr.delivery-claim-duration`. Enabled persistence is fail-closed at startup, but HTTP and downstream SMPP ingress remain database-independent at runtime. If PostgreSQL is unavailable when an upstream provider outcome arrives, the outbound message is not resubmitted and its later receipt may be unresolvable.
+Disabling it does not disable standalone receipts. Embedded applications that need legacy managed
+DLR storage must opt in before Quarkus augmentation, or supply their own tracker and storage.
 
 ## Logs
 

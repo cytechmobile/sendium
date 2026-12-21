@@ -51,105 +51,40 @@ The runtime is split into two Maven modules:
 | `sendium-app` | Runnable Quarkus application, Docker image entry point, application properties, and packaging. |
 | `sendium-core` | Gateway implementation: HTTP API, SMPP server/client workers, routing, queues, DLR tracking, configuration support, and webhook forwarding. |
 
-## Runtime Components
+## Standalone Accepted Pipeline
 
-```mermaid
-flowchart LR
-    apps["Internal applications<br/>CRMs, websites, IoT"]
-    downstream[Downstream SMPP clients]
-    http["HTTP API<br/>Kannel-compatible /sendsms"]
-    smppServer["SMPP server workers<br/>smppserver instances"]
-    routerQueue["Router queue<br/>InMemoryQueueProvider"]
-    router["Routing manager<br/>StandardRoutingManager"]
-    workerManager["Worker manager<br/>StandardOutgoingWorkerHandler"]
-    workerQueues[Worker queues]
-    smppClients["SMPP client workers<br/>smppclient instances"]
-    carriers["Upstream SMSCs<br/>carriers or SMPP providers"]
-    dlrStore["DLR storage<br/>PostgreSQL or local file"]
-    webhooks["HTTP webhooks<br/>DLR and MO callbacks"]
-    config["Runtime config files<br/>credentials.yml<br/>smsg.properties<br/>routingTable.conf"]
+![Standalone SMS and delivery receipt flow: ingress enqueues work in Accepted, the router dispatches it to worker queues, and provider correlation links terminal receipts to the original SMS.](diagrams/sendium-accepted-pipeline.png)
 
-    apps --> http
-    downstream --> smppServer
-    http --> routerQueue
-    smppServer --> routerQueue
-    routerQueue --> router
-    router --> workerQueues
-    workerQueues --> smppClients
-    workerQueues --> smppServer
-    smppClients --> carriers
-    carriers --> smppClients
-    smppServer --> downstream
-    smppClients --> dlrStore
-    dlrStore --> webhooks
-    smppClients --> webhooks
-    config --> http
-    config --> smppServer
-    config --> workerManager
-    config --> router
-```
-
-## Message Flow
-
-Sendium uses a queue-based pipeline. Inbound protocols create `StandardMessage` instances and enqueue them into the router queue. Router threads evaluate `routingTable.conf` and enqueue the message into one or more selected worker queues. Worker threads then perform the protocol-specific delivery work.
-
-```mermaid
-flowchart TD
-    inbound[Inbound message]
-    normalize[Normalize to StandardMessage]
-    routerQueue[Router queue]
-    route[Evaluate routingTable.conf]
-    target{Target type}
-    table["Routing table<br/>continue evaluation"]
-    worker[Worker queue]
-    deliver[Deliver through worker]
-    retry[Retry or re-enqueue]
-    fail[Failed routing queue]
-
-    inbound --> normalize
-    normalize --> routerQueue
-    routerQueue --> route
-    route --> target
-    target -->|Table| table
-    table --> route
-    target -->|Worker| worker
-    worker --> deliver
-    deliver -->|temporary failure| retry
-    retry --> routerQueue
-    route -->|no route| retry
-    route -->|unexpected failure| fail
-```
+The diagram focuses on outbound SMS and delivery receipts (DLRs). The same Accepted queue and router also handle mobile-originated messages (MOs), which a separate `ForwardWorker` instance sends to HTTP callbacks. Standalone uses timed enqueue for handoffs; queues and the provider correlation map can select their storage backends independently. See [Standalone Outbound Storage](14-outbound-storage.md) for configuration and recovery behavior.
 
 ## HTTP Submission Flow
 
-The HTTP API exposes a Kannel-compatible `GET /sendsms` endpoint. `KannelResource` validates HTTP credentials from `credentials.yml`, decodes request parameters into a `StandardMessage`, attaches body-free callback metadata when `dlr-url` is present, and enqueues the message for routing. No PostgreSQL row is created at ingress.
+The [native JSON API and Kannel-compatible API](06-http-api.md) validate credentials and the submission, attach return metadata when a receipt is requested, and enqueue the message in Accepted. HTTP `202` acknowledges admission to the configured queue.
 
 ```mermaid
 sequenceDiagram
     participant Client as HTTP client
-    participant API as KannelResource
-    participant Creds as CredentialFileWatcher
-    participant DLR as DlrStorage
-    participant Queue as Router queue
-    participant Router as StandardRoutingManager
+    participant API as HTTP ingress
+    participant Queue as Accepted queue
+    participant Router as StandardOutboundDispatch
+    participant Destination as Worker queue
     participant Worker as SmppClientWorker
     participant SMSC as Upstream SMSC
 
-    Client->>API: GET /sendsms
-    API->>Creds: Validate HTTP credentials
+    Client->>API: Submit SMS
+    API->>API: Validate credentials and message
     API->>Queue: Enqueue StandardMessage
     API-->>Client: 202 Accepted with gateway UUID
-    Router->>Queue: Dequeue message
+    Router->>Queue: Remove accepted work
     Router->>Router: Match routing rules
-    Router->>Worker: Enqueue to selected worker
+    Router->>Destination: Enqueue routed message
+    Worker->>Destination: Dequeue message
     Worker->>SMSC: submit_sm
-    SMSC-->>Worker: submit_sm_resp(provider message ID)
-    Worker->>DLR: Atomically record provider acceptance and correlation
 ```
 
 ## SMPP Server Flow
 
-SMPP server workers accept binds from downstream SMPP clients. The server validates credentials, applies connection/window limits, converts submitted PDUs into internal messages, and puts them into the same router queue used by HTTP submissions.
+SMPP server workers validate credentials and connection limits, convert each submitted part into an internal message with its own gateway UUID, and enqueue it in Accepted with its original SMPP headers.
 
 ```mermaid
 sequenceDiagram
@@ -157,8 +92,8 @@ sequenceDiagram
     participant Server as SmppServerWorker
     participant Auth as BasicSmppAuthenticationProvider
     participant Submit as BasicSubmitSmProcessor
-    participant Queue as Router queue
-    participant Router as StandardRoutingManager
+    participant Queue as Accepted queue
+    participant Router as StandardOutboundDispatch
 
     Client->>Server: bind_transceiver / bind_transmitter
     Server->>Auth: Validate SMPP credentials
@@ -166,9 +101,9 @@ sequenceDiagram
     Client->>Server: submit_sm
     Server->>Submit: Validate and convert PDU
     Submit-->>Server: Valid submission event
-    Server-->>Client: Queue submit_sm_resp (gateway UUID)
     Server->>Queue: Enqueue StandardMessage
-    Router->>Queue: Dequeue and route message
+    Server-->>Client: submit_sm_resp (gateway UUID on success)
+    Router->>Queue: Remove accepted work and route it
 ```
 
 ## Routing And Workers
@@ -177,8 +112,9 @@ sequenceDiagram
 
 | Component | Responsibility |
 | :--- | :--- |
-| `InMemoryQueueProvider` | Provides the shared router queue and named worker queues. |
-| `StandardRoutingManager` | Consumes the router queue and evaluates routing rules from the default routing table. |
+| `StandaloneOutboundPipeline` | Schedules Accepted dispatch and manages its lifecycle. |
+| `StandardOutboundDispatch` | Removes work from Accepted and enqueues it for the selected worker. |
+| `StandardRoutingManager` | Evaluates routing rules from the default routing table. |
 | `StandardOutgoingWorkerHandler` | Starts, stops, and tracks configured worker instances. |
 | `AbstractOutWorker` | Base worker behavior: queue subscription, thread count, TPS limiting, retry actions, pause/suspend behavior, and filters. |
 | `SmppClientWorker` | Sends routed messages to upstream SMSCs through SMPP sessions. |
@@ -186,101 +122,67 @@ sequenceDiagram
 
 ## DLR Handling
 
-Outbound HTTP messages can include a Kannel-style `dlr-url`, while downstream SMPP submissions request receipts through `registered_delivery`. Ingress carries the body-free return metadata with the in-memory `StandardMessage` and creates no DLR storage row. After an upstream SMSC accepts `submit_sm`, the client worker atomically creates the `dlr_message` row and the exact `(provider name, provider message ID)` correlation. An upstream rejection creates a terminal pending-delivery row directly without a correlation. A successful response without a usable provider ID is accepted but cannot be tracked. The provider name defaults to the worker's full name; workers sharing an SMSC message-ID namespace can use the same `msg.hash.prefix`.
-
-Different providers can reuse the same message ID independently. Reusing the same pair within one provider moves the correlation to the newest gateway message and clears it from the previous owner. With PostgreSQL, acceptance and resolve transactions take a composite-key advisory lock and lock affected gateway rows in canonical UUID order, preventing crossed rebind and resolve deadlocks. The single-process file backend serializes every operation through one owned SQLite connection instead. Intermediate `ACCEPTD` and `ENROUTE` receipts are acknowledged without invoking the tracker or consuming correlation. The first terminal receipt records its exact state and error, consumes every correlation for the gateway message, and retains the HTTP/SMPP row as `PENDING`.
+On provider acceptance, the SMPP client worker records the source ID and return metadata in `ProviderCorrelationMap` if the message requested a receipt and the provider supplied a usable message ID. The key is `(provider name, provider message ID)`. The provider name defaults to the worker's full name; workers sharing an SMSC message-ID namespace can use the same `msg.hash.prefix`. A failed correlation write does not resend the SMS.
 
 ```mermaid
 sequenceDiagram
-    participant Ingress as HTTP/SMPP ingress
-    participant Router as Router queue
-    participant Worker as SmppClientWorker
     participant SMSC as Upstream SMSC
-    participant Tracker as StandardMessageTracker
-    participant Service as DlrService
-    participant Database as DLR storage (PostgreSQL or file)
-    participant HTTP as HTTP DLR dispatcher
-    participant App as Originating HTTP application
-    participant SMPPApp as Originating SMPP client
+    participant Worker as SmppClientWorker
+    participant Map as ProviderCorrelationMap
+    participant Accepted as Accepted queue
+    participant Router as Router
+    participant Correlator as DlrCorrelator
+    participant Forwarder as DLR ForwardWorker
+    participant Client as HTTP or SMPP client
 
-    alt HTTP ingress with dlr-url
-        Ingress->>Ingress: Attach HTTP return metadata
-        Ingress->>Router: Enqueue accepted message
-    else SMPP ingress requesting DLR
-        Ingress->>Ingress: Attach SMPP return metadata
-        Ingress-->>SMPPApp: Queue submit_sm_resp (gateway message ID)
-        Ingress->>Router: Enqueue accepted message
-    end
-    Router->>Worker: Route outbound message
-    Worker->>SMSC: submit_sm
-    alt Provider accepts with message ID
-        SMSC-->>Worker: submit_sm_resp success (provider message ID)
-        Worker->>Tracker: recordProviderAccepted
-        Tracker->>Service: Persist return metadata and provider pair
-        Service->>Database: Atomically upsert DLR row and correlation
-    else Provider rejects
-        SMSC-->>Worker: submit_sm_resp failure
-        Worker->>Tracker: recordProviderRejected
-        Tracker->>Service: Persist terminal pending delivery
-        Service->>Database: Upsert DLR row without correlation
-    else Provider accepts without message ID
-        SMSC-->>Worker: submit_sm_resp success
-        Worker->>Worker: Log and skip DLR tracking
-    end
-
-    SMSC->>Worker: deliver_sm delivery receipt
-    alt ACCEPTD or ENROUTE receipt
+    SMSC-->>Worker: submit_sm_resp success with provider message ID
+    Worker->>Map: Store source ID and return metadata
+    SMSC->>Worker: Terminal deliver_sm receipt
+    alt Accepted enqueue succeeds
+        Worker->>Accepted: Enqueue raw provider DLR
         Worker-->>SMSC: deliver_sm_resp (success)
-    else Terminal receipt
-        Worker->>Tracker: createAndEnqueueDLR
-        Tracker->>Service: resolveDlr(provider pair, exact state/error)
-        Service->>Database: Lock, resolve, consume correlations, retain pending delivery
-        Database-->>Service: Resolved message state
-        alt persistence succeeds
-            Worker-->>SMSC: deliver_sm_resp (success)
-        else persistence fails
-            Worker-->>SMSC: deliver_sm_resp (SYSERR)
+        Router->>Accepted: Remove raw provider DLR
+        Router->>Correlator: Dispatch via worker queue
+        Correlator->>Map: Find mapping by provider key
+        opt Mapping found
+            Correlator->>Accepted: Attempt to enqueue enriched DLR
+            Correlator->>Map: Conditionally remove matched mapping
         end
-    end
-
-    alt HTTP delivery channel
-        loop Poll durable due rows
-            HTTP->>Database: Start fenced attempt
-            HTTP->>App: HTTP GET callback
-            HTTP->>Database: Delete on success or persist retry/failure
+        opt Enriched DLR queued
+            Router->>Accepted: Remove enriched DLR
+            Router->>Forwarder: Dispatch via worker queue
+            Forwarder->>Client: HTTP callback or SMPP receipt
         end
-    else SMPP delivery channel
-        Tracker->>Router: Enqueue internal MSG_DLR
-        Router->>SMPPApp: deliver_sm receipt part(s)
-        SMPPApp-->>Router: deliver_sm_resp for every part
-        Router->>Database: Delete only after all responses succeed
+    else Accepted enqueue fails
+        Worker-->>SMSC: deliver_sm_resp (SYSERR)
     end
 ```
 
-HTTP and SMPP delivery are acknowledgement-driven and at-least-once. A crash after the receiver accepts a callback or response can cause the same receipt, including already acknowledged multipart SMPP parts, to be delivered again.
+Intermediate receipts are acknowledged without consuming correlation. An unmatched terminal receipt is dropped. A terminal provider submission rejection can enqueue a client DLR directly, without creating a correlation. HTTP retries return to Accepted; receipts for unbound SMPP clients are dropped. See [DLR handling and retry settings](13-dlr-persistence.md#standalone-accepted-flow).
 
 ## MO Handling
 
-Mobile-originated messages received from upstream SMPP providers are handled by the SMPP client worker. If the worker instance has an MO forwarding URL configured, `SmppClientWorker` forwards the MO through `ForwardMoService` using the configured forwarding format.
+`SmppClientWorker` captures the MO and its callback settings in an Accepted work item. The router dispatches it to a separate MO `ForwardWorker` instance.
 
 ```mermaid
 sequenceDiagram
     participant SMSC as Upstream SMSC
     participant Worker as SmppClientWorker
-    participant Config as smsg.properties
-    participant MOHook as ForwardMoService
+    participant Accepted as Accepted queue
+    participant Router as Router
+    participant MOHook as MO ForwardWorker
     participant App as MO webhook endpoint
 
     SMSC->>Worker: deliver_sm MO
-    Worker->>Worker: parseMoAndCreateResponse
-    Worker->>Config: Read forward.mo.url and forward.mo.format
+    Worker->>Accepted: Enqueue MO and callback settings
+    Worker-->>SMSC: deliver_sm_resp (SYSERR if enqueue fails)
+    Router->>Accepted: Remove MO
+    Router->>MOHook: Dispatch via worker queue
     alt forward.mo.url is configured
-        Worker->>MOHook: Forward MO context
         MOHook->>App: HTTP POST as JSON or FORM
     else no MO URL configured
-        Worker->>Worker: Skip HTTP forwarding
+        MOHook->>MOHook: Count and drop MO
     end
-    Worker-->>SMSC: deliver_sm_resp
 ```
 
 MO forwarding is configured per SMPP client worker instance in `smsg.properties`. The implementation lives in `sendium-core/src/main/java/gr/cytech/sendium/core/smpp/client/SmppClientWorker.java`, where `forward.mo.url`, `forward.mo.format`, and `parseMoAndCreateResponse` control the forwarding behavior.
@@ -304,9 +206,7 @@ Sendium expects runtime files in the configured `conf` directory.
 
 ## Persistence Boundaries
 
-Most runtime queues are in memory. DLR messages, provider correlations, and terminal HTTP/SMPP delivery state use the selected DLR backend: PostgreSQL by default, or a local SQLite file for a single instance. Sendium persists required state before HTTP routing and acceptance, while downstream SMPP submissions receive a generated UUID before persistence and are routed only after persistence succeeds. Queued and in-flight messages remain process-local.
-
-Neither DLR backend makes multipart assembly or router and worker queues durable; the separately selected [outbound storage profile](14-outbound-storage.md) governs those. See [DLR Persistence](13-dlr-persistence.md) for retention, restart guarantees, and the remaining crash windows.
+Accepted, each worker queue, and the provider correlation map default to memory and can independently use SQLite files or PostgreSQL. Persistent queues keep work that has not been dequeued. Reads are destructive: a crash or a failed handoff after a read can lose in-flight work. The queue handoffs and correlation changes are separate operations. See [Standalone Outbound Storage](14-outbound-storage.md) for retention and recovery boundaries.
 
 ## Related Documentation
 
@@ -316,4 +216,4 @@ Neither DLR backend makes multipart assembly or router and worker queues durable
 * [Routing Engine](05-routing-engine.md)
 * [Webhooks](07-webhooks.md)
 * [Docker Deployment](02-docker-deployment.md)
-* [DLR Persistence](13-dlr-persistence.md)
+* [Standalone DLR Forwarding](13-dlr-persistence.md#standalone-accepted-flow)

@@ -6,11 +6,8 @@ import gr.cytech.sendium.conf.SendiumConfigurationHandler;
 import gr.cytech.sendium.core.AccountSubmissionMetrics;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.outbound.OutboundCoordinator;
-import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.queue.InMemoryQueueProvider;
 import gr.cytech.sendium.core.queue.Queue;
-import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import jakarta.annotation.security.PermitAll;
@@ -49,9 +46,6 @@ public class KannelResource {
 
     @Inject
     InMemoryQueueProvider queueProvider;
-
-    @Inject
-    Instance<OutboundCoordinator<StandardMessage>> outboundCoordinators;
 
     @Inject
     CredentialFileWatcher credentialFileWatcher;
@@ -253,21 +247,15 @@ public class KannelResource {
             if (msg.acked) {
                 msg.dlrReturnMetadata = DlrReturnMetadata.http(usr, msg.from, msg.to, dlrUrl, requestedMask);
             }
-            String acceptedMessageId;
             if (acceptedQueue != null) {
-                if (!acceptedQueue.offer(msg)) {
+                if (!acceptedQueue.enqueue(msg, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                     logger.warn("submitMessage|rejected|ingress:http|sourceId:{}|reason:acceptedQueueRejected",
                             MessageTrace.value(msg.serial));
                     return Response.status(Response.Status.SERVICE_UNAVAILABLE)
                             .entity("Temporal failure, try again later.").build();
                 }
-                acceptedMessageId = msg.serial;
-            } else if (outboundCoordinators.isUnsatisfied()) {
-                queueProvider.getRouterQueue().enqueue(msg);
-                acceptedMessageId = msg.serial;
             } else {
-                SourceId accepted = outboundCoordinators.get().accept(new SourceId(gatewayMessageId), msg);
-                acceptedMessageId = accepted.value().toString();
+                queueProvider.getRouterQueue().enqueue(msg);
             }
             if (MessageTrace.shouldLog(configurationHandler, MessageTrace.EVENT_ACCEPTED)) {
                 ApplicationLog.write(logger.atInfo(), "submitMessage", MessageTrace.Status.ACCEPTED,
@@ -275,17 +263,9 @@ public class KannelResource {
             }
 
             return Response.status(Response.Status.ACCEPTED)
-                    .entity(acceptedMessageId)
+                    .entity(msg.serial)
                     .build();
 
-        } catch (OutboundStorageException e) {
-            logger.warn("submitMessage|rejected|ingress:http|stage:{}|reason:{}", e.stage(), e.reason());
-            return switch (e.reason()) {
-                case CAPACITY_EXCEEDED, UNAVAILABLE, OWNERSHIP_CONFLICT -> Response.status(Response.Status.SERVICE_UNAVAILABLE)
-                        .entity("Temporal failure, try again later.").build();
-                case UNSUPPORTED -> Response.status(Response.Status.BAD_REQUEST).entity("Unsupported SMS submission").build();
-                case INVALID_TRANSITION -> Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity("Error processing SMS").build();
-            };
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             logger.error("submitMessage|error|ingress:http|reason:enqueue_interrupted", e);

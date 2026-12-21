@@ -12,14 +12,10 @@ import com.cloudhopper.smpp.type.Address;
 import com.google.common.util.concurrent.RateLimiter;
 import gr.cytech.sendium.conf.PropertyChangeListener;
 import gr.cytech.sendium.conf.SendiumConfigurationProvider;
-import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.queue.QueueProvider;
-import gr.cytech.sendium.core.outbound.OutboundWork.Destination;
-import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.storage.OutboundStorageException;
 import gr.cytech.sendium.core.worker.ClientDlr;
 import gr.cytech.sendium.core.worker.ClientMo;
 import gr.cytech.sendium.core.worker.DlrStorageException;
@@ -29,10 +25,6 @@ import gr.cytech.sendium.core.worker.ProviderCorrelationMap;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Key;
 import gr.cytech.sendium.core.worker.Tracker;
 import gr.cytech.sendium.external.WorkerResourceProvider;
-import gr.cytech.sendium.routing.StandardOutboundDispatch;
-import gr.cytech.sendium.routing.StandardRoutingManager;
-import gr.cytech.sendium.routing.RoutingLookupResult;
-import gr.cytech.sendium.routing.RoutingFileParser;
 import jakarta.enterprise.inject.Vetoed;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.ArcContainer;
@@ -40,21 +32,17 @@ import io.quarkus.arc.ManagedContext;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import utils.OutboundIngressFixture;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -154,6 +142,41 @@ class SmppClientWorkerTest {
     }
 
     @Test
+    void workerReturnsProviderRetryToAcceptedWithOriginalSourceId() throws Exception {
+        var queue = new Queue<StandardMessage>();
+        var accepted = new Queue<StandardMessage>();
+        var original = messageWithNetwork();
+        original.rtxCnt = 1;
+        String sourceId = UUID.randomUUID().toString();
+        original.serial = sourceId;
+        var retry = messageWithNetwork();
+        retry.serial = UUID.randomUUID().toString();
+        LegacyRateWorker worker = new LegacyRateWorker() {
+            @Override
+            public CompletionStage<Void> submitPrepared(StandardMessage message, Retry<StandardMessage> callback, boolean retryAttempt) {
+                assertThat(message).isSameAs(original);
+                assertThat(retryAttempt).isTrue();
+                keepOnRunning = false;
+                return callback.retry(retry, false);
+            }
+        };
+        queue.enqueue(original);
+        worker.useQueue(queue);
+        worker.setAcceptedQueue(accepted);
+        var container = mock(ArcContainer.class);
+        when(container.requestContext()).thenReturn(mock(ManagedContext.class));
+        try (var arc = mockStatic(Arc.class)) {
+            arc.when(Arc::container).thenReturn(container);
+            worker.new Worker(0).run();
+        }
+
+        assertThat(accepted.poll()).isSameAs(retry);
+        assertThat(retry.serial).isEqualTo(sourceId);
+        assertThat(accepted.isEmpty()).isTrue();
+        assertThat(queue.isEmpty()).isTrue();
+    }
+
+    @Test
     void legacyAndCoordinatedMessagesShareTheConfiguredWorkerRateLimit() throws Exception {
         var worker = new LegacyRateWorker();
         var limiter = mock(RateLimiter.class);
@@ -173,9 +196,9 @@ class SmppClientWorkerTest {
             worker.keepOnRunning = true;
 
             for (int i = 0; i < 2; i++) {
-                worker.submitPreparedCoordinated(messageWithNetwork(), (payload, policy) -> {
+                worker.submitPrepared(messageWithNetwork(), (payload, router) -> {
                     throw new AssertionError("Successful submission must not schedule a retry");
-                });
+                }, false);
             }
 
             // Verify shared gating directly: a real burst-permitting limiter cannot promise a fixed send interval.
@@ -188,382 +211,18 @@ class SmppClientWorkerTest {
     }
 
     @Test
-    void heldSourcesCopiedRouteRejectionMultipartReroutingAndHandoffRetryRemainOwnedThroughShutdown() throws Exception {
-        try (var fixture = new OutboundIngressFixture(2)) {
-            var first = new TestSmppClientWorker(new TestConfigurationProvider(Map.of(
-                    "status.retry.router", Integer.toString(SmppConstants.STATUS_INVDSTADR))), new Queue<>(), new CapturingTracker());
-            var second = spy(new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker()));
-            when(second.getFullName()).thenReturn("smppclient.second");
-            var routing = new LifecycleRouting(java.util.List.of(first, second));
-            routing.use("+" + first.getFullName() + "::default:");
-            try (var dispatch = new StandardOutboundDispatch(fixture.coordinator, routing)) {
-                var firstSource = new SourceId(UUID.randomUUID());
-                var secondSource = new SourceId(UUID.randomUUID());
-                var firstPart = messageWithNetwork();
-                firstPart.serial = firstSource.value().toString();
-                firstPart.body = "a".repeat(100);
-                var secondPart = messageWithNetwork();
-                secondPart.serial = secondSource.value().toString();
-                secondPart.body = "a".repeat(100);
-                fixture.coordinator.acceptHeld(firstSource, firstPart);
-                fixture.coordinator.acceptHeld(secondSource, secondPart);
-                assertThat(fixture.coordinator.selectToRouter(2)).isZero();
-                var prepared = messageWithNetwork();
-                prepared.serial = firstPart.serial;
-                prepared.body = firstPart.body + secondPart.body;
-                prepared.reassembledParts = new java.util.ArrayList<>(java.util.List.of(firstPart.serial, secondPart.serial));
-                fixture.coordinator.makeHeldReady(Set.of(firstSource, secondSource), prepared);
-                assertThat(fixture.coordinator.selectToRouter(2)).isEqualTo(1);
-                var selected = fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-                assertThatThrownBy(() -> dispatch.routeSelected(selected))
-                        .isInstanceOfSatisfying(OutboundStorageException.class, failure ->
-                                assertThat(failure.reason()).isEqualTo(OutboundStorageException.Reason.UNSUPPORTED));
-                assertThat(first.coordinatedRequests).isEmpty();
-                assertThat(dispatch.takeForProvider(first.getFullName(), Duration.ZERO)).isEmpty();
-
-                routing.use(first.getFullName() + "::default:");
-                var returned = fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-                assertThat(returned.id()).isEqualTo(selected.id());
-                dispatch.routeSelected(returned);
-                var parent = dispatch.takeForProvider(first.getFullName(), Duration.ZERO).orElseThrow();
-                var execution = dispatch.submitToProvider(parent, first);
-                first.awaitRequests(2);
-                routing.use(second.getFullName() + "::default:");
-                dispatch.beginShutdown();
-                assertThat(dispatch.awaitProviderDrain(Duration.ZERO)).isFalse();
-                respond(handler(first), first.coordinatedRequests.getFirst(), SmppConstants.STATUS_INVDSTADR);
-                second.awaitRequests(2);
-                assertThat(parent.destination()).isEqualTo(first.getFullName());
-                assertThat(execution.attempts()).extracting(StandardOutboundDispatch.AttemptSnapshot::destination)
-                        .containsExactly(first.getFullName(), second.getFullName());
-
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (execution.attempts().getLast().state() != StandardOutboundDispatch.AttemptState.AWAITING_COMPLETION
-                        && System.nanoTime() < deadline) {
-                    TimeUnit.MILLISECONDS.sleep(1);
-                }
-                assertThat(execution.attempts().getLast().state()).isEqualTo(StandardOutboundDispatch.AttemptState.AWAITING_COMPLETION);
-                second.failCoordinatedHandoff = true;
-                second.coordinatedRequests.forEach(request -> respond(handler(second), request, SmppConstants.STATUS_OK));
-                respond(handler(first), first.coordinatedRequests.getLast(), SmppConstants.STATUS_OK);
-                assertThat(execution.completion().toCompletableFuture()).isNotDone();
-                assertThat(dispatch.awaitProviderDrain(Duration.ZERO)).isFalse();
-                assertThat(fixture.pending.find(firstSource).orElseThrow().body).isEqualTo(firstPart.body);
-                assertThat(fixture.pending.find(secondSource)).isPresent();
-                assertThatThrownBy(dispatch::close).isInstanceOf(IllegalStateException.class);
-
-                second.failCoordinatedHandoff = false;
-                execution.retryPendingHandoffs();
-                execution.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
-                assertThat(dispatch.awaitProviderDrain(Duration.ofSeconds(1))).isTrue();
-                assertThat(fixture.pending.find(firstSource)).isEmpty();
-                assertThat(fixture.pending.find(secondSource)).isEmpty();
-                assertThat(first.coordinatedRequests).hasSize(2);
-                assertThat(second.coordinatedRequests).hasSize(2);
-                int handoffs = second.coordinatedHandoffs;
-                respond(handler(second), second.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
-                assertThat(second.coordinatedHandoffs).isEqualTo(handoffs);
-                assertThat(first.getRouterQueue().isEmpty()).isTrue();
-                assertThat(second.getRouterQueue().isEmpty()).isTrue();
-            }
-        }
-    }
-
-    @Test
-    void workerSlotAndRateGatePreventConcurrentPreparationAndEarlySending() throws Exception {
-        var scheduler = new ScheduledThreadPoolExecutor(2);
-        var rateGate = new CompletableFuture<Void>();
-        try (var fixture = new OutboundIngressFixture(2);
-             var dispatch = new StandardOutboundDispatch(fixture.coordinator, mock(StandardRoutingManager.class), scheduler)) {
-            var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
-            worker.rateGate = rateGate;
-            var executions = new java.util.ArrayList<StandardOutboundDispatch.ProviderExecution>();
-            for (int index = 0; index < 2; index++) {
-                var message = messageWithNetwork();
-                message.body = "hello";
-                fixture.coordinator.accept(new SourceId(UUID.randomUUID()), message);
-            }
-            fixture.coordinator.selectToRouter(2);
-            for (int index = 0; index < 2; index++) {
-                var selected = fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-                fixture.coordinator.recordToRouted(selected, new Destination<>(worker.getFullName(), selected.message()));
-                executions.add(dispatch.submitToProvider(
-                        fixture.coordinator.takeFromRouted(worker.getFullName(), Duration.ZERO).orElseThrow(), worker));
-            }
-            assertThat(worker.rateEntered.await(5, TimeUnit.SECONDS)).isTrue();
-            scheduler.submit(() -> { }).get(5, TimeUnit.SECONDS);
-            assertThat(worker.rateChecks).isEqualTo(1);
-            assertThat(worker.preparations).isZero();
-            assertThat(worker.coordinatedRequests).isEmpty();
-            rateGate.complete(null);
-            worker.awaitRequests(2);
-            worker.coordinatedRequests.forEach(request -> respond(handler(worker), request, SmppConstants.STATUS_OK));
-            for (var execution : executions) {
-                execution.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            }
-            assertThat(worker.rateChecks).isEqualTo(2);
-            assertThat(worker.preparations).isEqualTo(2);
-        } finally {
-            rateGate.complete(null);
-            scheduler.shutdownNow();
-        }
-    }
-
-    @Test
-    void busyWorkerDrainsItsFifoWithoutContentionTimersOrWaitingForProviderResponses() throws Exception {
-        var delayedTasks = new AtomicInteger();
-        var scheduler = new ScheduledThreadPoolExecutor(1) {
-            @Override
-            public ScheduledFuture<?> schedule(Runnable task, long delay, TimeUnit unit) {
-                if (delay > 0) {
-                    delayedTasks.incrementAndGet();
-                    return super.schedule(task, 1, TimeUnit.DAYS);
-                }
-                return super.schedule(task, delay, unit);
-            }
-        };
-        var rateGate = new CompletableFuture<Void>();
-        var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
-        worker.rateGate = rateGate;
-        int count = 256;
-        try (var fixture = new OutboundIngressFixture(count);
-             var dispatch = new StandardOutboundDispatch(fixture.coordinator, mock(StandardRoutingManager.class), scheduler)) {
-            var executions = new java.util.ArrayList<StandardOutboundDispatch.ProviderExecution>();
-            var messages = new java.util.ArrayList<String>();
-            for (int i = 0; i < count; i++) {
-                var message = messageWithNetwork();
-                message.body = "message-" + i;
-                messages.add(message.body);
-                fixture.coordinator.accept(new SourceId(UUID.randomUUID()), message);
-            }
-            fixture.coordinator.selectToRouter(count);
-            for (int i = 0; i < count; i++) {
-                var selected = fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-                fixture.coordinator.recordToRouted(selected, new Destination<>(worker.getFullName(), selected.message()));
-                executions.add(dispatch.submitToProvider(
-                        fixture.coordinator.takeFromRouted(worker.getFullName(), Duration.ZERO).orElseThrow(), worker));
-            }
-            assertThat(worker.rateEntered.await(5, TimeUnit.SECONDS)).isTrue();
-            scheduler.submit(() -> { }).get(5, TimeUnit.SECONDS);
-            assertThat(worker.rateChecks).isEqualTo(1);
-            assertThat(delayedTasks).hasValue(0);
-            dispatch.beginShutdown();
-            rateGate.complete(null);
-            worker.awaitRequests(count);
-            assertThat(worker.coordinatedRequests).extracting(request ->
-                    CharsetUtil.decode(request.getShortMessage(), CharsetUtil.NAME_GSM)).containsExactlyElementsOf(messages);
-            assertThat(delayedTasks).hasValue(0);
-            // Preparation slots are released before provider responses/handoffs, preserving the SMPP window.
-            assertThat(executions).allSatisfy(execution -> assertThat(execution.isCompletedSuccessfully()).isFalse());
-            worker.coordinatedRequests.forEach(request -> respond(handler(worker), request, SmppConstants.STATUS_OK));
-            assertThat(dispatch.awaitProviderDrain(Duration.ofSeconds(5))).isTrue();
-            assertThat(executions).allSatisfy(execution -> assertThat(execution.isCompletedSuccessfully()).isTrue());
-        } finally {
-            rateGate.complete(null);
-            scheduler.shutdownNow();
-        }
-    }
-
-    @Test
-    void pausedWorkerSharesOneWakeupAcrossItsBacklogAndResumesDuringDrain() throws Exception {
-        var wakeups = new java.util.concurrent.CopyOnWriteArrayList<Runnable>();
-        var scheduler = new ScheduledThreadPoolExecutor(1) {
-            @Override
-            public ScheduledFuture<?> schedule(Runnable task, long delay, TimeUnit unit) {
-                if (delay > 0) {
-                    wakeups.add(task);
-                    return super.schedule(task, 1, TimeUnit.DAYS);
-                }
-                return super.schedule(task, delay, unit);
-            }
-        };
-        var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
-        worker.testPaused = true;
-        try (var fixture = new OutboundIngressFixture(16);
-             var dispatch = new StandardOutboundDispatch(fixture.coordinator, mock(StandardRoutingManager.class), scheduler)) {
-            for (int i = 0; i < 16; i++) {
-                submitOwned(dispatch, fixture, worker);
-            }
-            scheduler.submit(() -> { }).get(5, TimeUnit.SECONDS);
-            assertThat(wakeups).hasSize(1);
-            assertThat(worker.preparations).isZero();
-            dispatch.beginShutdown();
-            worker.testPaused = false;
-            wakeups.getFirst().run();
-            worker.awaitRequests(16);
-            worker.coordinatedRequests.forEach(request -> respond(handler(worker), request, SmppConstants.STATUS_OK));
-            assertThat(dispatch.awaitProviderDrain(Duration.ofSeconds(5))).isTrue();
-            assertThat(wakeups).hasSize(1);
-        } finally {
-            scheduler.shutdownNow();
-        }
-    }
-
-    @Test
-    void blockedWorkerUsesItsConfiguredSlotsWithoutBlockingOtherDestinationsOrTimers() throws Exception {
-        var scheduler = new ScheduledThreadPoolExecutor(1);
-        var rateGate = new CompletableFuture<Void>();
-        var blocked = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
-        blocked.threadCount = 3;
-        blocked.rateGate = rateGate;
-        blocked.rateEntered = new CountDownLatch(3);
-        var healthy = spy(new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker()));
-        when(healthy.getFullName()).thenReturn("smppclient.healthy");
-        try (var fixture = new OutboundIngressFixture(5)) {
-            var dispatch = new StandardOutboundDispatch(fixture.coordinator, mock(StandardRoutingManager.class), scheduler);
-            var executions = new java.util.ArrayList<StandardOutboundDispatch.ProviderExecution>();
-            try {
-                for (int i = 0; i < 4; i++) {
-                    executions.add(submitOwned(dispatch, fixture, blocked));
-                }
-                assertThat(blocked.rateEntered.await(5, TimeUnit.SECONDS)).isTrue();
-                scheduler.submit(() -> { }).get(5, TimeUnit.SECONDS);
-                assertThat(blocked.rateChecks).isEqualTo(3);
-                assertThat(blocked.rateThreads).hasSize(3);
-                assertThat(blocked.coordinatedRequests).isEmpty();
-
-                var healthyExecution = submitOwned(dispatch, fixture, healthy);
-                healthy.awaitRequests(1);
-                respond(handler(healthy), healthy.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
-                healthyExecution.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
-                assertThat(blocked.rateChecks).isEqualTo(3);
-                executions.forEach(execution -> assertThat(execution.completion().toCompletableFuture()).isNotDone());
-
-                dispatch.beginShutdown();
-                assertThat(dispatch.awaitProviderDrain(Duration.ZERO)).isFalse();
-                assertThatThrownBy(dispatch::close).isInstanceOf(IllegalStateException.class);
-                rateGate.complete(null);
-                blocked.awaitRequests(4);
-                blocked.coordinatedRequests.forEach(request -> respond(handler(blocked), request, SmppConstants.STATUS_OK));
-                for (var execution : executions) {
-                    execution.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
-                }
-                assertThat(blocked.rateChecks).isEqualTo(4);
-                assertThat(dispatch.awaitProviderDrain(Duration.ofSeconds(1))).isTrue();
-            } finally {
-                rateGate.complete(null);
-                dispatch.close();
-            }
-            for (Thread thread : blocked.rateThreads) {
-                thread.join(Duration.ofSeconds(5));
-                assertThat(thread.isAlive()).isFalse();
-            }
-            for (Thread thread : healthy.rateThreads) {
-                thread.join(Duration.ofSeconds(5));
-                assertThat(thread.isAlive()).isFalse();
-            }
-            assertThat(scheduler.isShutdown()).isFalse();
-        } finally {
-            rateGate.complete(null);
-            scheduler.shutdownNow();
-        }
-    }
-
-    @Test
-    void transitionMaintenanceRetiresStoppedWorkerPoolAndReplacementUsesItsOwnPool() throws Exception {
-        var stopped = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
-        var replacement = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
-        try (var fixture = new OutboundIngressFixture(1);
-             var dispatch = new StandardOutboundDispatch(fixture.coordinator, mock(StandardRoutingManager.class))) {
-            var first = submitOwned(dispatch, fixture, stopped);
-            stopped.awaitRequests(1);
-            respond(handler(stopped), stopped.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
-            first.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
-
-            stopped.keepOnRunning = false;
-            dispatch.retryRoutingTransitions();
-            for (Thread thread : stopped.rateThreads) {
-                thread.join(Duration.ofSeconds(5));
-                assertThat(thread.isAlive()).isFalse();
-            }
-
-            var second = submitOwned(dispatch, fixture, replacement);
-            replacement.awaitRequests(1);
-            respond(handler(replacement), replacement.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
-            second.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            assertThat(stopped.coordinatedRequests).hasSize(1);
-            assertThat(replacement.rateThreads).doesNotContainAnyElementsOf(stopped.rateThreads);
-        }
-        for (Thread thread : replacement.rateThreads) {
-            thread.join(Duration.ofSeconds(5));
-            assertThat(thread.isAlive()).isFalse();
-        }
-    }
-
-    private static StandardOutboundDispatch.ProviderExecution submitOwned(StandardOutboundDispatch dispatch,
-            OutboundIngressFixture fixture, TestSmppClientWorker worker) throws Exception {
-        var message = messageWithNetwork();
-        message.body = "hello";
-        fixture.coordinator.accept(new SourceId(UUID.randomUUID()), message);
-        fixture.coordinator.selectToRouter(1);
-        var selected = fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-        fixture.coordinator.recordToRouted(selected, new Destination<>(worker.getFullName(), selected.message()));
-        return dispatch.submitToProvider(
-                fixture.coordinator.takeFromRouted(worker.getFullName(), Duration.ZERO).orElseThrow(), worker);
-    }
-
-    @Test
-    void failedRetryLookupCanResumeWithoutLosingParentOrRepeatingOriginalSubmission() throws Exception {
-        var scheduler = new ScheduledThreadPoolExecutor(1);
-        try (var fixture = new OutboundIngressFixture(1)) {
-            var worker = new TestSmppClientWorker(new TestConfigurationProvider(Map.of(
-                    "status.retry.router", Integer.toString(SmppConstants.STATUS_INVDSTADR))), new Queue<>(), new CapturingTracker());
-            var routing = mock(StandardRoutingManager.class);
-            var lookupTried = new CountDownLatch(1);
-            when(routing.lookupForLifecycle(org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> {
-                lookupTried.countDown();
-                throw new IllegalStateException("routing temporarily unavailable");
-            });
-            try (var dispatch = new StandardOutboundDispatch(fixture.coordinator, routing, scheduler)) {
-                var message = messageWithNetwork();
-                message.body = "hello";
-                SourceId source = new SourceId(UUID.randomUUID());
-                fixture.coordinator.accept(source, message);
-                fixture.coordinator.selectToRouter(1);
-                var selected = fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-                fixture.coordinator.recordToRouted(selected, new Destination<>(worker.getFullName(), selected.message()));
-                var work = fixture.coordinator.takeFromRouted(worker.getFullName(), Duration.ZERO).orElseThrow();
-                var execution = dispatch.submitToProvider(work, worker);
-                worker.awaitRequests(1);
-                dispatch.beginShutdown();
-                assertThat(dispatch.awaitProviderDrain(Duration.ZERO)).isFalse();
-                assertThatThrownBy(() -> dispatch.submitToProvider(work, worker)).isInstanceOf(IllegalStateException.class);
-                respond(handler(worker), worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_INVDSTADR);
-                assertThat(lookupTried.await(5, TimeUnit.SECONDS)).isTrue();
-                scheduler.submit(() -> { }).get(5, TimeUnit.SECONDS);
-                assertThat(execution.attempts().getLast().state()).isEqualTo(StandardOutboundDispatch.AttemptState.FAILED);
-                assertThat(execution.attempts().getLast().failure()).isInstanceOf(IllegalStateException.class);
-                assertThat(execution.completion().toCompletableFuture()).isNotDone();
-                assertThat(fixture.pending.find(source)).isPresent();
-                org.mockito.Mockito.doReturn(new RoutingLookupResult(java.util.List.of(worker), true))
-                        .when(routing).lookupForLifecycle(org.mockito.ArgumentMatchers.any());
-                execution.retryPendingHandoffs();
-                worker.awaitRequests(2);
-                respond(handler(worker), worker.coordinatedRequests.getLast(), SmppConstants.STATUS_OK);
-                execution.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
-                assertThat(dispatch.awaitProviderDrain(Duration.ofSeconds(1))).isTrue();
-                assertThat(worker.coordinatedRequests).hasSize(2);
-                assertThat(fixture.pending.find(source)).isEmpty();
-            }
-            assertThat(scheduler.isShutdown()).isFalse();
-        } finally {
-            scheduler.shutdownNow();
-        }
-    }
-
-    @Test
     void preparedSubmissionMapsCharactersBeforeProviderRequestGeneration() throws Exception {
         var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
         worker.mapCharacters = true;
         var message = messageWithNetwork();
         message.body = "aaa";
-        var submission = worker.submitPreparedCoordinated(message, (payload, policy) -> {
+        var completion = worker.submitPrepared(message, (payload, router) -> {
             throw new AssertionError("No retry expected");
-        });
+        }, false);
         assertThat(CharsetUtil.decode(worker.coordinatedRequests.getFirst().getShortMessage(), CharsetUtil.NAME_GSM))
                 .isEqualTo("bbb");
         respond(handler(worker), worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
-        submission.completion().toCompletableFuture().join();
+        completion.toCompletableFuture().join();
     }
 
     @Test
@@ -571,10 +230,10 @@ class SmppClientWorkerTest {
         var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
         worker.bindProviderMetrics(providerMetrics);
         worker.preparationStatus = gr.cytech.sendium.external.filter.FilterStatusCodes.DROP;
-        var submission = worker.submitPreparedCoordinated(messageWithNetwork(), (payload, policy) -> {
+        var completion = worker.submitPrepared(messageWithNetwork(), (payload, router) -> {
             throw new AssertionError("Dropped message must not retry");
-        });
-        submission.completion().toCompletableFuture().join();
+        }, false);
+        completion.toCompletableFuture().join();
         assertThat(worker.coordinatedRequests).isEmpty();
         assertThat(worker.coordinatedHandoffs).isZero();
         assertThat(metricRegistry.getMeters()).isEmpty();
@@ -587,85 +246,16 @@ class SmppClientWorkerTest {
         var replacement = new CompletableFuture<Void>();
         var retried = new java.util.ArrayList<StandardMessage>();
         var original = messageWithNetwork();
-        var submission = worker.submitPreparedCoordinated(original, (payload, policy) -> {
-            assertThat(policy).isEqualTo(SmppClientWorker.NackHandlePolicy.RETRY_WORKER);
+        var completion = worker.submitPrepared(original, (payload, router) -> {
+            assertThat(router).isFalse();
             retried.add(payload);
             return replacement;
-        });
+        }, false);
         assertThat(retried).containsExactly(original);
         assertThat(worker.coordinatedRequests).isEmpty();
-        assertThat(submission.completion().toCompletableFuture()).isNotDone();
+        assertThat(completion.toCompletableFuture()).isNotDone();
         replacement.complete(null);
-        submission.completion().toCompletableFuture().join();
-    }
-
-    @Test
-    void routerRetryTracksAnotherProviderWhileOriginalMultipartRequestIsOutstanding() throws Exception {
-        try (var fixture = new OutboundIngressFixture(1)) {
-            var first = new TestSmppClientWorker(new TestConfigurationProvider(Map.of(
-                    "status.retry.router", Integer.toString(SmppConstants.STATUS_INVDSTADR))), new Queue<>(), new CapturingTracker());
-            var second = spy(new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker()));
-            when(second.getFullName()).thenReturn("smppclient.second");
-            var routing = mock(StandardRoutingManager.class);
-            when(routing.lookupForLifecycle(org.mockito.ArgumentMatchers.any())).thenReturn(
-                    new RoutingLookupResult(java.util.List.of(second), true));
-            try (var retryDispatch = new StandardOutboundDispatch(fixture.coordinator, routing)) {
-                SourceId source = new SourceId(UUID.randomUUID());
-                var message = messageWithNetwork();
-                message.body = "a".repeat(200);
-                fixture.coordinator.accept(source, message);
-                fixture.coordinator.selectToRouter(1);
-                var selected = fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-                fixture.coordinator.recordToRouted(selected, new Destination<>(first.getFullName(), selected.message()));
-                var parent = fixture.coordinator.takeFromRouted(first.getFullName(), Duration.ZERO).orElseThrow();
-                var execution = retryDispatch.submitToProvider(parent, first);
-                first.awaitRequests(2);
-                respond(handler(first), first.coordinatedRequests.getFirst(), SmppConstants.STATUS_INVDSTADR);
-                second.awaitRequests(2);
-                assertThat(parent.destination()).isEqualTo(first.getFullName());
-                assertThat(execution.attempts()).extracting(StandardOutboundDispatch.AttemptSnapshot::destination)
-                        .containsExactly(first.getFullName(), second.getFullName());
-                second.coordinatedRequests.forEach(request -> respond(handler(second), request, SmppConstants.STATUS_OK));
-                assertThat(execution.completion().toCompletableFuture()).isNotDone();
-                assertThat(fixture.pending.find(source)).isPresent();
-                respond(handler(first), first.coordinatedRequests.getLast(), SmppConstants.STATUS_OK);
-                execution.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
-                assertThat(fixture.pending.find(source)).isEmpty();
-                assertThat(first.preparations).isEqualTo(1);
-                assertThat(second.preparations).isEqualTo(1);
-                assertThat(first.rateChecks).isEqualTo(1);
-                assertThat(second.rateChecks).isEqualTo(1);
-                assertThat(first.getRouterQueue().isEmpty()).isTrue();
-                assertThat(second.getRouterQueue().isEmpty()).isTrue();
-            }
-        }
-    }
-
-    @Test
-    void pausedAttemptWaitsWithoutSendingAndPreparesAfterResume() throws Exception {
-        try (var fixture = new OutboundIngressFixture(1);
-             var dispatch = new StandardOutboundDispatch(fixture.coordinator, mock(StandardRoutingManager.class))) {
-            var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
-            worker.testPaused = true;
-            SourceId source = new SourceId(UUID.randomUUID());
-            fixture.coordinator.accept(source, messageWithNetwork());
-            fixture.coordinator.selectToRouter(1);
-            var selected = fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-            selected.message().body = "hello";
-            fixture.coordinator.recordToRouted(selected, new Destination<>(worker.getFullName(), selected.message()));
-            var work = fixture.coordinator.takeFromRouted(worker.getFullName(), Duration.ZERO).orElseThrow();
-            var execution = dispatch.submitToProvider(work, worker);
-            assertThat(worker.pauseChecked.await(5, TimeUnit.SECONDS)).isTrue();
-            assertThat(worker.coordinatedRequests).isEmpty();
-            assertThat(worker.preparations).isZero();
-            assertThat(fixture.pending.find(source)).isPresent();
-            worker.testPaused = false;
-            worker.awaitRequests(1);
-            respond(handler(worker), worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
-            execution.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            assertThat(worker.preparations).isEqualTo(1);
-            assertThat(worker.rateChecks).isEqualTo(1);
-        }
+        completion.toCompletableFuture().join();
     }
 
     @Test
@@ -680,7 +270,7 @@ class SmppClientWorkerTest {
         var submission = worker.submitCoordinated(message, (payload, policy) -> {
             retries.add(payload);
             return replacement;
-        });
+        }, false);
         assertThat(worker.coordinatedRequests).hasSize(1);
         assertThat(attempts(worker, "initial")).isEqualTo(1);
         assertThat(inFlight(worker)).isZero();
@@ -707,7 +297,7 @@ class SmppClientWorkerTest {
         message.body = "hello";
         var submission = worker.submitCoordinated(message, (payload, policy) -> {
             throw new AssertionError("No retry expected");
-        });
+        }, false);
         respond(handler(worker), worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
         assertThat(submission.completion().toCompletableFuture()).isNotDone();
         assertThat(inFlight(worker)).isZero();
@@ -725,7 +315,7 @@ class SmppClientWorkerTest {
         assertThat(replacement.getFullName()).isEqualTo(original.getFullName());
         var message = messageWithNetwork();
         message.body = "hello";
-        original.submitCoordinated(message, (payload, policy) -> CompletableFuture.completedStage(null));
+        original.submitCoordinated(message, (payload, policy) -> CompletableFuture.completedStage(null), false);
         replacement.submitCoordinated(message, (payload, policy) -> CompletableFuture.completedStage(null), true);
         assertThat(inFlight(original)).isEqualTo(2);
         respond(handler(original), original.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
@@ -742,7 +332,7 @@ class SmppClientWorkerTest {
         worker.bindProviderMetrics(providerMetrics);
         var message = messageWithNetwork();
         message.body = "hello";
-        worker.submitCoordinated(message, (payload, policy) -> CompletableFuture.completedStage(null));
+        worker.submitCoordinated(message, (payload, policy) -> CompletableFuture.completedStage(null), false);
         var response = new GenericNack();
         response.setCommandStatus(SmppConstants.STATUS_UNKNOWNERR);
         var async = mock(PduAsyncResponse.class);
@@ -766,7 +356,7 @@ class SmppClientWorkerTest {
         var submission = worker.submitCoordinated(message, (payload, policy) -> {
             retried.add(payload);
             return replacement;
-        });
+        }, false);
         handler(worker).firePduRequestExpired(worker.coordinatedRequests.getFirst());
         assertThat(inFlight(worker)).isZero();
         assertThat(responses(worker, "timeout")).isEqualTo(1);
@@ -776,73 +366,6 @@ class SmppClientWorkerTest {
         assertThat(submission.completion().toCompletableFuture()).isNotDone();
         replacement.complete(null);
         submission.completion().toCompletableFuture().join();
-    }
-
-    @Test
-    void firstPartRouterRetryKeepsParentSourcesThroughOriginalAndReplacementParts() throws Exception {
-        try (var fixture = new OutboundIngressFixture(1)) {
-            var worker = new TestSmppClientWorker(new TestConfigurationProvider(Map.of(
-                    "status.retry.router", Integer.toString(SmppConstants.STATUS_INVDSTADR))), new Queue<>(), new CapturingTracker());
-            worker.bindProviderMetrics(providerMetrics);
-            var message = messageWithNetwork();
-            message.body = "a".repeat(200);
-            SourceId source = new SourceId(UUID.randomUUID());
-            fixture.coordinator.accept(source, message);
-            fixture.coordinator.selectToRouter(1);
-            var selected = fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-            fixture.coordinator.recordToRouted(selected, new Destination<>(worker.getFullName(), selected.message()));
-            var work = fixture.coordinator.takeFromRouted(worker.getFullName(), Duration.ZERO).orElseThrow();
-            var routing = mock(StandardRoutingManager.class);
-            when(routing.lookupForLifecycle(org.mockito.ArgumentMatchers.any())).thenReturn(
-                    new RoutingLookupResult(java.util.List.of(worker), true));
-            var execution = new StandardOutboundDispatch(fixture.coordinator, routing).submitToProvider(work, worker);
-            worker.awaitRequests(2);
-            var session = handler(worker);
-            worker.expectedRequests = 4;
-            respond(session, worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_INVDSTADR);
-            assertThat(worker.requestsReady.await(5, TimeUnit.SECONDS)).isTrue();
-            assertThat(worker.coordinatedRequests).hasSize(4);
-            assertThat(attempts(worker, "initial")).isEqualTo(2);
-            assertThat(attempts(worker, "retry")).isEqualTo(2);
-            respond(session, worker.coordinatedRequests.get(2), SmppConstants.STATUS_OK);
-            respond(session, worker.coordinatedRequests.get(3), SmppConstants.STATUS_OK);
-            assertThat(fixture.pending.find(source)).isPresent();
-            assertThat(execution.completion().toCompletableFuture()).isNotDone();
-            respond(session, worker.coordinatedRequests.get(1), SmppConstants.STATUS_OK);
-            execution.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            assertThat(fixture.pending.find(source)).isEmpty();
-            assertThat(worker.getRouterQueue().isEmpty()).isTrue();
-            assertThat(inFlight(worker)).isZero();
-            assertThat(responses(worker, "accepted")).isEqualTo(3);
-            assertThat(responses(worker, "rejected")).isEqualTo(1);
-        }
-    }
-
-    @Test
-    void coordinatedSessionCallbacksCompleteRealLifecycleOnlyAfterEveryPart() throws Exception {
-        try (var fixture = new OutboundIngressFixture(1)) {
-            var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
-            var message = messageWithNetwork();
-            message.body = "a".repeat(200);
-            SourceId source = new SourceId(UUID.randomUUID());
-            fixture.coordinator.accept(source, message);
-            fixture.coordinator.selectToRouter(1);
-            var selected = fixture.coordinator.takeForRouting(Duration.ZERO).orElseThrow();
-            fixture.coordinator.recordToRouted(selected, new Destination<>(worker.getFullName(), selected.message()));
-            var work = fixture.coordinator.takeFromRouted(worker.getFullName(), Duration.ZERO).orElseThrow();
-            var dispatch = new StandardOutboundDispatch(fixture.coordinator, mock(StandardRoutingManager.class));
-            var execution = dispatch.submitToProvider(work, worker);
-            worker.awaitRequests(2);
-            var session = handler(worker);
-            respond(session, worker.coordinatedRequests.getLast(), SmppConstants.STATUS_OK);
-            assertThat(fixture.pending.find(source)).isPresent();
-            assertThat(execution.completion().toCompletableFuture()).isNotDone();
-            respond(session, worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
-            execution.completion().toCompletableFuture().join();
-            assertThat(fixture.pending.find(source)).isEmpty();
-            respond(session, worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
-            assertThat(worker.coordinatedHandoffs).isEqualTo(2);
-        }
     }
 
     private static void respond(SmppClientSessionHandler handler, SubmitSm request, int status) {
@@ -863,17 +386,17 @@ class SmppClientWorkerTest {
         message.body = "a".repeat(200);
         var submission = worker.submitCoordinated(message, (payload, policy) -> {
             throw new AssertionError("No retry expected");
-        });
+        }, false);
         assertThat(worker.coordinatedRequests).hasSize(2);
         assertThat(inFlight(worker)).isEqualTo(2);
         Object first = worker.coordinatedRequests.getFirst().getReferenceObject();
         Object last = worker.coordinatedRequests.getLast().getReferenceObject();
-        worker.handleCoordinatedResponse(last, SmppConstants.STATUS_OK, "second");
+        worker.handleCoordinatedResponse(last, SmppConstants.STATUS_OK, "second", ProviderRequestMetrics.Result.ACCEPTED);
         assertThat(submission.completion().toCompletableFuture()).isNotDone();
-        worker.handleCoordinatedResponse(last, SmppConstants.STATUS_OK, "duplicate");
+        worker.handleCoordinatedResponse(last, SmppConstants.STATUS_OK, "duplicate", ProviderRequestMetrics.Result.ACCEPTED);
         assertThat(inFlight(worker)).isEqualTo(1);
         assertThat(responses(worker, "accepted")).isEqualTo(1);
-        worker.handleCoordinatedResponse(first, SmppConstants.STATUS_OK, "first");
+        worker.handleCoordinatedResponse(first, SmppConstants.STATUS_OK, "first", ProviderRequestMetrics.Result.ACCEPTED);
         submission.completion().toCompletableFuture().join();
         assertThat(worker.coordinatedHandoffs).isEqualTo(2);
         assertThat(worker.success).isEmpty();
@@ -894,9 +417,9 @@ class SmppClientWorkerTest {
             assertThat(policy).isEqualTo(SmppClientWorker.NackHandlePolicy.RETRY_ROUTER);
             retries.add(payload);
             return replacement;
-        });
+        }, false);
         worker.coordinatedRequests.forEach(request -> worker.handleCoordinatedResponse(
-                request.getReferenceObject(), SmppConstants.STATUS_INVDSTADR, null));
+                request.getReferenceObject(), SmppConstants.STATUS_INVDSTADR, null, ProviderRequestMetrics.Result.REJECTED));
         assertThat(retries).hasSize(2);
         assertThat(retries.getFirst()).isSameAs(message);
         assertThat(retries.getFirst().body).hasSize(200);
@@ -919,8 +442,8 @@ class SmppClientWorkerTest {
         var beforeResponse = Instant.now();
 
         var reference = worker.coordinatedRequests.getFirst().getReferenceObject();
-        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "provider-id");
-        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "duplicate");
+        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "provider-id", ProviderRequestMetrics.Result.ACCEPTED);
+        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "duplicate", ProviderRequestMetrics.Result.ACCEPTED);
         submission.completion().toCompletableFuture().join();
 
         assertThat(correlations.find(new Key("carrier-a", "provider-id"))).hasValueSatisfying(correlation -> {
@@ -1036,7 +559,29 @@ class SmppClientWorkerTest {
                                                                                  StandardMessage message) throws Exception {
         return worker.submitCoordinated(message, (payload, policy) -> {
             throw new AssertionError("Provider acceptance must not retry the SMS");
-        });
+        }, false);
+    }
+
+    @Test
+    void acceptedSubmissionReportsFailedHandoffWithoutResending() throws Exception {
+        var accepted = new Queue<StandardMessage>();
+        var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
+        worker.setAcceptedQueue(accepted);
+        worker.failCoordinatedHandoff = true;
+        var completion = worker.submitPrepared(messageWithDlrMetadata("account-a"), (payload, router) -> {
+            throw new AssertionError("A failed handoff must not resend the SMS");
+        }, false).toCompletableFuture();
+        assertThat(completion).isNotDone();
+
+        var reference = worker.coordinatedRequests.getFirst().getReferenceObject();
+        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "accepted", ProviderRequestMetrics.Result.ACCEPTED);
+        worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "duplicate", ProviderRequestMetrics.Result.ACCEPTED);
+
+        assertThat(completion).isCompletedExceptionally();
+        assertThatThrownBy(completion::join).hasCauseInstanceOf(DlrStorageException.class);
+        assertThat(worker.coordinatedRequests).hasSize(1);
+        assertThat(worker.coordinatedHandoffs).isEqualTo(1);
+        assertThat(accepted.isEmpty()).isTrue();
     }
 
     @Test
@@ -1048,9 +593,9 @@ class SmppClientWorkerTest {
         message.body = "hello";
         var submission = worker.submitCoordinated(message, (payload, policy) -> {
             throw new AssertionError("No provider retry expected");
-        });
+        }, false);
         worker.handleCoordinatedResponse(worker.coordinatedRequests.getFirst().getReferenceObject(),
-                SmppConstants.STATUS_OK, "accepted");
+                SmppConstants.STATUS_OK, "accepted", ProviderRequestMetrics.Result.ACCEPTED);
         assertThat(submission.handoffFailures()).hasSize(1);
         assertThat(submission.completion().toCompletableFuture()).isNotDone();
         worker.failCoordinatedHandoff = false;
@@ -1405,7 +950,7 @@ class SmppClientWorkerTest {
     }
 
     @Vetoed
-    private static final class LegacyRateWorker extends TestSmppClientWorker {
+    private static class LegacyRateWorker extends TestSmppClientWorker {
         private int permits;
         private int legacySends;
         private int coordinatedSends;
@@ -1450,18 +995,6 @@ class SmppClientWorkerTest {
     }
 
     @Vetoed
-    private static final class LifecycleRouting extends StandardRoutingManager {
-        private final java.util.List<AbstractOutWorker> providers;
-
-        private LifecycleRouting(java.util.List<AbstractOutWorker> providers) {
-            this.providers = providers;
-        }
-
-        private void use(String rule) {
-            parseNewRoutingTable(RoutingFileParser.parseRoutingTable(java.util.List.of(rule)), providers);
-        }
-    }
-
     private static class TestSmppClientWorker extends SmppClientWorker<StandardMessage> {
         private volatile boolean testPaused;
         private volatile int preparations;

@@ -19,6 +19,7 @@ import gr.cytech.sendium.external.NoOpVendorKpiHandler;
 import gr.cytech.sendium.external.VendorKpiHandler;
 import gr.cytech.sendium.external.WorkerResourceProvider;
 import gr.cytech.sendium.external.filter.FilterException;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import gr.cytech.sendium.util.Sleeper;
 import gr.cytech.sendium.util.StatsKeeper;
@@ -554,6 +555,15 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         msgQ.enqueue(pMsg);
     }
 
+    public boolean enqueue(M message, long timeoutMillis) {
+        Queue<M> queue = msgQ;
+        if (!keepOnRunning || isFilter() || queue == null) {
+            return false;
+        }
+        message.outgateway = getFullName();
+        return queue.enqueue(message, timeoutMillis);
+    }
+
     public boolean enqueueNoExceptions(M pMsg) {
         try {
             enqueue(pMsg);
@@ -564,22 +574,22 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         }
     }
 
-    /** Offers routed work without blocking or changing the legacy worker enqueue behavior. */
-    public boolean offer(M message) {
-        Queue<M> queue = msgQ;
-        if (!keepOnRunning || isFilter() || queue == null) {
-            return false;
-        }
-        message.outgateway = getFullName();
-        return queue.offer(message);
-    }
-
     public void setAcceptedQueue(Queue<M> queue) {
         acceptedQueue = Objects.requireNonNull(queue);
     }
 
     protected Queue<M> acceptedQueue() {
         return acceptedQueue;
+    }
+
+    private CompletionStage<Void> retryThroughAccepted(M payload, String sourceId) {
+        payload.serial = sourceId;
+        if (acceptedQueue.enqueue(payload, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return CompletableFuture.failedFuture(new IllegalStateException(
+                ApplicationLog.format("outboundRetry", ApplicationLog.Status.ERROR,
+                        ApplicationLog.field("reason", "acceptedQueueRejected"), ApplicationLog.field("sourceId", sourceId))));
     }
 
     public SendiumConfigurationProvider getConfigurationProvider() {
@@ -1519,8 +1529,12 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                         applyRateLimit();
                     }
                     if (!keepOnRunning) {
-                        logger.info("enqueued message msg:{} back to queue since worker stopping, and keepOnRunning:{}", msg.msgId, keepOnRunning);
-                        msgQ.enqueue(msg);
+                        if (acceptedQueue != null) {
+                            requeueStandaloneWork();
+                        } else {
+                            logger.info("enqueued message msg:{} back to queue since worker stopping, and keepOnRunning:{}", msg.msgId, keepOnRunning);
+                            msgQ.enqueue(msg);
+                        }
                         return;
                     }
                     if (acceptedProvider == null) {
@@ -1533,16 +1547,18 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                         Arc.container().requestContext().activate();
                         if (acceptedProvider != null) {
                             M attempt = msg;
+                            String sourceId = attempt.serial;
                             // In the queue flow a preparation error must not implicitly resubmit an already polled item.
                             msg = null;
                             @SuppressWarnings("unchecked")
                             var typedProvider = (OutboundProvider<M>) acceptedProvider;
-                            var submission = typedProvider.submitFromAccepted(attempt, acceptedQueue);
-                            submission.completion().whenComplete((ignored, failure) -> {
+                            var completion = typedProvider.submitPrepared(attempt,
+                                    (payload, ignored) -> retryThroughAccepted(payload, sourceId), attempt.rtxCnt > 0);
+                            completion.whenComplete((ignored, failure) -> {
                                 if (failure != null) {
-                                    logger.warn("outboundWorker|error|sourceId:{}|worker:{}|reason:{}",
-                                            MessageTrace.value(attempt.serial), MessageTrace.value(getFullName()),
-                                            failure.getClass().getSimpleName());
+                                    ApplicationLog.write(logger.atWarn(), "outboundWorker", ApplicationLog.Status.ERROR,
+                                            ApplicationLog.field("sourceId", sourceId), ApplicationLog.field("worker", getFullName()),
+                                            ApplicationLog.field("reason", failure.getClass().getSimpleName()));
                                 }
                             });
                         } else {
@@ -1556,7 +1572,11 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                 } catch (Exception e) {
                     if (e instanceof InterruptedException || !keepOnRunning) {
                         if (msg != null) {
-                            enqueueNoExceptions(msg);
+                            if (acceptedQueue != null) {
+                                requeueStandaloneWork();
+                            } else {
+                                enqueueNoExceptions(msg);
+                            }
                             msg = null;
                         }
                         continue;
@@ -1569,6 +1589,23 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                     logger.warn("caught exception", e);
                     sleeper.sleep(Math.min(failureCount, 60), TimeUnit.SECONDS);
                 }
+            }
+        }
+
+        private void requeueStandaloneWork() {
+            M pending = msg;
+            msg = null;
+            try {
+                if (msgQ.enqueue(pending, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
+                    return;
+                }
+                ApplicationLog.write(logger.atWarn(), "outboundRequeue", ApplicationLog.Status.ERROR,
+                        ApplicationLog.field("sourceId", pending.serial), ApplicationLog.field("worker", getFullName()),
+                        ApplicationLog.field("reason", "workerQueueRejected"));
+            } catch (RuntimeException failure) {
+                ApplicationLog.write(logger.atWarn(), "outboundRequeue", ApplicationLog.Status.ERROR,
+                        ApplicationLog.field("sourceId", pending.serial), ApplicationLog.field("worker", getFullName()),
+                        ApplicationLog.field("reason", failure.getClass().getSimpleName()));
             }
         }
 

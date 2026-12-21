@@ -1,7 +1,6 @@
 package gr.cytech.sendium.core.worker;
 
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.outbound.OutboundDlrPolicy;
 import gr.cytech.sendium.util.MessageTrace;
 import io.agroal.api.AgroalDataSource;
 import io.micrometer.core.instrument.Gauge;
@@ -88,12 +87,8 @@ public class ManagedDlrStorage implements DlrStorage {
     Duration memoryCleanupInterval = Duration.ofMinutes(1);
 
     @Inject
-    @ConfigProperty(name = "sendium.message.pending.backend", defaultValue = "memory")
-    String pendingBackend = "memory";
-
-    @Inject
-    @ConfigProperty(name = "sendium.message.pending.path")
-    Optional<String> pendingPath = Optional.empty();
+    @ConfigProperty(name = "sendium.message.file.path")
+    Optional<String> outboundFilePath = Optional.empty();
 
     private final Map<String, Timer> timers = new ConcurrentHashMap<>();
 
@@ -194,11 +189,11 @@ public class ManagedDlrStorage implements DlrStorage {
             throw new IllegalStateException("dlrStorage|error|backend:file|reason:invalidFailedRetention");
         }
         Path directory = canonical(Path.of(configured));
-        // The DLR namespace is owned independently; it must never share or nest with the SMS pending spool.
-        if ("file".equals(pendingBackend) && pendingPath.isPresent() && !pendingPath.get().isBlank()) {
-            Path pending = canonical(Path.of(pendingPath.get().strip()));
-            if (directory.startsWith(pending) || pending.startsWith(directory)) {
-                throw new IllegalStateException("dlrStorage|error|backend:file|reason:overlapsPendingPath");
+        // Keep the managed receipt database and outbound queue files in independently owned directories.
+        if (outboundFilePath.isPresent() && !outboundFilePath.get().isBlank()) {
+            Path outbound = canonical(Path.of(outboundFilePath.get().strip()));
+            if (directory.startsWith(outbound) || outbound.startsWith(directory)) {
+                throw new IllegalStateException("dlrStorage|error|backend:file|reason:overlapsOutboundPath");
             }
         }
         FileDlrStorage file = FileDlrStorage.open(directory, deliveryClaimDuration, fileFailedRetention,

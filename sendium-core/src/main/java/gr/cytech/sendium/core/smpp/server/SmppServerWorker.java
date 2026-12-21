@@ -22,8 +22,6 @@ import gr.cytech.sendium.conf.SendiumConfigurationProvider;
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.AccountSubmissionMetrics;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.outbound.OutboundCoordinator;
-import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.smpp.SmppTransport;
 import gr.cytech.sendium.core.smpp.server.tasks.InTask;
@@ -31,11 +29,6 @@ import gr.cytech.sendium.core.smpp.server.tasks.InactivityTimeTask;
 import gr.cytech.sendium.core.smpp.server.tasks.OutTask;
 import gr.cytech.sendium.core.smpp.server.tasks.PrintStatisticsTask;
 import gr.cytech.sendium.core.smpp.util.SmppServerUtil;
-import gr.cytech.sendium.core.storage.OutboundStage;
-import gr.cytech.sendium.core.storage.OutboundStorageException;
-import gr.cytech.sendium.core.storage.PendingMessageStore;
-import gr.cytech.sendium.core.storage.pending.MultipartMembership;
-import gr.cytech.sendium.core.storage.pending.PendingMultipartRecovery;
 import gr.cytech.sendium.core.worker.ClientDlr;
 import gr.cytech.sendium.core.worker.FailDelayPolicy;
 import gr.cytech.sendium.core.worker.FailDelayPolicyAction;
@@ -55,16 +48,12 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.sql.Timestamp;
-import java.time.Duration;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -157,9 +146,6 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
     protected MessagePartsHandler<M> messagePartsHandler;
     protected boolean isFastUnsafeStop = false;
     private final ReentrantReadWriteLock ingressLifecycleLock = new ReentrantReadWriteLock(true);
-    private final Map<M, MultipartMembership> pendingPartSources = Collections.synchronizedMap(new IdentityHashMap<>());
-    private volatile OutboundCoordinator<M> ingressCoordinator;
-    private volatile boolean ingressStarted;
     private Counter acceptedSubmissions;
     private Counter rejectedSubmissions;
     private MeterRegistry submissionMetrics;
@@ -230,39 +216,6 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         this.messageStore = messageStore;
     }
 
-    /** Select the ingress lifecycle before starting this worker or admitting any submissions. */
-    public void setIngressCoordinator(OutboundCoordinator<M> coordinator) {
-        Objects.requireNonNull(coordinator, "coordinator");
-        if (ingressStarted || inExecutor != null) {
-            throw new IllegalStateException("smppIngressLifecycle|error|reason:selectionAfterStartupOrAdmission");
-        }
-        ingressLifecycleLock.writeLock().lock();
-        try {
-            if (ingressStarted || inExecutor != null || (ingressCoordinator != null && ingressCoordinator != coordinator)) {
-                throw new IllegalStateException("smppIngressLifecycle|error|reason:coordinatorSelectionConflict");
-            }
-            if (messagePartsHandler != null) {
-                coordinator.pendingMultipartRecovery().ifPresent(messagePartsHandler::useSharedRecovery);
-            }
-            ingressCoordinator = coordinator;
-        } finally {
-            ingressLifecycleLock.writeLock().unlock();
-        }
-    }
-
-    /** Reconstruct accepted work before startup; this neither opens a backend nor enables a durable profile. */
-    public void reconstructPendingParts(PendingMessageStore<M> pending, int pageSize) {
-        ingressLifecycleLock.writeLock().lock();
-        try {
-            if (ingressStarted || inExecutor != null || ingressCoordinator == null) {
-                throw new IllegalStateException("Pending reconstruction requires a selected coordinator before startup/admission");
-            }
-            messagePartsHandler.reconstruct(pending, pageSize, ingressCoordinator::makeHeldReady);
-        } finally {
-            ingressLifecycleLock.writeLock().unlock();
-        }
-    }
-
     @Override
     public String getType() {
         return TYPE_SMPP_SERVER;
@@ -270,16 +223,6 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
 
     @Override
     public Thread start() {
-        ingressLifecycleLock.writeLock().lock();
-        try {
-            if (ingressCoordinator != null && messagePartsHandler != null) {
-                ingressCoordinator.pendingMultipartRecovery().ifPresent(messagePartsHandler::useSharedRecovery);
-            }
-            requirePendingRecoveryReady();
-            ingressStarted = true;
-        } finally {
-            ingressLifecycleLock.writeLock().unlock();
-        }
         logger.info("starting SmppServer");
         this.keepOnRunning = true;
         stopExecutor(inExecutor, "in");
@@ -671,10 +614,6 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
 
     protected void configReassemblingTimeout() {
         long timeout = configurationProvider.getLongPrpt(_timeoutMillis);
-        if (messagePartsHandler != null && messagePartsHandler.isRecordDriven()) {
-            messagePartsHandler.setTimeoutInMilliseconds(timeout > 0 ? timeout : 30000L);
-            return;
-        }
         if (timeout > 0) {
             setMessagePartsHandler(new MessagePartsHandler<M>(new CcatMessagePartsEventsListener(), configurationProvider.getLongPrpt(_timeoutMillis)));
             logger.warn("configReassemblingTimeout|warn|set:{}", timeout);
@@ -686,12 +625,6 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
 
     public void setMessagePartsHandler(MessagePartsHandler<M> messagePartsHandler) {
         Objects.requireNonNull(messagePartsHandler, "smppIngressLifecycle|error|reason:missingPartsHandler");
-        if (this.messagePartsHandler != null && this.messagePartsHandler != messagePartsHandler && this.messagePartsHandler.hasSharedRecovery()) {
-            throw new IllegalStateException("smppIngressLifecycle|error|reason:cannotReplaceSharedRecoveryHandler");
-        }
-        if (ingressCoordinator != null) {
-            ingressCoordinator.pendingMultipartRecovery().ifPresent(messagePartsHandler::useSharedRecovery);
-        }
         this.messagePartsHandler = messagePartsHandler;
     }
 
@@ -1068,7 +1001,6 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
     public void enqueueIn(InEvent<M> ine) {
         ingressLifecycleLock.readLock().lock();
         try {
-            ingressStarted = true;
             acceptIngress(ine);
         } finally {
             ingressLifecycleLock.readLock().unlock();
@@ -1092,8 +1024,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         filtered.pMsg.serial = gatewayMessageId.toString();
         filtered.pMsg.ctstamp = ine.localTimestamp.getTime();
         filtered.pMsg.onetwork = ine.mpid;
-        if (acceptedQueue() != null || ingressCoordinator != null) {
-            if (!admitToLifecycle(filtered, gatewayMessageId)) {
+        if (acceptedQueue() != null) {
+            if (!admitToAccepted(filtered, gatewayMessageId)) {
                 return;
             }
         } else {
@@ -1106,49 +1038,23 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         }
     }
 
-    private boolean admitToLifecycle(InEvent<M> event, UUID gatewayMessageId) {
+    private boolean admitToAccepted(InEvent<M> event, UUID gatewayMessageId) {
         try {
-            requirePendingRecoveryReady();
             boolean multipart = event.submitSm != null && !Strings.isNullOrEmpty(event.pMsg.binheader);
             if (multipart && !messagePartsHandler.isSupportedMessagePart(event.pMsg)) {
-                throw new OutboundStorageException(OutboundStage.Role.PENDING, OutboundStorageException.Reason.UNSUPPORTED,
-                        "submitMessage|error|ingress:smppserver|reason:unsupportedMultipartHeader|sourceId:" + gatewayMessageId);
+                logger.warn("submitMessage|rejected|ingress:smppserver|sourceId:{}|reason:unsupportedMultipartHeader", gatewayMessageId);
+                rejectIngress(event, SmppConstants.STATUS_SUBMITFAIL);
+                return false;
             }
-            if (acceptedQueue() != null) {
-                if (!acceptedQueue().offer(event.pMsg)) {
-                    logger.warn("submitMessage|rejected|ingress:smppserver|sourceId:{}|reason:acceptedQueueRejected", gatewayMessageId);
-                    rejectIngress(event, SmppConstants.STATUS_THROTTLED);
-                    return false;
-                }
-            } else if (multipart) {
-                var membership = ingressCoordinator.acceptPart(new SourceId(gatewayMessageId), event.pMsg,
-                        Duration.ofMillis(messagePartsHandler.getTimeoutInMilliseconds()));
-                SourceId acceptedSource = membership.source();
-                event.pMsg.serial = acceptedSource.value().toString();
-                if (!messagePartsHandler.isRecordDriven()) {
-                    pendingPartSources.put(event.pMsg, membership);
-                }
-                var accepted = new InEvent<>(event.pMsg, event.submitSm, event.mpid, event.localTimestamp,
-                        false, event.responseMessageId, Set.of(acceptedSource));
-                accepted.notifyClient = event.notifyClient;
-                inEventQueue.add(accepted);
-            } else {
-                SourceId acceptedSource = ingressCoordinator.accept(new SourceId(gatewayMessageId), event.pMsg);
-                event.pMsg.serial = acceptedSource.value().toString();
+            if (!acceptedQueue().enqueue(event.pMsg, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
+                logger.warn("submitMessage|rejected|ingress:smppserver|sourceId:{}|reason:acceptedQueueRejected", gatewayMessageId);
+                rejectIngress(event, SmppConstants.STATUS_THROTTLED);
+                return false;
             }
             if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_ACCEPTED)) {
                 logger.info("submitMessage|accepted|ingress:smppserver|worker:{}|{}", MessageTrace.value(getFullName()), MessageTrace.identifiers(event.pMsg));
             }
             return true;
-        } catch (OutboundStorageException failure) {
-            logger.warn("SMPP admission failed stage={} reason={}", failure.stage(), failure.reason());
-            int status = switch (failure.reason()) {
-                case CAPACITY_EXCEEDED -> SmppConstants.STATUS_THROTTLED;
-                case UNSUPPORTED -> SmppConstants.STATUS_SUBMITFAIL;
-                default -> SmppConstants.STATUS_SYSERR;
-            };
-            rejectIngress(event, status);
-            return false;
         } catch (RuntimeException failure) {
             logger.error("SMPP admission failed before acknowledgement", failure);
             rejectIngress(event, SmppConstants.STATUS_SYSERR);
@@ -1160,13 +1066,6 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         if (event.submitSm != null) {
             enqueueOut(SmppServerUtil.createSubmitRsp(event.submitSm, status, null));
             event.waitingForResponse = false;
-        }
-    }
-
-    private void requirePendingRecoveryReady() {
-        if (messagePartsHandler != null && messagePartsHandler.isRecordDriven() && !messagePartsHandler.isRecoveryReady()) {
-            throw new OutboundStorageException(OutboundStage.Role.PENDING, OutboundStorageException.Reason.UNAVAILABLE,
-                    "smppIngressLifecycle|error|reason:pendingRecoveryNotReady");
         }
     }
 
@@ -1193,26 +1092,6 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
             }
 
             try {
-                if (ingressCoordinator != null) {
-                    if (event.sourceIds.isEmpty()) {
-                        throw new IllegalStateException("Accepted ingress event has no lifecycle source ownership");
-                    }
-                    if (event.submitSm == null) {
-                        ingressCoordinator.makeHeldReady(event.sourceIds, event.pMsg);
-                    } else if (messagePartsHandler.isRecordDriven()) {
-                        event.sourceIds.forEach(messagePartsHandler::addAcceptedSource);
-                    } else {
-                        var membership = pendingPartSources.get(event.pMsg);
-                        if (membership != null) {
-                            messagePartsHandler.addAcceptedPart(event.pMsg, membership);
-                            if (membership.duplicate()) {
-                                pendingPartSources.remove(event.pMsg);
-                            }
-                        }
-                    }
-                    // A replayed raw event may already have handed its sources to a retained part or ready event.
-                    continue;
-                }
                 if (event.submitSm != null && !Strings.isNullOrEmpty(event.pMsg.binheader)) {
                     messagePartsHandler.addMessagePart(event.pMsg);
                 } else {
@@ -1534,42 +1413,17 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
     public class CcatMessagePartsEventsListener implements MessagePartsEventsListener<M> {
         @Override
         public void onMessagePartsHandlingEvent(MessagePartsHandler.MessagePartsEventType type, List<M> parts) {
-            List<Set<SourceId>> sources = new ArrayList<>();
-            if (ingressCoordinator != null) {
-                synchronized (pendingPartSources) {
-                    for (M part : parts) {
-                        sources.add(Set.copyOf(requirePartSources(part)));
-                    }
-                }
-            }
             if (type == MessagePartsHandler.MessagePartsEventType.COMPLETE) {
-                M message = PendingMultipartRecovery.assemble(parts);
-                Set<SourceId> allSources = sources.stream().flatMap(Set::stream).collect(Collectors.toSet());
-                InEvent<M> event = new InEvent<>(message, null, message.onetwork, new Timestamp(message.ctstamp),
-                        ingressCoordinator == null, null, allSources);
+                M message = MultipartMessageAssembly.assemble(parts);
+                InEvent<M> event = new InEvent<>(message, null, message.onetwork, new Timestamp(message.ctstamp));
                 reEnqueueIn(List.of(event));
             } else {
                 List<InEvent<M>> messages = new ArrayList<>();
-                for (int i = 0; i < parts.size(); i++) {
-                    M part = parts.get(i);
-                    messages.add(new InEvent<>(part, null, part.onetwork, new Timestamp(part.ctstamp),
-                            ingressCoordinator == null, null, ingressCoordinator == null ? Set.of() : sources.get(i)));
+                for (M part : parts) {
+                    messages.add(new InEvent<>(part, null, part.onetwork, new Timestamp(part.ctstamp)));
                 }
                 reEnqueueIn(messages);
             }
-            if (ingressCoordinator != null) {
-                synchronized (pendingPartSources) {
-                    parts.forEach(pendingPartSources::remove);
-                }
-            }
-        }
-
-        private Set<SourceId> requirePartSources(M part) {
-            var membership = pendingPartSources.get(part);
-            if (membership == null) {
-                throw new IllegalStateException("smppIngressLifecycle|error|reason:missingPartOwnership");
-            }
-            return Set.of(membership.source());
         }
 
         @Override

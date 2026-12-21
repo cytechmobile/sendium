@@ -573,6 +573,9 @@ SENDIUM_SMPP_PASSWORD='$smpp_password'
 SENDIUM_DLR_POSTGRESQL_JDBC_URL='$database_jdbc_url'
 SENDIUM_DLR_POSTGRESQL_USERNAME='$database_username'
 SENDIUM_DLR_POSTGRESQL_PASSWORD='$database_password'
+SENDIUM_OUTBOUND_POSTGRESQL_JDBC_URL='$database_jdbc_url'
+SENDIUM_OUTBOUND_POSTGRESQL_USERNAME='$database_username'
+SENDIUM_OUTBOUND_POSTGRESQL_PASSWORD='$database_password'
 EOF
 
 if [ -n "$local_database_password" ]; then
@@ -629,6 +632,14 @@ outSms.instance.smpp.srv.maxConnectionsPerIP = 4
 outSms.instance.smpp.conf.maxPending.default = 1000
 outSms.instance.smpp.conf.maxConnectionsPerUser.default = 4
 outSms.instance.smpp.conf.maxRate.default = 0
+
+# Receipt correlation and client forwarding.
+outSms.instance.correlate.enable = true
+outSms.instance.correlate.type = dlrcorrelator
+outSms.instance.dlrforward.enable = true
+outSms.instance.dlrforward.type = forward
+outSms.instance.moforward.enable = true
+outSms.instance.moforward.type = forward
 EOF
 
 if [ "$upstream_enabled" = true ]; then
@@ -650,6 +661,9 @@ fi
 
 cat > "$staging_dir/conf/routingTable.conf" <<'EOF'
 [default]
+correlate:workKind:equals:raw_provider_dlr
+dlrforward:workKind:equals:client_dlr
+moforward:workKind:equals:provider_mo
 MESSAGE:type:==:0
 MESSAGE:type:==:11
 MESSAGE:type:==:14
@@ -704,6 +718,8 @@ fi
 cat >> "$staging_dir/compose.yml" <<'EOF'
     environment:
       SENDIUM_LOCAL_POSTGRESQL_PASSWORD: ''
+      SENDIUM_MESSAGE_POSTGRESQL_ENABLED: "true"
+      SENDIUM_MESSAGE_PROVIDER_CORRELATION_BACKEND: postgresql
       QUARKUS_LOG_FILE_ENABLE: "true"
       QUARKUS_LOG_CONSOLE_ENABLE: "true"
       QUARKUS_LOG_FILE_PATH: /work/logs/smsg.log

@@ -45,9 +45,7 @@ class DlrFileStartupTest {
             .overrideConfigKey("sendium.dlr.persistence.enabled", "true")
             .overrideConfigKey("sendium.dlr.storage.backend", "file")
             .overrideConfigKey("sendium.dlr.storage.file.path", DLR.toString())
-            // Sibling SMS namespace on the same volume; only configuration, the spool beans are isolated here.
-            .overrideConfigKey("sendium.message.pending.backend", "file")
-            .overrideConfigKey("sendium.message.pending.path", SMS.toString());
+            .overrideConfigKey("sendium.message.file.path", SMS.toString());
 
     @Inject DlrStorage storage;
     @Inject MeterRegistry metrics;

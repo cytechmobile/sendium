@@ -187,7 +187,7 @@ public class ForwardWorker extends AbstractOutWorker<StandardMessage> {
             return;
         }
         try {
-            if (acceptedQueue().offer(work)) {
+            if (acceptedQueue().enqueue(work, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 logger.warn("forwardCallback|retry|sourceId:{}|attempt:{}|reason:{}", sourceId, attempt, reason);
                 return;
             }

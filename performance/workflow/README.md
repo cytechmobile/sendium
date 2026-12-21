@@ -28,8 +28,8 @@ allows 25 top-level dispatch inputs (checked 2026-10-16). The form exposes 14 in
 | `benchmark_target` | `sendium` | `sendium` or `kannel`; one target per dispatch |
 | `application_runtime` | `jvm` | Sendium: `jvm` or `native`; leave `jvm` for Kannel, which uses its C runtime |
 | `application_branch` | blank | Sendium branch to resolve to an exact application SHA; blank uses the dispatch branch. Controller remains on the default branch. |
-| `storage_profile` | `memory/memory/memory` | Sendium pending/selected/routed: `memory/memory/memory`, `file/memory/memory`, `file/file/memory`, `file/memory/file`, or `file/file/file`. Leave the default for Kannel. |
-| `dlr_storage` | `postgresql` | Sendium DLR storage: `postgresql`, `file` or `memory`. Leave the default for Kannel. |
+| `storage_profile` | `memory/memory/memory` | Sendium Accepted/destination worker/receipt worker queues: `memory/memory/memory`, `file/memory/memory`, `file/file/memory`, `file/memory/file`, or `file/file/file`. Provider correlation is selected independently by `dlr_storage`. Leave the default for Kannel. |
+| `dlr_storage` | `postgresql` | Sendium provider correlation backend: `postgresql`, `file` or `memory`. Leave the default for Kannel. |
 | `ingress_mode` | `http` | Sendium: `http` or `smpp`; Kannel: HTTP only |
 | `sendium_instance_type` | `t4g.small` | Gateway instance type for either target; actual regional/type compatibility is preflight work |
 | `harness_instance_type` | `t4g.small` | Same as above |
@@ -118,39 +118,25 @@ validated after merge; local integration results are not AWS capacity findings.
 ## Sendium build and runtime details
 
 `storage_profile` is independent of JVM/native runtime and HTTP/SMPP ingress and defaults to
-`memory/memory/memory`. It controls all three backends. The old `pending_backend` dispatch input and
-`pending-backend` sentinel have been removed; API/CLI callers must use `storage_profile` instead.
-Unsupported combinations are rejected before deployment.
-The gateway node creates a private writable
-`pending/` directory under its existing per-run root and passes explicit backend/path settings to
-the application process. Existing spool content is not cleared on reconfiguration. This uses the
-instance's existing root volume: it survives application restarts but is deleted with the temporary
-benchmark instance; it is not a new retained production volume or a backup.
+`memory/memory/memory`. It selects the Accepted queue, SMS destination worker queue, and receipt/MO
+worker queues, in that order. Unsupported combinations are rejected before deployment. If a queue
+or the correlation map uses file storage, the gateway creates a private `outbound/` directory under
+its per-run root and sets `SENDIUM_MESSAGE_FILE_PATH`. The individual SQLite files survive application
+restarts but are deleted with the temporary benchmark instance.
 
 The effective configuration, `results.json` application metadata, and Markdown summary record
 `messageStorageProfile`. Publication rejects results labeled with a different profile from the
-normalized request, so file runs cannot silently be reported as memory runs. PostgreSQL DLR storage
-is unchanged. Kannel retains its own spool settings and rejects Sendium's `file` choice. The selected
-application revision must implement the requested profile; choosing `file` does not retrofit older builds.
+normalized request, so file runs cannot silently be reported as memory runs. Kannel retains its own
+spool settings. The selected Sendium revision must support the requested Accepted profile.
 
-`dlr_storage` selects Sendium's DLR backend independently of the storage profile, runtime and ingress,
-and defaults to `postgresql`. With `file`, the gateway node creates a private `dlr/` directory beside
-`pending/` under its per-run root and sets `SENDIUM_DLR_STORAGE_BACKEND=file` and
-`SENDIUM_DLR_STORAGE_FILE_PATH` for the application process. Traffic starts only after the
-`sendium-dlr-storage` readiness check reports `backend=file`. The effective configuration,
-`results.json` application metadata and Markdown summary record `dlrStorage`, and publication rejects
-results labelled with a different storage from the request. Compare runs using otherwise identical
-inputs. Kannel rejects Sendium's `file` and `memory` choices. The selected
-application revision must include the file DLR backend; choosing `file` does not retrofit older
-builds. The DLR files live on the temporary instance's root volume and are deleted with it.
+`dlr_storage` selects Sendium's provider correlation backend independently of the queue profile,
+runtime, and ingress. The workflow defaults to `postgresql` and sets
+`SENDIUM_MESSAGE_PROVIDER_CORRELATION_BACKEND`. Traffic starts only after the `standalone-outbound`
+readiness check reports the requested `correlationBackend`. The effective configuration, measurement
+results, and report retain the `dlrStorage` field name. Kannel does not accept Sendium's `file` or
+`memory` choices. Memory correlations disappear on restart independently of any file-backed queues.
 
-With `memory`, the gateway sets `SENDIUM_DLR_STORAGE_BACKEND=memory`, creates no DLR directory,
-and requires readiness to report `backend=memory` before traffic starts. Memory DLR state is
-process-local and disappears on restart, independently of any file-backed SMS stages.
-The selected application revision must implement memory DLR; this tooling does not retrofit it
-onto older applications. No new memory-capacity, retry-timing or workload controls are added.
-
-File- and memory-DLR runs provision no RDS instance, database secret, subnet group or parameter group.
+File and memory correlation runs provision no RDS instance, database secret, subnet group or parameter group.
 The controller skips PostgreSQL availability checks, the Sendium node reads no database secret
 and the generator emits no datasource settings or PostgreSQL credentials. Reports record
 `database.provisioned: false` and `resourceMetricsRequired: false`, state "No database provisioned",
@@ -158,17 +144,12 @@ and omit the RDS resources section. Diagnostics still collect both EC2 nodes' re
 PostgreSQL runs (including Kannel) retain their database, verified TLS and RDS metrics.
 The shared private network and CA bundle download are unchanged.
 
-To compare the memory implementation with file DLR, first merge this controller change to `main`.
-Dispatch **Performance Tests** from `main` with `application_branch=feat/334-memory-dlr`, keep
-`storage_profile`, runtime, ingress and workload identical, and vary only `dlr_storage=file` versus
-`dlr_storage=memory`. `storage_profile=memory/memory/memory` describes SMS stages, **not** the DLR backend.
-The request, effective configuration, measured/failed reports and permanent archive preserve the
-selected DLR backend. `disabled` is not a dispatch option in this update.
+To compare file and memory correlation, hold `storage_profile`, application revision, runtime,
+ingress, and workload constant and vary only `dlr_storage`. To compare file-backed queues, hold
+`dlr_storage` constant and vary `storage_profile`. `disabled` is not a dispatch option.
 
-To benchmark the filesystem-stage feature branch, first merge this workflow/controller change to
-`main`. Run **Performance Tests** using workflow branch `main`, set
-`application_branch=feat/345-filesystem-stages` and `storage_profile=file/file/file`, then choose
-the desired runtime/ingress/workload. The unprivileged preparation job resolves the application branch
+To benchmark a specific Sendium branch, set `application_branch` to a branch that supports the
+requested storage profile. The unprivileged preparation job resolves the application branch
 without executing its code. The application build uses that exact SHA; controller/harness and workflow
 revisions remain separately recorded. Branch selection is Sendium-only. Dispatch provisions paid AWS
 resources; do not dispatch just to test the form.

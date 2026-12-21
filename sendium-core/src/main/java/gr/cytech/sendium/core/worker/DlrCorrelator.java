@@ -3,6 +3,7 @@ package gr.cytech.sendium.core.worker;
 import com.google.common.util.concurrent.Striped;
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Correlation;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Key;
 import gr.cytech.sendium.util.MessageTrace;
@@ -81,7 +82,7 @@ public class DlrCorrelator extends AbstractOutWorker<StandardMessage> {
     private void offerClientDlr(RawProviderDlr receipt, Correlation correlation) {
         var accepted = acceptedQueue();
         try {
-            if (accepted == null || !accepted.offer(new ClientDlr(receipt, correlation))) {
+            if (accepted == null || !accepted.enqueue(new ClientDlr(receipt, correlation), Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 failedHandoffs.increment();
                 logger.warn("dlrCorrelate|error|sourceId:{}|reason:acceptedQueueRejected", MessageTrace.value(correlation.sourceId()));
             }

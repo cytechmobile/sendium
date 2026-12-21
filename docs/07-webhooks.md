@@ -5,7 +5,8 @@ Sendium can call external HTTP endpoints for delivery receipts and mobile-origin
 ## Delivery Receipt Callbacks
 
 Native JSON submissions use an optional `callbackUrl`; Kannel-compatible submissions use `dlr-url`
-and `dlr-mask`. Both require DLR persistence and its PostgreSQL datasource to be enabled.
+and `dlr-mask`. Standalone uses the [Accepted DLR workers and routing rules](05-routing-engine.md).
+The provider correlation map defaults to memory; neither PostgreSQL nor the legacy DLR subsystem is required.
 
 ### Native JSON delivery callbacks
 
@@ -24,21 +25,18 @@ No host preapproval or receipt mask is required. Sendium posts `Content-Type: ap
 submission rejection also produces `failed`. `errorCode` is the stored provider code, or null if
 absent. Neither API credentials nor message text are included. The URL is used literally, without
 Kannel placeholder substitution, and redirects are not followed. Intermediate provider receipts are
-not forwarded. Existing multipart handling returns the first terminal outcome, not an aggregation of
-all segments' final delivery states.
+not forwarded.
 
-A 2xx response completes the callback; other statuses, timeouts and transport failures use the
-[shared retry policy](13-dlr-persistence.md#http-callback-formats): five-second timeout, hourly retries,
-up to 10 attempts. The format and retry state survive restart. Receivers must deduplicate by
-`messageId` because delivery is at-least-once. Omitting `callbackUrl` disables native callbacks.
+Omitting `callbackUrl` disables native callbacks. See [Standalone callback retries](#standalone-callback-retries)
+for HTTP success, failure and retry behavior.
 
 ### Kannel delivery callbacks
 
-Kannel HTTP submissions request callbacks with both `dlr-url` and `dlr-mask`. Sendium carries the callback URL and mask as body-free metadata, persists them after the upstream provider accepts or rejects submission, and forwards the first terminal receipt only if its event is selected. Intermediate `ACCEPTD` and `ENROUTE` receipts are acknowledged to the provider but are not forwarded.
+Kannel HTTP submissions request callbacks with both `dlr-url` and `dlr-mask`. Sendium carries the callback URL and mask as body-free metadata, records them in the correlation map on provider acceptance, and forwards a matched terminal receipt only if its event is selected. Intermediate `ACCEPTD` and `ENROUTE` receipts are acknowledged to the provider but are not forwarded.
 
 Supported masks are `1` (delivered), `2` (failed), and `3` (both). `0` or an omitted mask disables receipt handling even when a callback URL is supplied, following the pinned Kannel baseline's disabled/undefined mask semantics. Negative values and unsupported bits, including `4`, `8`, and `16`, return HTTP 400. A nonzero mask requires a nonblank callback URL. SMSC submission acceptance/rejection callbacks are not supported; a submission rejection is not treated as a failed handset receipt. Failed terminal receipts include undeliverable, expired, and rejected receipt outcomes under the existing terminal status mapping.
 
-**HTTP contract correction:** a callback URL alone no longer requests receipts. Add `dlr-mask=1`, `2`, or `3` explicitly. The persisted mask survives restart. The initial V1 schema includes the mask column with default `3` for internal callers that omit it; HTTP admission always supplies the explicitly requested mask. Unselected outcomes are completed without an HTTP request or callback retry; the dispatcher may claim such a row for cleanup, so a claim count is not a count of HTTP requests. SMPP receipt selection is unchanged.
+A callback URL alone does not request receipts. Add `dlr-mask=1`, `2`, or `3` explicitly. Unselected outcomes do not start an HTTP request or a callback retry.
 
 Example HTTP submission:
 
@@ -61,7 +59,7 @@ curl -G http://localhost:8080/sendsms \
 | `%I` | Gateway message UUID, or empty when unavailable. |
 | `%F` | Provider/SMSC message ID, or empty when unavailable (for example, submission rejection before a provider ID exists). |
 
-Substitution is single-pass: inserted IDs are UTF-8 URL-encoded (spaces become `+`) and are never interpreted as templates. Existing URL escapes such as `%20` are preserved. As in the pinned Kannel baseline, `%%` emits one literal `%`; use `%%25` to put an encoded literal percent (`%25`) in the resulting URL. Unknown or unsupported tokens and a trailing `%` remain unchanged. The resulting URL must still be a valid HTTP(S) URI; otherwise the claimed delivery fails as an invalid URI.
+Substitution is single-pass: inserted IDs are UTF-8 URL-encoded (spaces become `+`) and are never interpreted as templates. Existing URL escapes such as `%20` are preserved. As in the pinned Kannel baseline, `%%` emits one literal `%`; use `%%25` to put an encoded literal percent (`%25`) in the resulting URL. Unknown or unsupported tokens and a trailing `%` remain unchanged. An invalid resulting HTTP(S) URI prevents the callback.
 
 **Breaking correction:** `%s` no longer expands to the gateway ID. Use `%I` instead. Kannel uses `%s` for message-data word substitution; Sendium does not implement that token and leaves it unchanged, which normally makes the resulting callback URI invalid. No legacy placeholder mode is provided.
 
@@ -71,7 +69,7 @@ Baseline: Kannel 1.4.5, pinned commit [`4048b41`](https://github.com/markjeee/ka
 
 | Behavior | Sendium support |
 | :--- | :--- |
-| `%I`, `%F`, `%d`, single-pass replacement, `%%`, unknown-token preservation | Supported subset; IDs are carried from persisted delivery state. |
+| `%I`, `%F`, `%d`, single-pass replacement, `%%`, unknown-token preservation | Supported subset; the IDs are carried in the client receipt. |
 | Other Kannel message-data placeholders, including `%s` | Not implemented. |
 | `dlr-mask` event selection | Supported subset: `0`, `1`, `2`, `3`; omitted means disabled. Intermediate and SMSC submission event bits are rejected. |
 | Submission response | Intentional difference: HTTP 202 with gateway UUID, not Kannel's textual acknowledgement dialect. |
@@ -87,13 +85,25 @@ Baseline: Kannel 1.4.5, pinned commit [`4048b41`](https://github.com/markjeee/ka
 | `4` | Buffered or accepted for processing; retained as a compatibility mapping and not normally emitted by final-only receipt handling. |
 | `8` | Submitted to SMSC; retained as a compatibility mapping and not normally emitted by final-only receipt handling. |
 
-Kannel DLR callbacks are sent as HTTP `GET` requests. The durable dispatcher atomically claims PostgreSQL rows on a one-second schedule in non-overlapping batches of up to 500 across both HTTP formats, with each callback dispatched on its own virtual thread and at most 10 callbacks in flight per host. A running batch delays the next check. Claims prevent another Sendium replica from selecting the same callback until the configurable lease expires. Each request has a five-second timeout, and redirects are not followed; only response statuses from `200` to `299` are treated as successful. Failures on attempts 1 through 9 are scheduled one hour later. A failure on attempt 10 marks the row `FAILED`, and pending or failed rows are eligible for cleanup seven days after provider resolution. A malformed callback URI fails immediately after its claimed attempt is counted.
+Kannel DLR callbacks use HTTP `GET`; native DLR callbacks use HTTP `POST`.
 
-The retry schedule and attempt count survive a Sendium restart, but delivery is at-least-once rather than exactly-once. A crash or storage failure after the receiver accepts a callback can cause another request. Callback handlers must be idempotent and should use the gateway message ID supplied through `%I` as their deduplication key.
+### Standalone callback retries
+
+For both DLR and MO callbacks, a `2xx` response completes the callback. Redirects are not followed.
+On a non-`2xx` response, timeout, or transport failure, the forwarding worker enqueues the item back
+in Accepted immediately. Each `forward` worker has a configurable `outSms.instance.<name>.http.max-attempts`
+(default `10` total attempts, including the first; set it to `1` for no retries). An invalid callback
+URI or failed retry enqueue ends forwarding for that item.
+
+Persistent queues retain callbacks and their attempt counts while they are queued. A destructive read
+can lose work that is in flight when the process crashes, and duplicates are possible. Use `messageId`
+for native DLR deduplication and `%I` for Kannel DLRs. The [legacy DLR retry policy](13-dlr-persistence.md#http-callback-formats)
+applies only to the legacy subsystem.
 
 ## Mobile-Originated Message Forwarding
 
-Incoming MO messages received from an upstream SMPP connection can be forwarded to an HTTP endpoint using SMPP client worker settings.
+The SMPP client places incoming MO messages in Accepted. Route `workKind=provider_mo` to a separate
+`forward` worker. It uses the callback settings from the SMPP client that received the MO.
 
 ```properties
 outSms.instance.testRoute.forward.mo.url = https://example.com/mo
@@ -140,7 +150,8 @@ outSms.instance.testRoute.forward.mo.url = https://example.com/mo?from=%p&to=%P&
 outSms.instance.testRoute.forward.mo.format = FORM
 ```
 
-Unlike durable DLR callbacks, MO callbacks are sent as process-local HTTP `POST` requests. HTTP status codes from `200` to `399` are treated as successful. Sendium makes up to 10 attempts with a 120 second delay between failed attempts. The MO retry schedule does not survive a Sendium restart.
+MO callbacks use HTTP `POST` and the [standalone callback retry policy](#standalone-callback-retries).
+If no callback URL is set, the MO forwarder counts and drops the message.
 
 ## Security Notes
 

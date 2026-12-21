@@ -21,6 +21,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -49,7 +50,8 @@ class DlrCorrelatorTest {
         doReturn("dlrcorrelator.correlator").when(worker).getFullName();
         doReturn("correlator").when(worker).getInstanceName();
         doReturn(true).when(worker).acceptsMessages();
-        when(worker.offer(any())).thenAnswer(call -> workerQueue.offer(call.getArgument(0)));
+        when(worker.enqueue(any(), eq(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)))
+                .thenAnswer(call -> workerQueue.enqueue(call.getArgument(0), call.getArgument(1)));
         var routing = new StandardRoutingManager() {
             {
                 var rules = RoutingFileParser.parseRoutingTable(
@@ -88,7 +90,8 @@ class DlrCorrelatorTest {
     @Test
     void failedOfferConsumesMappingAndCountsFailure() {
         putMapping();
-        var accepted = new Queue<>(new LinkedBlockingQueue<StandardMessage>(1));
+        var accepted = spy(new Queue<>(new LinkedBlockingQueue<StandardMessage>(1)));
+        doReturn(false).when(accepted).enqueue(any(), eq(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS));
         var queued = new StandardMessage();
         accepted.offer(queued);
         correlator.setAcceptedQueue(accepted);

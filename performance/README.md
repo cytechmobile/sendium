@@ -9,7 +9,7 @@ simulated SMS provider. **No real SMS messages are sent.**
 The test tool submits messages to Sendium through HTTP or SMPP. Sendium routes and
 forwards them to the tool's simulated SMPP provider. The provider returns
 submission responses and, when requested, successful delivery receipts after
-configurable delays. Sendium uses PostgreSQL to persist and correlate DLR data,
+configurable delays. Sendium uses the selected provider correlation backend (PostgreSQL by default in the workflow),
 then forwards the receipts back to the test tool through HTTP or SMPP.
 
 The code calls the complete test tool a **test harness**. The simulated provider
@@ -24,12 +24,12 @@ flowchart LR
         Receiver["DLR receiver"]
     end
     Sendium["Sendium application"]
-    Database[("PostgreSQL: DLR storage")]
+    Database[("Provider correlation map")]
 
     Client -->|HTTP or SMPP messages| Sendium
     Sendium -->|Outgoing SMPP| Provider
     Provider -->|Responses and delivery receipts| Sendium
-    Sendium <-->|Store and correlate DLR data| Database
+    Sendium <-->|Store and look up provider IDs| Database
     Sendium -->|Forwarded delivery receipts| Receiver
 ```
 

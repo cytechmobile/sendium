@@ -2,8 +2,7 @@ package gr.cytech.sendium.core.worker;
 
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.outbound.OutboundWork.SourceId;
-import gr.cytech.sendium.core.storage.OutboundStorageException;
+import gr.cytech.sendium.core.message.SourceId;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -12,7 +11,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-import static gr.cytech.sendium.core.storage.OutboundStorageException.Reason.CAPACITY_EXCEEDED;
+import static gr.cytech.sendium.core.worker.DlrAdmissionException.Reason.CAPACITY_EXCEEDED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -79,7 +78,7 @@ class MemoryDlrReservationsTest {
         try {
             reservations.reserveAdmission(new SourceId(UUID.randomUUID()), message());
             return true;
-        } catch (OutboundStorageException failure) {
+        } catch (DlrAdmissionException failure) {
             assertThat(failure.reason()).isEqualTo(CAPACITY_EXCEEDED);
             return false;
         }

@@ -83,7 +83,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static gr.cytech.sendium.core.smpp.client.SmppClientWorker.TYPE_SMPP_CLIENT;
@@ -578,41 +577,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     }
 
     @Override
-    public CoordinatedSmppSubmission<M> submitPrepared(M message,
-            OutboundProvider.Retry<M> retry, boolean retryAttempt) throws Exception {
-        return submitPreparedCoordinated(message,
-                (payload, policy) -> retry.retry(payload, policy == NackHandlePolicy.RETRY_ROUTER), retryAttempt);
-    }
-
-    @Override
-    public CoordinatedSmppSubmission<M> submitPrepared(M message,
-            OutboundProvider.Retry<M> retry, boolean retryAttempt, Consumer<? super M> beforeSend) throws Exception {
-        return submitPreparedCoordinated(message,
-                (payload, policy) -> retry.retry(payload, policy == NackHandlePolicy.RETRY_ROUTER), retryAttempt, beforeSend);
-    }
-
-    /** Applies worker preparation before an initial or replacement provider attempt. */
-    public CoordinatedSmppSubmission<M> submitPreparedCoordinated(M message, CoordinatedRetry<M> retry)
-            throws Exception {
-        return submitPreparedCoordinated(message, retry, false);
-    }
-
-    /** Marks replacement work explicitly; message retry counters are not request-attempt identity. */
-    public CoordinatedSmppSubmission<M> submitPreparedCoordinated(M message, CoordinatedRetry<M> retry, boolean retryAttempt)
-            throws Exception {
-        return prepareCoordinated(message, retry, retryAttempt, null);
-    }
-
-    /** Runs the owning lifecycle's guard after preparation filters and before provider requests. */
-    public CoordinatedSmppSubmission<M> submitPreparedCoordinated(M message, CoordinatedRetry<M> retry, boolean retryAttempt,
-                                                                 Consumer<? super M> beforeSend)
-            throws Exception {
-        return prepareCoordinated(message, retry, retryAttempt,
-                Objects.requireNonNull(beforeSend, "dlrProvider|error|reason:missingPreparationGuard"));
-    }
-
-    private CoordinatedSmppSubmission<M> prepareCoordinated(M message, CoordinatedRetry<M> retry, boolean retryAttempt,
-                                                            Consumer<? super M> beforeSend)
+    public CompletionStage<Void> submitPrepared(M message, OutboundProvider.Retry<M> retry, boolean retryAttempt)
             throws Exception {
         if (message instanceof RawProviderDlr || message instanceof ClientDlr || message instanceof ClientMo) {
             throw new IllegalArgumentException("submitToProvider|error|reason:notAnOutboundSms");
@@ -635,26 +600,18 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
                 logger.info("{}", message);
             }
             checkBeforeDoMessageFilters(message);
-            if (beforeSend != null) {
-                beforeSend.accept(message);
-            }
-            return submitCoordinated(message, retry, retryAttempt);
+            return submitCoordinated(message, (payload, policy) -> retry.retry(payload, policy == NackHandlePolicy.RETRY_ROUTER),
+                    retryAttempt, new CoordinatedSmppSubmission<>(true)).completion();
         } catch (FilterException failure) {
             message.body = originalBody;
-            var submission = new CoordinatedSmppSubmission<M>();
-            var part = submission.add(message);
-            submission.seal();
-            part.claimResponse();
             if (failure.getStatusCode() == FilterStatusCodes.DROP) {
-                part.finish(() -> CompletableFuture.completedStage(null));
-            } else {
-                M replacement = (M) Objects.requireNonNull(failure.getMessageObj(), "filter replacement");
-                replacement.body = originalBody;
-                boolean enqueueInstead = failure.getStatusCode() != FilterStatusCodes.RETRY;
-                part.finish(() -> coordinatePreparationFailure(replacement, enqueueInstead, (payload, router) ->
-                        retry.retry(payload, router ? NackHandlePolicy.RETRY_ROUTER : NackHandlePolicy.RETRY_WORKER)));
+                return CompletableFuture.completedStage(null);
             }
-            return submission;
+            M replacement = (M) Objects.requireNonNull(failure.getMessageObj(), "filter replacement");
+            replacement.body = originalBody;
+            boolean enqueueInstead = failure.getStatusCode() != FilterStatusCodes.RETRY;
+            return CompletableFuture.completedStage(null).thenCompose(ignored ->
+                    coordinatePreparationFailure(replacement, enqueueInstead, retry::retry));
         } catch (Exception failure) {
             message.body = originalBody;
             throw failure;
@@ -665,16 +622,16 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
      * Submits lifecycle-owned work explicitly. Retry callbacks must retain the parent's ownership
      * and return a stage covering the replacement attempt, not merely its queue insertion.
      */
-    public CoordinatedSmppSubmission<M> submitCoordinated(M message, CoordinatedRetry<M> retry)
+    public CoordinatedSmppSubmission<M> submitCoordinated(M message, CoordinatedRetry<M> retry, boolean retryAttempt)
             throws SmppInvalidArgumentException {
-        return submitCoordinated(message, retry, false);
+        return submitCoordinated(message, retry, retryAttempt, new CoordinatedSmppSubmission<>());
     }
 
-    public CoordinatedSmppSubmission<M> submitCoordinated(M message, CoordinatedRetry<M> retry, boolean retryAttempt)
+    private CoordinatedSmppSubmission<M> submitCoordinated(M message, CoordinatedRetry<M> retry, boolean retryAttempt,
+                                                           CoordinatedSmppSubmission<M> submission)
             throws SmppInvalidArgumentException {
         Objects.requireNonNull(retry, "retry");
         List<SubmitSm> requests = generateSubmitRequest(message);
-        var submission = new CoordinatedSmppSubmission<M>();
         for (SubmitSm request : requests) {
             M payload = (M) request.getReferenceObject();
             var part = submission.add(payload);
@@ -710,11 +667,6 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
     protected void sendCoordinatedRequest(SubmitSm request) throws Exception {
         getAvailableHandlerForSending().getSession().sendRequestPdu(
                 request, configurationProvider.getLongPrpt(_requestTout), false);
-    }
-
-    boolean handleCoordinatedResponse(Object reference, int status, String responseMessageId) {
-        return handleCoordinatedResponse(reference, status, responseMessageId, status == SmppConstants.STATUS_OK ?
-                ProviderRequestMetrics.Result.ACCEPTED : ProviderRequestMetrics.Result.REJECTED);
     }
 
     boolean handleCoordinatedResponse(Object reference, int status, String responseMessageId, ProviderRequestMetrics.Result result) {
@@ -778,7 +730,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         @SuppressWarnings("unchecked")
         M receipt = (M) ClientDlr.providerRejection(message, providerMessageId, errorCode);
         try {
-            if (acceptedQueue().offer(receipt)) {
+            if (acceptedQueue().enqueue(receipt, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 return;
             }
         } catch (RuntimeException failure) {
@@ -1347,7 +1299,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         @SuppressWarnings("unchecked")
         M raw = (M) new RawProviderDlr(key, from, to, body, state, errorCode, tlvs);
         try {
-            if (!acceptedQueue().offer(raw)) {
+            if (!acceptedQueue().enqueue(raw, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 logger.warn("receiveDlr|error|worker:{}|providerMessageId:{}|reason:acceptedQueueRejected",
                         MessageTrace.value(getFullName()), MessageTrace.value(providerMessageId));
                 response.setCommandStatus(SmppConstants.STATUS_SYSERR);
@@ -1451,7 +1403,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             try {
                 @SuppressWarnings("unchecked")
                 M item = (M) mo;
-                if (!accepted.offer(item)) {
+                if (!accepted.enqueue(item, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                     logger.warn("receiveMo|error|sourceId:{}|worker:{}|reason:acceptedQueueRejected",
                             MessageTrace.value(mo.serial), MessageTrace.value(getFullName()));
                     response.setCommandStatus(SmppConstants.STATUS_SYSERR);

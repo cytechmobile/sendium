@@ -30,7 +30,8 @@
                 <executions><execution><goals><goal>integration-test</goal><goal>verify</goal></goals></execution></executions>
                 <configuration><systemPropertyVariables>
                     <sendium.app.jar>${project.basedir}/../../sendium-app/target/quarkus-app/quarkus-run.jar</sendium.app.jar>
-                    <integration.output.directory>${project.build.directory}/integration-runs</integration.output.directory>
+                     <integration.output.directory>${project.build.directory}/integration-runs</integration.output.directory>
+                    <performance.harness.jar>${project.build.directory}/${project.build.finalName}.jar</performance.harness.jar>
                 </systemPropertyVariables></configuration>
             </plugin></plugins></build>
         </profile>

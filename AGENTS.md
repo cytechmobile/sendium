@@ -20,6 +20,11 @@ These instructions apply to all work in this repository.
 
 - Use [`ApplicationLog`](sendium-core/src/main/java/gr/cytech/sendium/util/ApplicationLog.java) for new or changed application log and exception messages; follow the [logging guidance](docs/08-monitoring-observability.md#writing-application-logs).
 
+## Database Schema Changes
+
+- When a schema exists only on an unreleased feature branch and the cutover calls for fresh stores, update the initial schema in place. Do not bump its version, add a migration, or introduce compatibility code solely for databases created by earlier drafts. Document which draft stores need to be recreated.
+- Never edit a released migration. Add a new migration when changing a released schema.
+
 ## Release Notes and Commit Messages
 
 - Classify changes by the distributed artifact and behavior they affect, not merely whether the work introduces something new. Sendium application releases publish Maven artifacts and rebuild the JVM and native application images.
