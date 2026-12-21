@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 import prepare
-from application_runtime import CREDENTIAL_ENVIRONMENT, runtime_mode, validate_native_build
+from application_runtime import CREDENTIAL_ENVIRONMENT, runtime_mode, storage_profile, validate_native_build
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 from semantics import validate_results
@@ -50,7 +50,7 @@ def validate(document, request):
     prepare.require(application.get("runtime", "jvm") == mode, "Published application runtime mismatch")
     if target == "sendium":
         prepare.require(application.get("messageStorageProfile", "memory/memory/memory") ==
-                        prepare.storage_profile(request["preset"]["runtime"]),
+                        storage_profile(request["preset"]["runtime"]),
                         "Published message storage profile mismatch")
         prepare.require(application["dlrStorage"] == prepare.dlr_storage(request["preset"]["runtime"]),
                         "Published DLR storage mismatch")
@@ -80,7 +80,7 @@ def unavailable(request, code):
                     "jvmArguments": preset["runtime"]["java"]["sendiumArguments"] if runtime_mode(preset) == "jvm" else [],
                     **({"nativeArguments": preset["runtime"]["native"]["arguments"]} if runtime_mode(preset) == "native" else {}),
                      "connections": {}, "dlrStorage": prepare.dlr_storage(preset["runtime"]),
-                     "messageStorageProfile": prepare.storage_profile(preset["runtime"])},
+                     "messageStorageProfile": storage_profile(preset["runtime"])},
                 "infrastructure": {"preset": preset["id"], "region": "unresolved",
                     "sendium": {"requestedInstanceType": preset["aws"]["instanceDefaults"]["sendium"]},
                     "harness": {"requestedInstanceType": preset["aws"]["instanceDefaults"]["harness"]},

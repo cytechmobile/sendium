@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "contracts"))
 from jsonschema import Draft202012Validator, ValidationError
 from preset_validation import validate_preset
-from application_runtime import ACCEPTED_BACKENDS, RUNTIMES, runtime_mode, validate_native_build, verify_elf_header, storage_profile, dlr_storage
+from application_runtime import ACCEPTED_BACKENDS, RUNTIMES, runtime_mode, validate_native_build, verify_elf_header, dlr_storage
 from kannel_identity import SOURCE as KANNEL_SOURCE, validate_build as validate_kannel_build
 
 
