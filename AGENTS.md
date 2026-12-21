@@ -14,7 +14,11 @@ These instructions apply to all work in this repository.
 
 ## Code Comments
 
-- Add comments only when they explain something the code cannot make clear, such as a business decision, compatibility constraint, or non-obvious invariant. Do not restate what readable code already says. Preserve useful rationale when changing existing code.
+- Default to no implementation comments. Start necessary ones with `WHY:` and state the business decision, compatibility constraint, or invariant the code cannot express. Use standard Javadoc for necessary caller contracts. Keep required license headers and tool directives in their prescribed formats.
+- Run the staged comment check from the repository root using the Maven Wrapper for your shell.
+  - macOS, Linux, or Git Bash — `./mvnw -q -N -Plocal-comment-check exec:exec`
+  - Windows PowerShell or Command Prompt — `.\mvnw.cmd -q -N -Plocal-comment-check exec:exec`
+- To run the check before each commit, enable the shared hook with `git config --local core.hooksPath .githooks`. If you already use custom hooks, add the check to your existing pre-commit hook.
 
 ## Application Logging
 
