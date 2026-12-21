@@ -13,7 +13,6 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.util.ArrayDeque;
 
-/** Dispatches Accepted work to its selected worker queue. */
 public final class StandardOutboundDispatch {
     private static final Logger logger = LoggerFactory.getLogger(StandardOutboundDispatch.class);
 

@@ -19,7 +19,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Shared SQL operations and metadata format for the durable provider correlation maps. */
 abstract class JdbcProviderCorrelationMap implements ProviderCorrelationMap {
     private static final Logger logger = LoggerFactory.getLogger(JdbcProviderCorrelationMap.class);
     private static final Duration CLEANUP_INTERVAL = Duration.ofHours(1);

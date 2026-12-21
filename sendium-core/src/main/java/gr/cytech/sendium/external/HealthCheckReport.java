@@ -1,8 +1,5 @@
 package gr.cytech.sendium.external;
 
-/**
- * This class models a health check report.
- */
 public class HealthCheckReport {
     private final String id;
     private final long lastUpdateTime;

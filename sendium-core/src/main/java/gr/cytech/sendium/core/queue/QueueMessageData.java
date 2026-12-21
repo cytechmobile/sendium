@@ -11,7 +11,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
 
-/** Explicit representation of the base fields shared by all queue work kinds. */
 final class QueueMessageData {
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
     private final ObjectNode fields;

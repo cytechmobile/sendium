@@ -15,7 +15,6 @@ import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 
-/** Shared operations for the PostgreSQL and local SQLite queues. */
 abstract class JdbcQueue extends Queue<StandardMessage> {
     private static final long POLL_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
     final DataSource dataSource;

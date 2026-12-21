@@ -2,7 +2,6 @@ package gr.cytech.sendium.core.queue;
 
 import tools.jackson.databind.JsonNode;
 
-/** Strict field readers shared by the queue payload and its extension values. */
 final class QueuePayloadFields {
     private QueuePayloadFields() {
     }

@@ -10,9 +10,6 @@ import org.slf4j.LoggerFactory;
 import java.util.HashSet;
 import java.util.Set;
 
-/**
- * Tracks one SMPP DLR attempt across all generated deliver_sm parts.
- */
 public final class DlrDeliveryBatch<M extends StandardMessage> {
     public static final String COMPLETION_STORAGE_ERROR = "completion_storage_error";
     private static final Logger logger = LoggerFactory.getLogger(DlrDeliveryBatch.class);

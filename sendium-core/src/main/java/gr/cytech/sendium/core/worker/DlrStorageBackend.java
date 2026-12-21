@@ -4,7 +4,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
-/** Internal managed operations, separate from the public receipt-processing contract. */
 interface DlrStorageBackend extends DlrStorage, AutoCloseable {
     String backend();
 
