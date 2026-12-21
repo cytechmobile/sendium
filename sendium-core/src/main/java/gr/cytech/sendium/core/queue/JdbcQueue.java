@@ -1,9 +1,12 @@
 package gr.cytech.sendium.core.queue;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.util.ApplicationLog;
 
 import javax.sql.DataSource;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -34,15 +37,54 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
 
     @Override
     public boolean offer(StandardMessage message) {
+        return insert(message, 0);
+    }
+
+    @Override
+    public void enqueue(StandardMessage message) {
+        if (message != null) {
+            offer(message);
+        }
+    }
+
+    @Override
+    public boolean enqueue(StandardMessage message, long timeoutMillis) {
+        if (timeoutMillis <= 0 || timeoutMillis > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(ApplicationLog.format("enqueueQueueWork", ApplicationLog.Status.ERROR,
+                    ApplicationLog.field("reason", "invalidTimeout")));
+        }
+        return !Thread.currentThread().isInterrupted() && insert(message, timeoutMillis);
+    }
+
+    private boolean insert(StandardMessage message, long timeoutMillis) {
+        long start = System.nanoTime();
         var payload = codec.encode(Objects.requireNonNull(message));
         try (var connection = dataSource.getConnection();
              var statement = connection.prepareStatement(insertSql)) {
+            if (timeoutMillis > 0) {
+                long remainingMillis = timeoutMillis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                if (remainingMillis <= 0 || Thread.currentThread().isInterrupted()) {
+                    return false;
+                }
+                configureEnqueueTimeout(statement, (int) remainingMillis);
+            }
             statement.setInt(1, message.priority);
             statement.setString(2, payload);
             return statement.executeUpdate() == 1;
         } catch (SQLException failure) {
-            throw storageFailure("offerQueueWork", failure);
+            if (timeoutMillis > 0 && enqueueTimedOut(failure)) {
+                return false;
+            }
+            throw storageFailure(timeoutMillis > 0 ? "enqueueQueueWork" : "offerQueueWork", failure);
         }
+    }
+
+    void configureEnqueueTimeout(PreparedStatement statement, int millis) throws SQLException {
+        statement.setQueryTimeout((int) Math.ceilDiv((long) millis, 1_000));
+    }
+
+    boolean enqueueTimedOut(SQLException failure) {
+        return failure instanceof SQLTimeoutException || "57014".equals(failure.getSQLState());
     }
 
     @Override
@@ -96,13 +138,6 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
             // JSON parser diagnostics can include excerpts from the stored message.
             throw new IllegalStateException("pollQueueWork|error|reason:invalidPayload|failureType:" +
                     failure.getClass().getSimpleName());
-        }
-    }
-
-    @Override
-    public void enqueue(StandardMessage message) {
-        if (message != null) {
-            offer(message);
         }
     }
 

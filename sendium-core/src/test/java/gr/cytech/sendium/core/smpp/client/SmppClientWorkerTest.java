@@ -142,6 +142,41 @@ class SmppClientWorkerTest {
     }
 
     @Test
+    void workerReturnsProviderRetryToAcceptedWithOriginalSourceId() throws Exception {
+        var queue = new Queue<StandardMessage>();
+        var accepted = new Queue<StandardMessage>();
+        var original = messageWithNetwork();
+        original.rtxCnt = 1;
+        String sourceId = UUID.randomUUID().toString();
+        original.serial = sourceId;
+        var retry = messageWithNetwork();
+        retry.serial = UUID.randomUUID().toString();
+        LegacyRateWorker worker = new LegacyRateWorker() {
+            @Override
+            public CompletionStage<Void> submitPrepared(StandardMessage message, Retry<StandardMessage> callback, boolean retryAttempt) {
+                assertThat(message).isSameAs(original);
+                assertThat(retryAttempt).isTrue();
+                keepOnRunning = false;
+                return callback.retry(retry, false);
+            }
+        };
+        queue.enqueue(original);
+        worker.useQueue(queue);
+        worker.setAcceptedQueue(accepted);
+        var container = mock(ArcContainer.class);
+        when(container.requestContext()).thenReturn(mock(ManagedContext.class));
+        try (var arc = mockStatic(Arc.class)) {
+            arc.when(Arc::container).thenReturn(container);
+            worker.new Worker(0).run();
+        }
+
+        assertThat(accepted.poll()).isSameAs(retry);
+        assertThat(retry.serial).isEqualTo(sourceId);
+        assertThat(accepted.isEmpty()).isTrue();
+        assertThat(queue.isEmpty()).isTrue();
+    }
+
+    @Test
     void legacyAndCoordinatedMessagesShareTheConfiguredWorkerRateLimit() throws Exception {
         var worker = new LegacyRateWorker();
         var limiter = mock(RateLimiter.class);
@@ -533,7 +568,9 @@ class SmppClientWorkerTest {
         var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
         worker.setAcceptedQueue(accepted);
         worker.failCoordinatedHandoff = true;
-        var completion = worker.submitFromAccepted(messageWithDlrMetadata("account-a"), accepted).toCompletableFuture();
+        var completion = worker.submitPrepared(messageWithDlrMetadata("account-a"), (payload, router) -> {
+            throw new AssertionError("A failed handoff must not resend the SMS");
+        }, false).toCompletableFuture();
         assertThat(completion).isNotDone();
 
         var reference = worker.coordinatedRequests.getFirst().getReferenceObject();
@@ -913,7 +950,7 @@ class SmppClientWorkerTest {
     }
 
     @Vetoed
-    private static final class LegacyRateWorker extends TestSmppClientWorker {
+    private static class LegacyRateWorker extends TestSmppClientWorker {
         private int permits;
         private int legacySends;
         private int coordinatedSends;

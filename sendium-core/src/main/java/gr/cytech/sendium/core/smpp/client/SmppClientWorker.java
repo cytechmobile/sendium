@@ -730,7 +730,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         @SuppressWarnings("unchecked")
         M receipt = (M) ClientDlr.providerRejection(message, providerMessageId, errorCode);
         try {
-            if (acceptedQueue().offer(receipt)) {
+            if (acceptedQueue().enqueue(receipt, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 return;
             }
         } catch (RuntimeException failure) {
@@ -1299,7 +1299,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         @SuppressWarnings("unchecked")
         M raw = (M) new RawProviderDlr(key, from, to, body, state, errorCode, tlvs);
         try {
-            if (!acceptedQueue().offer(raw)) {
+            if (!acceptedQueue().enqueue(raw, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 logger.warn("receiveDlr|error|worker:{}|providerMessageId:{}|reason:acceptedQueueRejected",
                         MessageTrace.value(getFullName()), MessageTrace.value(providerMessageId));
                 response.setCommandStatus(SmppConstants.STATUS_SYSERR);
@@ -1403,7 +1403,7 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
             try {
                 @SuppressWarnings("unchecked")
                 M item = (M) mo;
-                if (!accepted.offer(item)) {
+                if (!accepted.enqueue(item, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                     logger.warn("receiveMo|error|sourceId:{}|worker:{}|reason:acceptedQueueRejected",
                             MessageTrace.value(mo.serial), MessageTrace.value(getFullName()));
                     response.setCommandStatus(SmppConstants.STATUS_SYSERR);

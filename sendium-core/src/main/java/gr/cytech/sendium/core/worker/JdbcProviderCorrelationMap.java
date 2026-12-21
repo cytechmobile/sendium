@@ -38,22 +38,22 @@ abstract class JdbcProviderCorrelationMap implements ProviderCorrelationMap {
         this.clock = Objects.requireNonNull(clock);
         putSql = """
             INSERT INTO %s
-                (provider_name, provider_message_id, source_id, accepted_at, return_metadata)
+                (provider_name, provider_message_id, source_id, sent_at, payload)
             VALUES (?, ?, %s, ?, %s)
             ON CONFLICT (provider_name, provider_message_id) DO UPDATE SET
-                source_id = EXCLUDED.source_id, accepted_at = EXCLUDED.accepted_at,
-                return_metadata = EXCLUDED.return_metadata
+                source_id = EXCLUDED.source_id, sent_at = EXCLUDED.sent_at,
+                payload = EXCLUDED.payload
             """.formatted(table, sourceIdParameter, metadataParameter);
         findSql = """
-            SELECT source_id, return_metadata, accepted_at FROM %s
-            WHERE provider_name = ? AND provider_message_id = ? AND accepted_at > ?
+            SELECT source_id, payload, sent_at FROM %s
+            WHERE provider_name = ? AND provider_message_id = ? AND sent_at > ?
             """.formatted(table);
         removeSql = """
             DELETE FROM %s
             WHERE provider_name = ? AND provider_message_id = ?
-                AND source_id = %s AND accepted_at = ? AND return_metadata = %s
+                AND source_id = %s AND sent_at = ? AND payload = %s
             """.formatted(table, sourceIdParameter, metadataParameter);
-        expireSql = "DELETE FROM " + table + " WHERE accepted_at <= ?";
+        expireSql = "DELETE FROM " + table + " WHERE sent_at <= ?";
     }
 
     abstract Object timestamp(Instant instant);

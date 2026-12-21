@@ -11,6 +11,7 @@ import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -77,6 +78,24 @@ class PostgresqlQueueIT {
         assertThat(restoredMo.callbackUrl()).isEqualTo(mo.callbackUrl());
         assertThat(restoredMo.callbackFormat()).isEqualTo(mo.callbackFormat());
         assertThat(restoredMo.forwardingAttempts()).isEqualTo(4);
+    }
+
+    @Test
+    @Timeout(10)
+    void timedEnqueueCancelsInsertBlockedByATableLock() throws Exception {
+        var queue = PostgresqlQueue.worker(DATA_SOURCE, "blocked_enqueue", false);
+        var sms = message();
+
+        try (var connection = DATA_SOURCE.getConnection(); var statement = connection.createStatement()) {
+            connection.setAutoCommit(false);
+            statement.execute("LOCK TABLE sendium_outbound.blocked_enqueue_queue IN ACCESS EXCLUSIVE MODE");
+            assertThat(queue.enqueue(sms, 1_000)).isFalse();
+            connection.rollback();
+        }
+
+        assertThat(queue.poll()).isNull();
+        assertThat(queue.enqueue(sms, 1_000)).isTrue();
+        assertThat(queue.poll().serial).isEqualTo(sms.serial);
     }
 
     @Test

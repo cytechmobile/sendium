@@ -40,8 +40,8 @@ using only memory and file backends needs no PostgreSQL connection.
 
 - Each accepted SMPP part has its own gateway message ID and keeps its wire headers.
 - `sendium.message.accepted.capacity` bounds the memory Accepted queue (default `10000`).
-  `sendium.message.selection-batch-size` limits routing work per cycle (default `100`).
-  `sendium.message.accepted.poll-batch-size` controls rows removed per poll (default `1`).
+  `sendium.message.accepted.poll-batch-size` limits the items removed and routed in one cycle (default `500`).
+  The next cycle starts immediately after progress; if no work progresses, the router waits 100 ms.
 - Polling removes queued work. Persistent queues keep work that has not been polled. A crash
   after a destructive poll can lose in-flight work, including any unprocessed items in a batch.
 - A routing miss is offered back to Accepted. If a selected worker rejects an offer, Sendium

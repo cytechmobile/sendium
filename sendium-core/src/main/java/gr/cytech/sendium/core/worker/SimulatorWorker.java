@@ -157,7 +157,7 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
         var raw = new RawProviderDlr(key, message.from, message.to, "", outcome.state, outcome.error, null);
         var correlation = new ProviderCorrelationMap.Correlation(message.serial, message.dlrReturnMetadata, Instant.now());
         try {
-            if (acceptedQueue().offer(new ClientDlr(raw, correlation))) {
+            if (acceptedQueue().enqueue(new ClientDlr(raw, correlation), Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 return;
             }
         } catch (RuntimeException failure) {

@@ -14,6 +14,7 @@ import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 public class Queue<T extends StandardMessage> {
+    public static final long DEFAULT_ENQUEUE_TIMEOUT_MILLIS = 5_000;
     private static final Logger logger = LoggerFactory.getLogger(Queue.class);
 
     private BlockingQueue<T> queue;
@@ -70,6 +71,16 @@ public class Queue<T extends StandardMessage> {
             return;
         }
         queue.put(msg);
+    }
+
+    /** Returns false if the handoff times out or is interrupted. */
+    public boolean enqueue(T message, long timeoutMillis) {
+        try {
+            return queue.offer(message, timeoutMillis, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     public T dequeue() throws InterruptedException {

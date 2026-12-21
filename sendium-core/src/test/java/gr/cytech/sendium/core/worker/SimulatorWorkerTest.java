@@ -127,7 +127,9 @@ class SimulatorWorkerTest {
         worker.setAcceptedQueue(accepted);
         var sent = message();
 
-        worker.submitFromAccepted(sent, accepted).toCompletableFuture().join();
+        worker.submitPrepared(sent, (payload, router) -> {
+            throw new AssertionError("Successful submission must not schedule a retry");
+        }, false).toCompletableFuture().join();
 
         assertThat(accepted.poll()).isInstanceOfSatisfying(ClientDlr.class, receipt -> {
             assertThat(receipt.serial).isEqualTo(sent.serial);
@@ -147,7 +149,9 @@ class SimulatorWorkerTest {
         worker.postSendFailure = failure;
         var sent = message();
 
-        var completion = worker.submitFromAccepted(sent, accepted).toCompletableFuture();
+        var completion = worker.submitPrepared(sent, (payload, router) -> {
+            throw new AssertionError("A failed handoff must not resend the SMS");
+        }, false).toCompletableFuture();
 
         assertThat(completion).isCompletedExceptionally();
         assertThatThrownBy(completion::join).hasCause(failure);

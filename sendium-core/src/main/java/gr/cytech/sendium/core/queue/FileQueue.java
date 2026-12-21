@@ -1,8 +1,12 @@
 package gr.cytech.sendium.core.queue;
 
 import gr.cytech.sendium.core.storage.OutboundDatabaseFile;
+import org.sqlite.SQLiteConnection;
+import org.sqlite.SQLiteErrorCode;
 
 import java.nio.file.Path;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.util.regex.Pattern;
 
 /** A destructive queue persisted in one local SQLite file. */
@@ -37,5 +41,15 @@ public final class FileQueue extends JdbcQueue {
     String rowLockClause() {
         // SQLite's IMMEDIATE transaction serializes writers before selecting rows.
         return "";
+    }
+
+    @Override
+    void configureEnqueueTimeout(PreparedStatement statement, int millis) throws SQLException {
+        statement.getConnection().unwrap(SQLiteConnection.class).setBusyTimeout(millis);
+    }
+
+    @Override
+    boolean enqueueTimedOut(SQLException failure) {
+        return (failure.getErrorCode() & 0xff) == SQLiteErrorCode.SQLITE_BUSY.code || super.enqueueTimedOut(failure);
     }
 }

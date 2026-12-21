@@ -103,8 +103,7 @@ settings in `smsg.properties`.
 | `sendium.message.file.path` | `SENDIUM_MESSAGE_FILE_PATH` | Required for file storage |
 | `sendium.message.postgresql.enabled` | `SENDIUM_MESSAGE_POSTGRESQL_ENABLED` | `false` |
 | `sendium.message.accepted.capacity` | `SENDIUM_MESSAGE_ACCEPTED_CAPACITY` | `10000` for memory |
-| `sendium.message.accepted.poll-batch-size` | `SENDIUM_MESSAGE_ACCEPTED_POLL_BATCH_SIZE` | `1` |
-| `sendium.message.selection-batch-size` | `SENDIUM_MESSAGE_SELECTION_BATCH_SIZE` | `100` |
+| `sendium.message.accepted.poll-batch-size` | `SENDIUM_MESSAGE_ACCEPTED_POLL_BATCH_SIZE` | `500` |
 
 Set a worker's backend in `smsg.properties` with `outSms.instance.<name>.queue.backend`.
 Valid backend values are `memory`, `file`, and `postgresql`. Batch sizes and memory capacity

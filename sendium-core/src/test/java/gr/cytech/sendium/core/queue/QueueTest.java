@@ -4,11 +4,22 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.SynchronousQueue;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class QueueTest {
+
+    @Test
+    void timedEnqueueReturnsFalseForAFullQueue() {
+        var queue = new Queue<>(new ArrayBlockingQueue<StandardMessage>(1));
+        var first = message("first", 1);
+        assertThat(queue.enqueue(first, 20)).isTrue();
+        assertThat(queue.enqueue(message("blocked", 1), 20)).isFalse();
+        assertThat(queue.poll()).isSameAs(first);
+        assertThat(queue.poll()).isNull();
+    }
 
     @Test
     void defaultQueueDequeuesInFifoOrder() throws Exception {

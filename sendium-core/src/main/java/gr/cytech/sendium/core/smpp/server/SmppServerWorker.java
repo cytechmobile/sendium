@@ -1046,7 +1046,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 rejectIngress(event, SmppConstants.STATUS_SUBMITFAIL);
                 return false;
             }
-            if (!acceptedQueue().offer(event.pMsg)) {
+            if (!acceptedQueue().enqueue(event.pMsg, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 logger.warn("submitMessage|rejected|ingress:smppserver|sourceId:{}|reason:acceptedQueueRejected", gatewayMessageId);
                 rejectIngress(event, SmppConstants.STATUS_THROTTLED);
                 return false;

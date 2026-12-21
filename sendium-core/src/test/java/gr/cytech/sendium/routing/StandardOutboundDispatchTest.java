@@ -3,7 +3,6 @@ package gr.cytech.sendium.routing;
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
-import gr.cytech.sendium.core.worker.OutboundProvider;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -12,14 +11,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
-import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -38,7 +35,8 @@ class StandardOutboundDispatchTest {
         var accepted = new Queue<StandardMessage>();
         var workerQueue = new Queue<StandardMessage>();
         var provider = worker();
-        when(provider.offer(any())).thenAnswer(call -> workerQueue.offer(call.getArgument(0)));
+        when(provider.enqueue(any(), eq(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)))
+                .thenAnswer(call -> workerQueue.enqueue(call.getArgument(0), call.getArgument(1)));
         var routing = mock(StandardRoutingManager.class);
         var message = message("hello");
         when(routing.lookupForLifecycle(message)).thenReturn(new RoutingLookupResult(List.of(provider), true));
@@ -53,26 +51,6 @@ class StandardOutboundDispatchTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
-    void requeuesProviderRetryWithSameSourceId() throws Exception {
-        var accepted = new Queue<StandardMessage>();
-        OutboundProvider<StandardMessage> provider = mock(OutboundProvider.class, CALLS_REAL_METHODS);
-        var original = message("original");
-        var retry = message("prepared retry");
-        when(provider.submitPrepared(any(), any(), anyBoolean())).thenAnswer(call -> {
-            OutboundProvider.Retry<StandardMessage> callback = call.getArgument(1);
-            callback.retry(retry, false).toCompletableFuture().join();
-            return CompletableFuture.completedStage(null);
-        });
-
-        provider.submitFromAccepted(original, accepted);
-
-        assertThat(accepted.poll()).isSameAs(retry);
-        assertThat(retry.serial).isEqualTo(original.serial);
-        assertThat(accepted.poll()).isNull();
-    }
-
-    @Test
     void workerOfferRejectionIsCountedAndDoesNotStallDispatch() throws Exception {
         var accepted = new Queue<StandardMessage>();
         var provider = worker();
@@ -80,16 +58,16 @@ class StandardOutboundDispatchTest {
         when(routing.lookupForLifecycle(any())).thenReturn(new RoutingLookupResult(List.of(provider), true));
         var first = message("rejected");
         var second = message("offered");
-        when(provider.offer(same(first))).thenReturn(false);
-        when(provider.offer(same(second))).thenReturn(true);
+        when(provider.enqueue(same(first), eq(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS))).thenReturn(false);
+        when(provider.enqueue(same(second), eq(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS))).thenReturn(true);
         accepted.offer(first);
         accepted.offer(second);
 
         var rejected = metrics.counter("rejected");
         assertThat(StandardOutboundDispatch.dispatchAccepted(accepted, routing, rejected)).isTrue();
         assertThat(StandardOutboundDispatch.dispatchAccepted(accepted, routing, rejected)).isTrue();
-        verify(provider).offer(same(first));
-        verify(provider).offer(same(second));
+        verify(provider).enqueue(same(first), eq(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS));
+        verify(provider).enqueue(same(second), eq(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS));
         assertThat(accepted.isEmpty()).isTrue();
         assertThat(rejected.count()).isEqualTo(1);
     }
@@ -129,13 +107,13 @@ class StandardOutboundDispatchTest {
         assertThatThrownBy(() -> StandardOutboundDispatch.dispatchAccepted(accepted, routing, rejected))
                 .isInstanceOf(UnsupportedOperationException.class)
                 .hasMessageContaining("copiedRouteUnsupported");
-        verify(provider, never()).offer(any());
+        verify(provider, never()).enqueue(any(), eq(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS));
         assertThat(rejected.count()).isZero();
 
         routing.parseNewRoutingTable(RoutingFileParser.parseRoutingTable(List.of("provider::default:")), List.of(provider));
-        when(provider.offer(message)).thenReturn(true);
+        when(provider.enqueue(message, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)).thenReturn(true);
         assertThat(StandardOutboundDispatch.dispatchAccepted(accepted, routing, rejected)).isTrue();
-        verify(provider).offer(message);
+        verify(provider).enqueue(message, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS);
         assertThat(accepted.isEmpty()).isTrue();
     }
 

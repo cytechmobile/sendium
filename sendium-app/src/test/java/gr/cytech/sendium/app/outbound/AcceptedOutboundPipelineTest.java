@@ -39,6 +39,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -58,11 +59,12 @@ class AcceptedOutboundPipelineTest {
     @Inject InMemoryQueueProvider legacyQueues;
 
     @Test
-    void ingressDoesNotAcknowledgeARejectedAcceptedOffer() throws Exception {
+    void ingressReturnsServiceUnavailableWhenAcceptedEnqueueTimesOut() throws Exception {
         beans.paused = true;
         URI uri = URI.create(endpoint + "?username=http-user&password=secret&from=Sender&to=306900000001&text=Hello");
         try (HttpClient client = HttpClient.newHttpClient()) {
-            var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5)).GET().build();
+            var request = HttpRequest.newBuilder(uri)
+                    .timeout(Duration.ofMillis(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS).plusSeconds(5)).GET().build();
             var first = client.send(request, HttpResponse.BodyHandlers.ofString());
             assertThat(first.statusCode()).isEqualTo(202);
             assertThat(client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(503);
@@ -155,7 +157,7 @@ class AcceptedOutboundPipelineTest {
             when(worker.getFullName()).thenReturn("test." + name);
             when(worker.getInstanceName()).thenReturn(name);
             when(worker.acceptsMessages()).thenReturn(true);
-            when(worker.offer(any())).thenAnswer(call -> queue.offer(call.getArgument(0)));
+            when(worker.enqueue(any(), anyLong())).thenAnswer(call -> queue.enqueue(call.getArgument(0), call.getArgument(1)));
             return worker;
         }
 

@@ -248,7 +248,7 @@ public class KannelResource {
                 msg.dlrReturnMetadata = DlrReturnMetadata.http(usr, msg.from, msg.to, dlrUrl, requestedMask);
             }
             if (acceptedQueue != null) {
-                if (!acceptedQueue.offer(msg)) {
+                if (!acceptedQueue.enqueue(msg, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                     logger.warn("submitMessage|rejected|ingress:http|sourceId:{}|reason:acceptedQueueRejected",
                             MessageTrace.value(msg.serial));
                     return Response.status(Response.Status.SERVICE_UNAVAILABLE)

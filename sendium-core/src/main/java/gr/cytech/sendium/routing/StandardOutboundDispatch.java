@@ -73,7 +73,7 @@ public final class StandardOutboundDispatch {
         @SuppressWarnings("unchecked")
         var worker = (AbstractOutWorker<StandardMessage>) result.getDestinations().getFirst();
         try {
-            if (worker.offer(message)) {
+            if (worker.enqueue(message, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 return true;
             }
             recordRejectedHandoff(rejectedHandoffs, worker, message, "workerQueueRejected");
@@ -85,7 +85,7 @@ public final class StandardOutboundDispatch {
 
     private static void returnToAccepted(Queue<StandardMessage> accepted, StandardMessage message) {
         try {
-            if (!accepted.offer(message)) {
+            if (!accepted.enqueue(message, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 logger.warn("outboundDispatch|error|sourceId:{}|reason:acceptedQueueRejected", MessageTrace.value(message.serial));
             }
         } catch (RuntimeException failure) {

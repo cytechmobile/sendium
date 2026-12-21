@@ -2,6 +2,7 @@ package gr.cytech.sendium.core.queue;
 
 import gr.cytech.sendium.core.message.StandardMessage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
@@ -26,6 +27,24 @@ class FileQueueContractTest {
         assertThat(FileQueue.accepted(directory).poll()).isNull();
         assertThat(FileQueue.worker(directory, "carrier_a", false).poll().serial).isEqualTo(sms.serial);
         assertThat(FileQueue.worker(directory, "carrier_a", false).poll()).isNull();
+    }
+
+    @Test
+    @Timeout(3)
+    void timedEnqueueDoesNotInsertWhileAnotherConnectionHoldsTheWriteLock() throws Exception {
+        var queue = FileQueue.accepted(directory);
+        var sms = new StandardMessage();
+        sms.serial = "blocked";
+
+        try (var connection = queue.dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+            assertThat(queue.enqueue(sms, 50)).isFalse();
+            connection.rollback();
+        }
+
+        assertThat(queue.poll()).isNull();
+        assertThat(queue.enqueue(sms, 100)).isTrue();
+        assertThat(queue.poll().serial).isEqualTo(sms.serial);
     }
 
     @Test

@@ -50,7 +50,6 @@ public class StandaloneOutboundPipeline implements HealthCheck {
     @Inject MeterRegistry metrics;
     private Counter rejectedHandoffs;
     private ScheduledExecutorService processors;
-    private int batchSize;
     private int acceptedPollBatchSize;
     private String correlationBackend;
     private final Object schedulingLock = new Object();
@@ -76,8 +75,7 @@ public class StandaloneOutboundPipeline implements HealthCheck {
     }
 
     void start(@Observes @Priority(Interceptor.Priority.APPLICATION + 100) StartupEvent event) {
-        batchSize = positive(config, "selection-batch-size", 100);
-        acceptedPollBatchSize = positive(config, "accepted.poll-batch-size", 1);
+        acceptedPollBatchSize = positive(config, "accepted.poll-batch-size", 500);
         correlationBackend = config.getOptionalValue("sendium.message.provider-correlation.backend", String.class).orElse("memory");
         rejectedHandoffs = metrics.counter("sendium.outbound.worker.handoff.rejected");
         processors = Executors.newSingleThreadScheduledExecutor(task -> {
@@ -133,21 +131,12 @@ public class StandaloneOutboundPipeline implements HealthCheck {
         if (configuration.getBlnPrpt(AbstractRoutingManager._pause)) {
             return false;
         }
-        int processed = 0;
-        while (processed < batchSize) {
-            try {
-                int limit = Math.min(acceptedPollBatchSize, batchSize - processed);
-                int routed = StandardOutboundDispatch.dispatchAcceptedBatch(acceptedQueue, routing, rejectedHandoffs, limit);
-                processed += routed;
-                if (routed < limit) {
-                    break;
-                }
-            } catch (Exception failure) {
-                logger.warn("outboundDispatch|error|reason:{}", failure.getClass().getSimpleName());
-                break;
-            }
+        try {
+            return StandardOutboundDispatch.dispatchAcceptedBatch(acceptedQueue, routing, rejectedHandoffs, acceptedPollBatchSize) > 0;
+        } catch (Exception failure) {
+            logger.warn("outboundDispatch|error|reason:{}", failure.getClass().getSimpleName());
+            return false;
         }
-        return processed > 0;
     }
 
     void stop(@Observes @Priority(Interceptor.Priority.PLATFORM_BEFORE) ShutdownEvent event) throws InterruptedException {

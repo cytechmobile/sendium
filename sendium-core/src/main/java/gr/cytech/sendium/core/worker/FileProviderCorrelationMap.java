@@ -17,13 +17,13 @@ public final class FileProviderCorrelationMap extends JdbcProviderCorrelationMap
                 provider_name TEXT NOT NULL,
                 provider_message_id TEXT NOT NULL,
                 source_id TEXT NOT NULL,
-                accepted_at INTEGER NOT NULL,
-                return_metadata TEXT NOT NULL,
+                sent_at INTEGER NOT NULL,
+                payload TEXT NOT NULL,
                 PRIMARY KEY (provider_name, provider_message_id)
             ) STRICT
             """;
     private static final String EXPIRY_INDEX = """
-            CREATE INDEX provider_correlation_accepted_at_idx ON provider_correlation (accepted_at)
+            CREATE INDEX provider_correlation_sent_at_idx ON provider_correlation (sent_at)
             """;
 
     public FileProviderCorrelationMap(Path directory) {

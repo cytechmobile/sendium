@@ -144,7 +144,7 @@ public class NativeMessageResource {
             if (acceptedQueue == null) {
                 return error(503, "ADMISSION_UNAVAILABLE", "Message admission is unavailable; try again later");
             }
-            if (!acceptedQueue.offer(message)) {
+            if (!acceptedQueue.enqueue(message, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 logger.warn("submitMessage|rejected|ingress:native|sourceId:{}|reason:acceptedQueueRejected", id);
                 return error(503, "ADMISSION_UNAVAILABLE", "Message admission is unavailable; try again later");
             }
