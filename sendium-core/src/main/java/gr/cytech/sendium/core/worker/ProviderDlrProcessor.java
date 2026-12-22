@@ -1,5 +1,6 @@
 package gr.cytech.sendium.core.worker;
 
+import gr.cytech.sendium.util.ApplicationLog;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.Gauge;
@@ -25,6 +26,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 @ApplicationScoped
 @Startup
@@ -165,7 +168,8 @@ public class ProviderDlrProcessor implements AutoCloseable {
                 complete(pending, result.state(), result.failure());
             }
         } catch (Exception e) {
-            logger.error("Provider DLR batch persistence failed; events={}", batch.size(), e);
+            ApplicationLog.write(logger.atError().setCause(e), "persistProviderDlrBatch", ApplicationLog.Status.ERROR,
+                    field("eventCount", batch.size()));
             for (Pending pending : batch) {
                 complete(pending, Optional.empty(), e);
             }

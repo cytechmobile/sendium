@@ -1,6 +1,7 @@
 package gr.cytech.sendium.core.worker;
 
 import gr.cytech.sendium.core.message.DlrReturnMetadata.HttpCallbackFormat;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,6 +28,8 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public class PostgresqlDlrStorage implements DlrStorageBackend {
     private static final Logger logger = LoggerFactory.getLogger(PostgresqlDlrStorage.class);
@@ -469,7 +472,9 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
                         !"40P01".equals(sql.getSQLState())) {
                     throw e;
                 }
-                logger.warn("Retrying rolled-back provider batch after PostgreSQL deadlock; attempt={}", attempt + 1);
+                ApplicationLog.write(logger.atWarn(), "persistProviderDlrBatch", ApplicationLog.Status.ERROR,
+                        field("backend", "postgresql"), field("reason", "deadlock"), field("action", "retry"),
+                        field("attempt", attempt + 1));
             }
         }
     }
@@ -1032,7 +1037,8 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
                 deleteExpiredState();
             }
         } catch (RuntimeException e) {
-            logger.warn("DLR retention cleanup failed; retrying after the next interval");
+            ApplicationLog.write(logger.atWarn(), "postgresqlDlrRetention", ApplicationLog.Status.ERROR,
+                    field("action", "retryNextInterval"));
         } finally {
             lastExpiryCheck = System.currentTimeMillis();
             expiryInProgress.set(false);
@@ -1073,9 +1079,10 @@ public class PostgresqlDlrStorage implements DlrStorageBackend {
     }
 
     private DlrStorageException failure(String operation, SQLException cause) {
-        logger.error("Failed to {}: sqlState={} errorCode={} reason={}",
-                operation, cause.getSQLState(), cause.getErrorCode(), cause.getMessage());
-        logger.debug("DLR storage failure details while attempting to {}", operation, cause);
+        ApplicationLog.write(logger.atError(), "postgresqlDlrStorage", ApplicationLog.Status.ERROR,
+                field("action", operation), field("sqlState", cause.getSQLState()), field("errorCode", cause.getErrorCode()));
+        ApplicationLog.write(logger.atDebug().setCause(cause), "postgresqlDlrStorage", ApplicationLog.Status.ERROR,
+                field("action", operation));
         return new DlrStorageException("Failed to " + operation, cause);
     }
 

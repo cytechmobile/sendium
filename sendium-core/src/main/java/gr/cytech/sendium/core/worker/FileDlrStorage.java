@@ -1,6 +1,7 @@
 package gr.cytech.sendium.core.worker;
 
 import gr.cytech.sendium.core.message.DlrReturnMetadata.HttpCallbackFormat;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +34,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 /**
  * Local SQLite DLR storage owned by one process. Every operation runs under one monitor, so readers never observe
@@ -640,7 +643,8 @@ final class FileDlrStorage implements DlrStorageBackend {
                 deleted = expireFailures(CLEANUP_UNIT);
             } while (deleted == CLEANUP_UNIT);
         } catch (DlrStorageException e) {
-            logger.warn("fileDlrRetention|error|reason:{}", reason(e.getCause() == null ? e : e.getCause()), e);
+            ApplicationLog.write(logger.atWarn().setCause(e), "fileDlrRetention", ApplicationLog.Status.ERROR,
+                    field("reason", reason(e.getCause() == null ? e : e.getCause())));
         }
     }
 

@@ -6,6 +6,7 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Correlation;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Key;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -15,6 +16,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.locks.Lock;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 /** Resolves terminal provider receipts without making client forwarding part of the correlation operation. */
 @Dependent
@@ -44,7 +47,8 @@ public class DlrCorrelator extends AbstractOutWorker<StandardMessage> {
     @Override
     public StandardMessage doMessage(int threadIndex, StandardMessage message) {
         if (!(message instanceof RawProviderDlr receipt)) {
-            logger.warn("dlrCorrelate|error|sourceId:{}|reason:unexpectedMessageType", MessageTrace.value(message.serial));
+            ApplicationLog.write(logger.atWarn(), "dlrCorrelate", ApplicationLog.Status.ERROR,
+                    field("sourceId", message.serial), field("reason", "unexpectedMessageType"));
             return null;
         }
         if (!DlrService.isTerminalDlrState(receipt.state)) {
@@ -58,8 +62,9 @@ public class DlrCorrelator extends AbstractOutWorker<StandardMessage> {
             var mapping = correlations.find(key);
             if (mapping.isEmpty()) {
                 missingMappings.increment();
-                logger.warn("dlrCorrelate|unresolved|provider:{}|providerMessageId:{}|reason:missingMapping",
-                        MessageTrace.value(key.providerName()), MessageTrace.value(key.providerMessageId()));
+                ApplicationLog.write(logger.atWarn(), "dlrCorrelate", MessageTrace.Status.UNRESOLVED,
+                        field("provider", key.providerName()), field("providerMessageId", key.providerMessageId()),
+                        field("reason", "missingMapping"));
             } else {
                 Correlation correlation = mapping.orElseThrow();
                 try {
@@ -70,9 +75,9 @@ public class DlrCorrelator extends AbstractOutWorker<StandardMessage> {
             }
         } catch (RuntimeException failure) {
             mapErrors.increment();
-            logger.warn("dlrCorrelate|error|provider:{}|providerMessageId:{}|reason:mapError|failureType:{}",
-                    MessageTrace.value(key.providerName()), MessageTrace.value(key.providerMessageId()),
-                    failure.getClass().getSimpleName());
+            ApplicationLog.write(logger.atWarn(), "dlrCorrelate", ApplicationLog.Status.ERROR,
+                    field("provider", key.providerName()), field("providerMessageId", key.providerMessageId()),
+                    field("reason", "mapError"), field("failureType", failure.getClass().getSimpleName()));
         } finally {
             lock.unlock();
         }
@@ -84,12 +89,14 @@ public class DlrCorrelator extends AbstractOutWorker<StandardMessage> {
         try {
             if (accepted == null || !accepted.enqueue(new ClientDlr(receipt, correlation), Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 failedHandoffs.increment();
-                logger.warn("dlrCorrelate|error|sourceId:{}|reason:acceptedQueueRejected", MessageTrace.value(correlation.sourceId()));
+                ApplicationLog.write(logger.atWarn(), "dlrCorrelate", ApplicationLog.Status.ERROR,
+                        field("sourceId", correlation.sourceId()), field("reason", "acceptedQueueRejected"));
             }
         } catch (RuntimeException failure) {
             failedHandoffs.increment();
-            logger.warn("dlrCorrelate|error|sourceId:{}|reason:acceptedQueueUnavailable|failureType:{}",
-                    MessageTrace.value(correlation.sourceId()), failure.getClass().getSimpleName());
+            ApplicationLog.write(logger.atWarn(), "dlrCorrelate", ApplicationLog.Status.ERROR,
+                    field("sourceId", correlation.sourceId()), field("reason", "acceptedQueueUnavailable"),
+                    field("failureType", failure.getClass().getSimpleName()));
         }
     }
 }

@@ -3,6 +3,7 @@ package gr.cytech.sendium.core.worker;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.DlrReturnMetadata.DeliveryChannel;
 import gr.cytech.sendium.core.message.DlrReturnMetadata.HttpCallbackFormat;
+import gr.cytech.sendium.util.ApplicationLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.json.JsonMapper;
@@ -20,6 +21,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 abstract class JdbcProviderCorrelationMap implements ProviderCorrelationMap {
     private static final Logger logger = LoggerFactory.getLogger(JdbcProviderCorrelationMap.class);
@@ -155,7 +158,8 @@ abstract class JdbcProviderCorrelationMap implements ProviderCorrelationMap {
             statement.executeUpdate();
         } catch (SQLException failure) {
             // WHY: Lookups always exclude expired entries even if physical cleanup fails.
-            logger.warn("providerCorrelation|error|action:expire|sqlState:{}", failure.getSQLState());
+            ApplicationLog.write(logger.atWarn(), "providerCorrelation", ApplicationLog.Status.ERROR,
+                    field("action", "expire"), field("sqlState", String.valueOf(failure.getSQLState())));
         }
     }
 
