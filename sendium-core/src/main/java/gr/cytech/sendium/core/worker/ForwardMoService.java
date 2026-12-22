@@ -1,5 +1,7 @@
 package gr.cytech.sendium.core.worker;
 
+import gr.cytech.sendium.util.ApplicationLog;
+import gr.cytech.sendium.util.MessageTrace;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,6 +17,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 @ApplicationScoped
 public class ForwardMoService {
@@ -56,7 +60,8 @@ public class ForwardMoService {
                 String finalUrl = buildForwardUrl(forwardUrl, ctx);
                 doForward(finalUrl, ctx, 1, format);
             } catch (Exception e) {
-                logger.error("Failed to initialize MO forwarding for from: {}", maskPhone(ctx.from()), e);
+                ApplicationLog.write(logger.atError().setCause(e), "initializeMoForward", ApplicationLog.Status.ERROR,
+                        field("from", maskPhone(ctx.from())));
             }
         });
     }
@@ -80,16 +85,17 @@ public class ForwardMoService {
             int statusCode = response.statusCode();
 
             if (statusCode >= 200 && statusCode < 400) {
-                logger.info("MO forwarded successfully for from: {}", maskPhone(ctx.from()));
+                ApplicationLog.write(logger.atInfo(), "forwardMo", ApplicationLog.Status.SUCCESS,
+                        field("from", maskPhone(ctx.from())));
             } else {
-                handleFailure(url, ctx, attempt, "HTTP " + statusCode, format);
+                handleFailure(url, ctx, attempt, field("httpStatus", statusCode), format);
             }
 
         } catch (IOException | InterruptedException | RuntimeException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            handleFailure(url, ctx, attempt, e.getClass().getSimpleName() + ": " + e.getMessage(), format);
+            handleFailure(url, ctx, attempt, field("failureType", e.getClass().getSimpleName()), format);
         }
     }
 
@@ -141,13 +147,13 @@ public class ForwardMoService {
         return value != null ? URLEncoder.encode(value, StandardCharsets.UTF_8) : "";
     }
 
-    private void handleFailure(String url, MoContext ctx, int attempt, String error, ForwardFormat format) {
+    private void handleFailure(String url, MoContext ctx, int attempt, ApplicationLog.Field failure, ForwardFormat format) {
         if (attempt >= MAX_RETRIES) {
-            logger.error("MO forward failed completely after {} retries for from: {}. Last error: {}",
-                    MAX_RETRIES, maskPhone(ctx.from()), error);
+            ApplicationLog.write(logger.atError(), "forwardMo", ApplicationLog.Status.ERROR,
+                    field("from", maskPhone(ctx.from())), field("attempt", attempt), field("reason", "attemptsExhausted"), failure);
         } else {
-            logger.warn("MO forward attempt {} failed for from: {}. Error: {}. Scheduling retry.",
-                    attempt, maskPhone(ctx.from()), error);
+            ApplicationLog.write(logger.atWarn(), "forwardMo", MessageTrace.Status.RETRY,
+                    field("from", maskPhone(ctx.from())), field("attempt", attempt), failure);
             scheduleRetry(url, ctx, attempt, format);
         }
     }
@@ -158,7 +164,8 @@ public class ForwardMoService {
             doForward(url, ctx, attempt + 1, format);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            logger.error("Retry sleep interrupted for from: {}", maskPhone(ctx.from()));
+            ApplicationLog.write(logger.atError(), "forwardMo", ApplicationLog.Status.ERROR,
+                    field("from", maskPhone(ctx.from())), field("reason", "retryInterrupted"));
         }
     }
 
