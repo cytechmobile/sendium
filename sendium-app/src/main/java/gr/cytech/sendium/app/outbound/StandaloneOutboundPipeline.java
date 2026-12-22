@@ -9,6 +9,7 @@ import gr.cytech.sendium.routing.AbstractRoutingManager;
 import gr.cytech.sendium.routing.OutgoingWorkerManager;
 import gr.cytech.sendium.routing.StandardOutboundDispatch;
 import gr.cytech.sendium.routing.StandardRoutingManager;
+import gr.cytech.sendium.util.ApplicationLog;
 import io.agroal.api.AgroalDataSource;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -36,6 +37,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 /** Standalone-only assembly; importing sendium-core never starts the Accepted dispatcher. */
 @ApplicationScoped
@@ -84,7 +87,7 @@ public class StandaloneOutboundPipeline implements HealthCheck {
             return thread;
         });
         scheduleNextCycle(0);
-        logger.info("outboundPipeline|activated");
+        ApplicationLog.write(logger.atInfo(), "activateOutboundPipeline", ApplicationLog.Status.SUCCESS);
     }
 
     private void scheduleNextCycle(long delay) {
@@ -107,7 +110,8 @@ public class StandaloneOutboundPipeline implements HealthCheck {
             synchronized (schedulingLock) {
                 processorFailure = failure.getClass().getName();
             }
-            logger.error("outboundDispatch|error|reason:processorTerminated", failure);
+            ApplicationLog.write(logger.atError().setCause(failure), "outboundDispatch", ApplicationLog.Status.ERROR,
+                    field("reason", "processorTerminated"));
             throw failure;
         }
     }
@@ -134,7 +138,8 @@ public class StandaloneOutboundPipeline implements HealthCheck {
         try {
             return StandardOutboundDispatch.dispatchAcceptedBatch(acceptedQueue, routing, rejectedHandoffs, acceptedPollBatchSize) > 0;
         } catch (Exception failure) {
-            logger.warn("outboundDispatch|error|reason:{}", failure.getClass().getSimpleName());
+            ApplicationLog.write(logger.atWarn(), "outboundDispatch", ApplicationLog.Status.ERROR,
+                    field("reason", failure.getClass().getSimpleName()));
             return false;
         }
     }
@@ -148,7 +153,8 @@ public class StandaloneOutboundPipeline implements HealthCheck {
             processors.shutdown();
         }
         while (!processors.awaitTermination(1, TimeUnit.SECONDS)) {
-            logger.warn("outboundPipeline|waiting|reason:processorShutdown");
+            ApplicationLog.write(logger.atWarn(), "awaitOutboundPipelineShutdown", ApplicationLog.Status.ERROR,
+                    field("reason", "waitTimedOut"));
         }
         routing.stop();
         if (!workers.stop()) {

@@ -3,6 +3,8 @@ package gr.cytech.sendium.core.http;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
+import gr.cytech.sendium.util.ApplicationLog;
+import gr.cytech.sendium.util.MessageTrace;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.enterprise.inject.Instance;
@@ -41,6 +43,8 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.UUID;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 @Path("/api/v1/messages")
 @NativeApiAuthenticated
@@ -145,11 +149,13 @@ public class NativeMessageResource {
                 return error(503, "ADMISSION_UNAVAILABLE", "Message admission is unavailable; try again later");
             }
             if (!acceptedQueue.enqueue(message, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
-                logger.warn("submitMessage|rejected|ingress:native|sourceId:{}|reason:acceptedQueueRejected", id);
+                ApplicationLog.write(logger.atWarn(), "submitMessage", MessageTrace.Status.REJECTED,
+                        field("ingress", "native"), field("sourceId", id), field("reason", "acceptedQueueRejected"));
                 return error(503, "ADMISSION_UNAVAILABLE", "Message admission is unavailable; try again later");
             }
         } catch (RuntimeException failure) {
-            logger.error("submitMessage|error|ingress:native|failureType:{}", failure.getClass().getName());
+            ApplicationLog.write(logger.atError(), "submitMessage", ApplicationLog.Status.ERROR,
+                    field("ingress", "native"), field("failureType", failure.getClass().getName()));
             return error(500, "INTERNAL_ERROR", "Unable to admit message");
         }
         return Response.accepted(new Accepted(message.serial, "accepted")).build();
