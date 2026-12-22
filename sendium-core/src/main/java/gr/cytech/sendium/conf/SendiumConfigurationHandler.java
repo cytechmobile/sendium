@@ -1,6 +1,7 @@
 package gr.cytech.sendium.conf;
 
 import com.google.common.base.Strings;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.SensitiveLogSanitizer;
 import io.quarkus.arc.DefaultBean;
 import jakarta.annotation.PostConstruct;
@@ -19,6 +20,8 @@ import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 @ApplicationScoped
 @DefaultBean
@@ -47,7 +50,8 @@ public class SendiumConfigurationHandler implements SendiumConfigurationProvider
         try {
             return get(key, null);
         } catch (Exception e) {
-            logger.debug("error getting config key: {}", key, e);
+            ApplicationLog.write(logger.atDebug().setCause(e), "getConfigProperty", ApplicationLog.Status.ERROR,
+                    field("key", key));
             return null;
         }
     }
@@ -96,7 +100,8 @@ public class SendiumConfigurationHandler implements SendiumConfigurationProvider
         try {
             return memoryConfiguration.put(key, val);
         } catch (Exception e) {
-            logger.warn("error setting property {} to {}", key, SensitiveLogSanitizer.maskValue(key, val), e);
+            ApplicationLog.write(logger.atWarn().setCause(e), "setConfigProperty", ApplicationLog.Status.ERROR,
+                    field("key", key), field("value", SensitiveLogSanitizer.maskValue(key, val)));
             return null;
         }
     }
@@ -106,7 +111,8 @@ public class SendiumConfigurationHandler implements SendiumConfigurationProvider
             overriddenDefaultsConfiguration.remove(key);
             return memoryConfiguration.remove(key);
         } catch (Exception e) {
-            logger.warn("error removing key: {}", key, e);
+            ApplicationLog.write(logger.atWarn().setCause(e), "removeConfigProperty", ApplicationLog.Status.ERROR,
+                    field("key", key));
         }
 
         return null;
@@ -121,12 +127,14 @@ public class SendiumConfigurationHandler implements SendiumConfigurationProvider
     }
 
     public void firePropertyChangeEvent(PropertyChangeEvent evt) {
-        logger.info("firing property change for event: {}", evt);
+        ApplicationLog.write(logger.atInfo(), "fireConfigPropertyChange", ApplicationLog.Status.SUCCESS,
+                field("event", evt));
         for (PropertyChangeListener l : listeners) {
             try {
                 l.propertyChange(evt);
             } catch (Throwable e) {
-                logger.warn("exception signaling property change event {} to listener:{}", evt, l, e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "notifyConfigPropertyListener", ApplicationLog.Status.ERROR,
+                        field("event", evt), field("listener", l));
             }
         }
     }
@@ -171,11 +179,13 @@ public class SendiumConfigurationHandler implements SendiumConfigurationProvider
                 keys.addAll(memoryConfiguration.keySet());
                 return keys;
             } catch (Exception e) {
-                logger.debug("caught exception copying all configuration keys, sleeping and retrying", e);
+                ApplicationLog.write(logger.atDebug().setCause(e), "listConfigProperties", ApplicationLog.Status.ERROR,
+                        field("action", "retry"));
                 try {
                     TimeUnit.MILLISECONDS.sleep(ThreadLocalRandom.current().nextInt(1, 100));
                 } catch (Exception ex) {
-                    logger.warn("exception caught while sleeping ", ex);
+                    ApplicationLog.write(logger.atWarn().setCause(ex), "listConfigProperties", ApplicationLog.Status.ERROR,
+                            field("reason", "retryDelayFailed"));
                 }
             }
         }

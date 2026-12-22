@@ -51,7 +51,8 @@ public class CredentialFileWatcher {
     void onStart(@Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent ev) {
         String pathStr = configHandler.get(CREDENTIAL_PATH_KEY);
         if (pathStr == null) {
-            logger.warn("Credential watcher disabled: No path defined for '{}'", CREDENTIAL_PATH_KEY);
+            ApplicationLog.write(logger.atWarn(), "startCredentialWatcher", ApplicationLog.Status.ERROR,
+                    field("reason", "missingPath"), field("key", CREDENTIAL_PATH_KEY));
             return;
         }
         running = true;
@@ -62,7 +63,8 @@ public class CredentialFileWatcher {
         reloadCredentialConfiguration(file);
 
         this.watcherThread = Thread.ofVirtual().name("sendium-credentials-watcher").start(() -> runWatcher(file));
-        logger.info("Started Virtual Thread credentials watcher for: {}", file);
+        ApplicationLog.write(logger.atInfo(), "startCredentialWatcher", ApplicationLog.Status.SUCCESS,
+                field("path", file));
     }
 
     void onStop(@Observes ShutdownEvent ev) {
@@ -91,7 +93,8 @@ public class CredentialFileWatcher {
                         try {
                             key = watcher.take();
                         } catch (InterruptedException e) {
-                            logger.info("Credential Watcher thread interrupted, stopping.");
+                            ApplicationLog.write(logger.atInfo(), "stopCredentialWatcher", ApplicationLog.Status.SUCCESS,
+                                    field("reason", "interrupted"));
                             return;
                         }
 
@@ -112,12 +115,13 @@ public class CredentialFileWatcher {
                         }
 
                         if (shouldReload) {
-                            logger.info("Credential configuration file changed. Reloading...");
+                            ApplicationLog.write(logger.atInfo(), "detectCredentialFileChange", ApplicationLog.Status.SUCCESS);
                             reloadCredentialConfiguration(targetFile);
                         }
 
                         if (!key.reset()) {
-                            logger.warn("WatchKey invalid for credentials. Restarting watcher service...");
+                            ApplicationLog.write(logger.atWarn(), "watchCredentials", ApplicationLog.Status.ERROR,
+                                    field("reason", "invalidWatchKey"), field("action", "restart"));
                             break;
                         }
                     }
@@ -126,7 +130,8 @@ public class CredentialFileWatcher {
                 if (!running) {
                     return;
                 }
-                logger.error("Fatal error in Credential File Watcher. Restarting in {} ms...", RESTART_DELAY_MS, e);
+                ApplicationLog.write(logger.atError().setCause(e), "watchCredentials", ApplicationLog.Status.ERROR,
+                        field("action", "restart"), field("restartDelayMs", RESTART_DELAY_MS));
                 try {
                     Thread.sleep(RESTART_DELAY_MS);
                 } catch (InterruptedException ie) {
@@ -144,7 +149,8 @@ public class CredentialFileWatcher {
 
     private synchronized void reloadCredentialConfiguration(File file) {
         if (!file.exists()) {
-            logger.warn("Credential file {} does not exist yet.", file.getAbsolutePath());
+            ApplicationLog.write(logger.atWarn(), "reloadCredentials", ApplicationLog.Status.ERROR,
+                    field("reason", "missingFile"), field("path", file.getAbsolutePath()));
             return;
         }
 
@@ -154,7 +160,8 @@ public class CredentialFileWatcher {
                     field("credentialCount", validCredentials.size()));
             notifyListeners(validCredentials);
         } catch (Exception e) {
-            logger.error("Failed to parse credential file. Retaining old credential state.", e);
+            ApplicationLog.write(logger.atError().setCause(e), "reloadCredentials", ApplicationLog.Status.ERROR,
+                    field("reason", "parseFailed"), field("previousState", "retained"));
         }
     }
 
@@ -182,7 +189,7 @@ public class CredentialFileWatcher {
             try {
                 listener.credentialsChanged(credentialsMap);
             } catch (Exception e) {
-                logger.error("Error notifying credential change listener", e);
+                ApplicationLog.write(logger.atError().setCause(e), "notifyCredentialChangeListener", ApplicationLog.Status.ERROR);
             }
         }
     }

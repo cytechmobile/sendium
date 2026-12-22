@@ -1,6 +1,7 @@
 package gr.cytech.sendium.auth;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import gr.cytech.sendium.util.ApplicationLog;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static gr.cytech.sendium.util.ApplicationLog.field;
+
 public class CredentialFileParser {
     private static final Logger logger = LoggerFactory.getLogger(CredentialFileParser.class);
 
@@ -21,7 +24,8 @@ public class CredentialFileParser {
         CredentialWrapper wrapper = mapper.readValue(filePath.toFile(), CredentialWrapper.class);
 
         if (wrapper == null || wrapper.credentials() == null) {
-            logger.warn("Credential file is empty or formatted incorrectly.");
+            ApplicationLog.write(logger.atWarn(), "parseCredentials", ApplicationLog.Status.ERROR,
+                    field("reason", "missingCredentialList"));
             return Map.of();
         }
 
@@ -32,7 +36,8 @@ public class CredentialFileParser {
                         cred -> cred,
                         (existing, replacement) -> {
                             // WHY: A duplicated entry in the credentials file should not prevent the remaining accounts from loading.
-                            logger.warn("Duplicate credential key found. Overwriting with the latest entry.");
+                            ApplicationLog.write(logger.atWarn(), "parseCredentials", ApplicationLog.Status.SUCCESS,
+                                    field("action", "replaceDuplicate"));
                             return replacement;
                         }
                 ));

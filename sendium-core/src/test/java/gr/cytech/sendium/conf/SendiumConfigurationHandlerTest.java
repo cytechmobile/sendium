@@ -7,6 +7,10 @@ import java.util.ArrayList;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -88,6 +92,50 @@ class SendiumConfigurationHandlerTest {
 
         assertThat(events).hasSize(1);
         assertThat(events.getFirst().getOldValue()).isEqualTo("old");
+    }
+
+    @Test
+    void logsPropertyChangesWithoutExposingSensitiveValues() {
+        var records = new ArrayList<LogRecord>();
+        Logger logger = Logger.getLogger(SendiumConfigurationHandler.class.getName());
+        Level previousLevel = logger.getLevel();
+        var logHandler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        var cause = new IllegalStateException("listener failed");
+        handler.addPropertyChangeListener(event -> {
+            throw cause;
+        });
+
+        logger.setLevel(Level.ALL);
+        logger.addHandler(logHandler);
+        try {
+            handler.firePropertyChangeEvent("db.password", "new-secret", "old-secret");
+        } finally {
+            logger.removeHandler(logHandler);
+            logger.setLevel(previousLevel);
+        }
+
+        String maskedEvent = "{\"key\":\"db.password\",\"value\":\"*****\",\"oldValue\":\"*****\"}";
+        assertThat(records).hasSize(2);
+        assertThat(records.getFirst().getMessage()).isEqualTo("fireConfigPropertyChange|success|event:" + maskedEvent);
+        assertThat(records.getFirst().getLevel().intValue()).isEqualTo(Level.INFO.intValue());
+        assertThat(records.getLast().getMessage())
+                .startsWith("notifyConfigPropertyListener|error|event:" + maskedEvent + "|listener:")
+                .doesNotContain("new-secret", "old-secret");
+        assertThat(records.getLast().getLevel().intValue()).isEqualTo(Level.WARNING.intValue());
+        assertThat(records.getLast().getThrown()).isSameAs(cause);
     }
 
     @Test
