@@ -5,6 +5,7 @@ import gr.cytech.sendium.conf.PropertyChangeListener;
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.external.filter.FilterException;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import gr.cytech.sendium.util.TimeUtils;
 import io.quarkus.arc.Arc;
@@ -20,6 +21,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import static gr.cytech.sendium.util.ApplicationLog.field;
+
 public abstract class AbstractRoutingManager<M extends StandardMessage> implements PropertyChangeListener {
     public static final String NO_MORE_TARGETS = "noMoreTargets";
     public static final String[][] prms = {
@@ -34,6 +37,8 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
     public static final String[] _routingThreads = prms[2];
     public static final String[] _printFailedRouting = prms[3];
     public static final String[] _enqueueFailedRouting = prms[4];
+
+    private static final ApplicationLog.Outcome ROUTING_MISS = () -> "miss";
 
     protected final Logger logger = LoggerFactory.getLogger(getClass());
 
@@ -72,14 +77,19 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
             restartExecutor();
         } else if (key.equals(_printFailedRouting[0])) {
             if (getConfigBoolean(_printFailedRouting)) {
-                logger.warn("Failed messages count: {}", failedq.size());
+                ApplicationLog.write(logger.atWarn(), "inspectFailedRouting", ApplicationLog.Status.SUCCESS,
+                        field("failedCount", failedq.size()));
                 for (M m : failedq) {
-                    logger.debug("{}", m);
+                    if (logger.isDebugEnabled()) {
+                        ApplicationLog.write(logger.atDebug(), "inspectFailedRouting", ApplicationLog.Status.SUCCESS,
+                                MessageTrace.fields(m));
+                    }
                 }
             }
         } else if (key.equals(_enqueueFailedRouting[0])) {
             if (getConfigBoolean(_enqueueFailedRouting)) {
-                logger.debug("Re-enqueueing failed messages after receiving enqueueFailed property command");
+                ApplicationLog.write(logger.atDebug(), "requestFailedRoutingRequeue", ApplicationLog.Status.SUCCESS,
+                        field("setting", key));
                 enqueueFailedToQueue();
             }
         }
@@ -92,10 +102,11 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
             try {
                 boolean ok = routingExecutor.awaitTermination(10, TimeUnit.SECONDS);
                 if (!ok) {
-                    logger.warn("routing executor threads did not terminate gracefully within 10 seconds");
+                    ApplicationLog.write(logger.atWarn(), "awaitRoutingExecutorShutdown", ApplicationLog.Status.ERROR,
+                            field("reason", "waitTimedOut"), field("timeoutSeconds", 10));
                 }
             } catch (Exception e) {
-                logger.warn("error waiting for routing executor termination", e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "awaitRoutingExecutorShutdown", ApplicationLog.Status.ERROR);
             }
             routingExecutor = null;
         }
@@ -126,7 +137,7 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
                 enqueueToRouterQueue(m);
             } catch (Exception e) {
                 TimeUtils.sleep(100, TimeUnit.MILLISECONDS);
-                logger.warn("error enqeueuing failed message to router queue", e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "requeueFailedRouting", ApplicationLog.Status.ERROR);
                 failedq.add(m);
             }
         }
@@ -162,24 +173,26 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
                 msg = null;
             } else {
                 if (MessageTrace.shouldLog(getConfigString(MessageTrace.TRACE_MODE), MessageTrace.EVENT_ROUTING_MISS)) {
-                    logger.warn("routeMessage|miss|action:requeue|{}", MessageTrace.identifiers(msg));
+                    ApplicationLog.write(logger.atWarn(), "routeMessage", ROUTING_MISS,
+                            MessageTrace.fields(msg, field("action", "requeue")));
                 }
                 TimeUtils.sleep(100, TimeUnit.MILLISECONDS);
             }
         } catch (InterruptedException ie) {
-            logger.warn("Interrupted while processing message {}", MessageTrace.identifiers(msg), ie);
+            ApplicationLog.write(logger.atWarn().setCause(ie), "routeMessage", ApplicationLog.Status.ERROR,
+                    MessageTrace.fields(msg, field("reason", "interrupted")));
         } catch (FilterException fe) {
             switch (fe.getStatusCode()) {
                 case DROP:
                     if (MessageTrace.shouldLog(getConfigString(MessageTrace.TRACE_MODE), MessageTrace.EVENT_DROPPED)) {
-                        logger.info("filterMessage|dropped|filter:{}|reason:{}|{}",
-                                MessageTrace.value(fe.getFilter().getFullName()), MessageTrace.value(fe.getMessage()),
-                                MessageTrace.identifiers(msg));
+                        ApplicationLog.write(logger.atInfo(), "filterMessage", MessageTrace.Status.DROPPED,
+                                MessageTrace.fields(msg, field("filter", fe.getFilter().getFullName()), field("reason", fe.getMessage())));
                     }
                     msg = null;
                     break;
                 case RESCHEDULE:
-                    logger.warn("RESCHEDULE status code is not yet implemented. Falling back to REENQUEUE.");
+                    ApplicationLog.write(logger.atWarn(), "applyRoutingFilterStatus", ApplicationLog.Status.ERROR,
+                            field("statusCode", fe.getStatusCode()), field("reason", "rescheduleUnsupported"), field("action", "requeue"));
                     break;
                 case RETRY:
                     if (msg != null) {
@@ -189,10 +202,12 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
                 case REENQUEUE:
                     break;
                 case UNKNOWN:
-                    logger.warn("UNKNOWN status code received. Falling back to REENQUEUE.");
+                    ApplicationLog.write(logger.atWarn(), "applyRoutingFilterStatus", ApplicationLog.Status.ERROR,
+                            field("statusCode", fe.getStatusCode()), field("reason", "unknownStatus"), field("action", "requeue"));
                     break;
                 default:
-                    logger.warn("Invalid status code {}. Falling back to REENQUEUE.", fe.getStatusCode());
+                    ApplicationLog.write(logger.atWarn(), "applyRoutingFilterStatus", ApplicationLog.Status.ERROR,
+                            field("statusCode", fe.getStatusCode()), field("reason", "invalidStatus"), field("action", "requeue"));
             }
         } catch (Exception e) {
             handleMessageFailure(msg, e);
@@ -214,10 +229,12 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
         if (destCnt > 0) {
             for (var target : result.getDestinations()) {
                 if (debugRouting) {
-                    logger.info("Message: ({}) has target: ({})", msg, target);
+                    ApplicationLog.write(logger.atInfo(), "inspectRouteTarget", ApplicationLog.Status.SUCCESS,
+                            MessageTrace.fields(msg, field("target", target.getFullName())));
                 }
                 if (MessageTrace.shouldLog(getConfigString(MessageTrace.TRACE_MODE), MessageTrace.EVENT_ROUTED)) {
-                    logger.info("routeMessage|success|target:{}|{}", MessageTrace.value(target.getFullName()), MessageTrace.identifiers(msg));
+                    ApplicationLog.write(logger.atInfo(), "routeMessage", ApplicationLog.Status.SUCCESS,
+                            MessageTrace.fields(msg, field("target", target.getFullName())));
                 }
                 ((AbstractOutWorker<M>) target).enqueue(msg);
             }
@@ -233,7 +250,7 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
             }
             msg.rtxCnt++;
         }
-        logger.error("Error processing message {}", MessageTrace.identifiers(msg), e);
+        ApplicationLog.write(logger.atError().setCause(e), "routeMessage", ApplicationLog.Status.ERROR, MessageTrace.fields(msg));
     }
 
     public static class RoutingTargets {
@@ -274,14 +291,14 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
             currentRouterPaused = false;
             while (keepOnRunning && version == routingExecutorVersion) {
                 if (pause) {
-                    logger.info("_PAUSING_ PROCESSING....");
+                    ApplicationLog.write(logger.atInfo(), "pauseRouter", ApplicationLog.Status.SUCCESS);
                     currentRouterPaused = true;
                     do {
                         TimeUtils.sleep(1, TimeUnit.SECONDS);
                     } while (pause && keepOnRunning);
                     if (!pause) {
                         currentRouterPaused = false;
-                        logger.info("_RESUMING_ PROCESSING....");
+                        ApplicationLog.write(logger.atInfo(), "resumeRouter", ApplicationLog.Status.SUCCESS);
                     }
                     continue;
                 }
@@ -292,7 +309,7 @@ public abstract class AbstractRoutingManager<M extends StandardMessage> implemen
                     Arc.container().requestContext().terminate();
                 }
             }
-            logger.debug("_STOP_ PROCESSING....");
+            ApplicationLog.write(logger.atDebug(), "stopRouter", ApplicationLog.Status.SUCCESS);
         }
     }
 }

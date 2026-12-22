@@ -15,6 +15,7 @@ import gr.cytech.sendium.core.worker.StandardMessageTracker;
 import gr.cytech.sendium.core.worker.WorkerType;
 import gr.cytech.sendium.external.WorkerResourceProvider;
 import gr.cytech.sendium.external.filter.InMessageFiltering;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.TimeUtils;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.arc.DefaultBean;
@@ -48,6 +49,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 @ApplicationScoped
 @DefaultBean
@@ -98,7 +101,8 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
     public void startup(@Observes @Priority(Interceptor.Priority.APPLICATION) StartupEvent se) {
         Object actualActiveInstance = ClientProxy.unwrap(activeManager);
         if (actualActiveInstance != this) {
-            logger.info("extended OutgoingWorkerManager detected. Skipping standard startup.");
+            ApplicationLog.write(logger.atInfo(), "detectOutgoingWorkerManager", ApplicationLog.Status.SUCCESS,
+                    field("action", "skipStandardStartup"));
             return;
         }
         configurationHandler.addPropertyChangeListener(this);
@@ -133,7 +137,8 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
         searchAndStartAllInstances();
         notifyAfterStartAll();
         Instant end = Instant.now();
-        logger.info("initialized in {}", Duration.between(start, end));
+        ApplicationLog.write(logger.atInfo(), "initializeOutgoingWorkers", ApplicationLog.Status.SUCCESS,
+                field("elapsed", Duration.between(start, end)));
     }
 
     private void searchAndStartAllInstances() {
@@ -149,7 +154,8 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
                 try {
                     f.get(60000, TimeUnit.MILLISECONDS);
                 } catch (Exception e) {
-                    logger.warn("error when getting result for starting worker: {}", startWorkersList.get(i), e);
+                    ApplicationLog.write(logger.atWarn().setCause(e), "awaitOutgoingWorkerStart", ApplicationLog.Status.ERROR,
+                            field("instance", startWorkersList.get(i)));
                 }
             }
         }
@@ -172,13 +178,15 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
     }
 
     private void startStopWorker(String instName, boolean enable) {
-        logger.info("starting:{} worker {} in thread {}", enable, instName, Thread.currentThread().getName());
+        ApplicationLog.write(logger.atInfo(), "requestOutgoingWorkerState", ApplicationLog.Status.SUCCESS,
+                field("enabled", enable), field("instance", instName), field("thread", Thread.currentThread().getName()));
         AbstractOutWorker worker = outSmsWorkers.get(instName);
         if (enable) {
             if (worker == null) {
                 var type = configurationHandler.getPrpt("outSms.instance." + instName + ".type");
                 if (Strings.isNullOrEmpty(type)) {
-                    logger.error("Cannot start worker '{}': Missing '.type' property in configuration.", instName);
+                    ApplicationLog.write(logger.atError(), "startOutgoingWorker", ApplicationLog.Status.ERROR,
+                            field("instance", instName), field("reason", "missingType"));
                     return;
                 }
                 var winst = startWorker(instName, type);
@@ -186,11 +194,13 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
                     outSmsWorkers.put(instName, winst);
                 }
             } else {
-                logger.warn("worker: <{}> already running", instName);
+                ApplicationLog.write(logger.atWarn(), "startOutgoingWorker", ApplicationLog.Status.ERROR,
+                        field("instance", instName), field("reason", "alreadyRunning"));
             }
         } else {
             if (worker == null) {
-                logger.warn("worker: <{}> is unknown", instName);
+                ApplicationLog.write(logger.atWarn(), "stopOutgoingWorker", ApplicationLog.Status.ERROR,
+                        field("instance", instName), field("reason", "unknownWorker"));
             } else {
                 stopWorker(worker);
             }
@@ -203,7 +213,8 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
             WorkerTypeLiteral literal = new WorkerTypeLiteral(workerTypeString.toLowerCase());
             Instance<AbstractOutWorker<StandardMessage>> selectedWorker = availableWorkers.select(literal);
             if (selectedWorker.isUnsatisfied()) {
-                logger.error("No worker implementation found for type: {}", workerTypeString);
+                ApplicationLog.write(logger.atError(), "startOutgoingWorker", ApplicationLog.Status.ERROR,
+                        field("workerType", workerTypeString), field("reason", "unknownType"));
                 return null;
             }
             worker = selectedWorker.get();
@@ -217,11 +228,13 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
                 smppServer.setMessageStore(new StandardSmppServerMessageStore(smppServer));
             }
         } catch (Exception e) {
-            logger.error("Could not start worker {} {}", workerTypeString, instName, e);
+            ApplicationLog.write(logger.atError().setCause(e), "startOutgoingWorker", ApplicationLog.Status.ERROR,
+                    field("workerType", workerTypeString), field("instance", instName));
             return null;
         }
 
-        logger.info("Starting: ({})", worker.getFullName());
+        ApplicationLog.write(logger.atInfo(), "beginOutgoingWorkerStart", ApplicationLog.Status.SUCCESS,
+                field("worker", worker.getFullName()));
         worker.start();
 
         if (worker.isKeepOnRunning()) {
@@ -229,12 +242,13 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
             return worker;
         }
 
-        logger.warn("Worker did NOT start: ({})", worker.getFullName());
+        ApplicationLog.write(logger.atWarn(), "startOutgoingWorker", ApplicationLog.Status.ERROR,
+                field("worker", worker.getFullName()), field("reason", "notRunning"));
         return null;
     }
 
     protected void stopAllWorkers() {
-        logger.info("Shutting down workers");
+        ApplicationLog.write(logger.atInfo(), "beginOutgoingWorkerShutdown", ApplicationLog.Status.SUCCESS);
         notifyBeforeStopAll();
         stopWorkers();
     }
@@ -253,7 +267,8 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
                 try {
                     f.get(60000, TimeUnit.MILLISECONDS);
                 } catch (Exception e) {
-                    logger.warn("exception while trying to stop worker: {}", stopWorkers.get(i), e);
+                    ApplicationLog.write(logger.atWarn().setCause(e), "awaitOutgoingWorkerStop", ApplicationLog.Status.ERROR,
+                            field("worker", stopWorkers.get(i)));
                 }
             }
         }
@@ -263,7 +278,8 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
         try {
             routingManager.beforeStopAll();
         } catch (Throwable t) {
-            logger.warn("notification for beforeStopAll failed", t);
+            ApplicationLog.write(logger.atWarn().setCause(t), "notifyRoutingManager", ApplicationLog.Status.ERROR,
+                    field("event", "beforeStopAll"));
         }
     }
 
@@ -271,7 +287,8 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
         try {
             routingManager.afterStartAll();
         } catch (Throwable t) {
-            logger.warn("OutgoingSmsHandler notification for afterStartAll failed", t);
+            ApplicationLog.write(logger.atWarn().setCause(t), "notifyRoutingManager", ApplicationLog.Status.ERROR,
+                    field("event", "afterStartAll"));
         }
     }
 
@@ -281,20 +298,24 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
 
     private void stopWorker(AbstractOutWorker worker, boolean runtimeRemoval) {
         final long start = System.currentTimeMillis();
-        logger.debug("stopping worker {} in thread {}", worker.getFullName(), Thread.currentThread().getName());
+        ApplicationLog.write(logger.atDebug(), "prepareOutgoingWorkerStop", ApplicationLog.Status.SUCCESS,
+                field("worker", worker.getFullName()), field("thread", Thread.currentThread().getName()));
         notifyBeforeWorkerStop(worker);
-        logger.info("Stopping: ({})", worker.getFullName());
+        ApplicationLog.write(logger.atInfo(), "beginOutgoingWorkerStop", ApplicationLog.Status.SUCCESS,
+                field("worker", worker.getFullName()));
         try {
             worker.stop();
         } catch (Exception e) {
-            logger.warn("exception stopping worker: {}", worker.getFullName(), e);
+            ApplicationLog.write(logger.atWarn().setCause(e), "stopOutgoingWorker", ApplicationLog.Status.ERROR,
+                    field("worker", worker.getFullName()));
         }
         outSmsWorkers.remove(worker.getInstanceName());
         if (runtimeRemoval) {
             worker.dequeueAllToRouter();
         }
-        logger.debug("stopping worker {} in thread {} took: {}ms",
-                worker.getFullName(), Thread.currentThread().getName(), System.currentTimeMillis() - start);
+        ApplicationLog.write(logger.atDebug(), "finishOutgoingWorkerRemoval", ApplicationLog.Status.SUCCESS,
+                field("worker", worker.getFullName()), field("thread", Thread.currentThread().getName()),
+                field("elapsedMs", System.currentTimeMillis() - start));
     }
 
     private void parseAndSetFiltersListsFor(List<String> workers) {
@@ -324,23 +345,24 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
                 try {
                     AbstractOutWorker filter = outSmsWorkers.get(filterName);
                     if (filter == null) {
-                        logger.warn("Set Filters ({}): The filter {} was IGNORED because it's not defined.",
-                                worker.getFullName(), filterName);
+                        ApplicationLog.write(logger.atWarn(), "configureOutgoingWorkerFilter", ApplicationLog.Status.ERROR,
+                                field("worker", worker.getFullName()), field("filter", filterName), field("reason", "unknownFilter"));
                     } else if (!filter.isFilter()) {
-                        logger.warn("Set Filters ({}): The {} was IGNORED because it's not a filter.",
-                                worker.getFullName(), filterName);
+                        ApplicationLog.write(logger.atWarn(), "configureOutgoingWorkerFilter", ApplicationLog.Status.ERROR,
+                                field("worker", worker.getFullName()), field("filter", filterName), field("reason", "notAFilter"));
                     } else {
                         filters.add(filter);
-                        logger.debug("Set Filters ({}): The filter {} was added.",
-                                worker.getFullName(), filter.getFullName());
+                        ApplicationLog.write(logger.atDebug(), "configureOutgoingWorkerFilter", ApplicationLog.Status.SUCCESS,
+                                field("worker", worker.getFullName()), field("filter", filter.getFullName()));
                     }
                 } catch (Exception ex) {
-                    logger.warn("Set Filters ({}): The {} was IGNORED because of exception.",
-                            worker.getFullName(), filterName, ex);
+                    ApplicationLog.write(logger.atWarn().setCause(ex), "configureOutgoingWorkerFilter", ApplicationLog.Status.ERROR,
+                            field("worker", worker.getFullName()), field("filter", filterName));
                 }
             }
         } catch (Exception ex) {
-            logger.warn("Set Filters ({}): All filters IGNORED.", worker.getFullName(), ex);
+            ApplicationLog.write(logger.atWarn().setCause(ex), "configureOutgoingWorkerFilters", ApplicationLog.Status.ERROR,
+                    field("worker", worker.getFullName()));
         }
 
         return filters.isEmpty() ? null : filters;
@@ -362,7 +384,8 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
         try {
             routingManager.beforeWorkerStop(worker);
         } catch (Throwable t) {
-            logger.warn("notification for beforeWorkerStop({}) failed", worker, t);
+            ApplicationLog.write(logger.atWarn().setCause(t), "notifyRoutingManager", ApplicationLog.Status.ERROR,
+                    field("event", "beforeWorkerStop"), field("worker", worker.getFullName()));
         }
     }
 
@@ -370,7 +393,8 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
         try {
             routingManager.afterWorkerStart(worker);
         } catch (Throwable t) {
-            logger.warn("notification for afterWorkerStart({}) failed", worker, t);
+            ApplicationLog.write(logger.atWarn().setCause(t), "notifyRoutingManager", ApplicationLog.Status.ERROR,
+                    field("event", "afterWorkerStart"), field("worker", worker.getFullName()));
         }
     }
 
@@ -379,7 +403,8 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
             try {
                 return Lists.newArrayList(outSmsWorkers.values());
             } catch (Exception e) {
-                logger.warn("error getting copy of out workers", e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "listOutgoingWorkers", ApplicationLog.Status.ERROR,
+                        field("action", "retry"));
                 TimeUtils.sleep(500, TimeUnit.MILLISECONDS);
             }
         }

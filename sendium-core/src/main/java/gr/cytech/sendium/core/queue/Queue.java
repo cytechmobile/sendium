@@ -1,6 +1,8 @@
 package gr.cytech.sendium.core.queue;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.util.ApplicationLog;
+import gr.cytech.sendium.util.MessageTrace;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -66,7 +68,9 @@ public class Queue<T extends StandardMessage> {
     }
 
     public void enqueue(T msg) throws InterruptedException {
-        logger.trace("enqueue msg:{}", msg);
+        if (logger.isTraceEnabled()) {
+            ApplicationLog.write(logger.atTrace(), "beginQueueEnqueue", ApplicationLog.Status.SUCCESS, MessageTrace.fields(msg));
+        }
         if (msg == null) {
             return;
         }

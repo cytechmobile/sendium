@@ -6,6 +6,7 @@ import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.InMemoryQueueProvider;
 import gr.cytech.sendium.external.filter.FilterException;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import gr.cytech.sendium.util.TimeUtils;
 import io.quarkus.arc.DefaultBean;
@@ -29,6 +30,8 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 @ApplicationScoped
 @DefaultBean
@@ -59,7 +62,8 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
             routingFileWatcher.addRoutingChangeListener(this);
             start();
         } else {
-            logger.info("Not started. RoutingFileWatcher is not running");
+            ApplicationLog.write(logger.atInfo(), "startRoutingManager", ApplicationLog.Status.ERROR,
+                    field("reason", "routingWatcherNotRunning"));
         }
     }
 
@@ -105,7 +109,8 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
         parseNewRoutingTable(routingFileWatcher.getUpdatedRoutes(), outgoingSmsHandler.getWorkersCopy());
         restartExecutor();
         Instant end = Instant.now();
-        logger.info("routing manager initialized in {}", Duration.between(start, end));
+        ApplicationLog.write(logger.atInfo(), "startRoutingManager", ApplicationLog.Status.SUCCESS,
+                field("elapsed", Duration.between(start, end)));
     }
 
     public void stop() {
@@ -121,7 +126,7 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
     }
 
     protected void parseNewRoutingTable(Map<String, RoutingTable> table, Collection<AbstractOutWorker> workers) {
-        logger.info("Parsing new standard routing table");
+        ApplicationLog.write(logger.atInfo(), "beginRoutingTableUpdate", ApplicationLog.Status.SUCCESS);
         Map<String, RoutingTable> tmpTargets = new HashMap<>();
         try {
             if (table != null) {
@@ -148,9 +153,9 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
                 throw new Exception("no default routing table in new targets! " + tmpTargets);
             }
             targets = new RoutingTargets(tmpTargets, workerTargets);
-            logger.info("Done parsing new routing table");
+            ApplicationLog.write(logger.atInfo(), "updateRoutingTable", ApplicationLog.Status.SUCCESS);
         } catch (Exception e) {
-            logger.info("Error parsing new routing table", e);
+            ApplicationLog.write(logger.atInfo().setCause(e), "updateRoutingTable", ApplicationLog.Status.ERROR);
         }
     }
 
@@ -175,19 +180,16 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
             }
             msg.rtxCnt++;
         }
-        logger.error("Error processing message {}", MessageTrace.identifiers(msg), e);
+        ApplicationLog.write(logger.atError().setCause(e), "routeMessage", ApplicationLog.Status.ERROR, MessageTrace.fields(msg));
     }
 
     @Override
     protected void handleMessageUnexpectedFailure(StandardMessage msg, Throwable e) {
         if (msg != null) {
             failedq.add(msg);
-            logger.error(
-                    "Message ({}) has resulted in ERROR ({}). " +
-                            "Adding it to failed queue! " +
-                            "You must address the error and then re-enqueue the messages, " +
-                            "by setting the property: {} equal to true!",
-                    MessageTrace.identifiers(msg), e, _enqueueFailedRouting[0]);
+            ApplicationLog.write(logger.atError(), "routeMessage", ApplicationLog.Status.ERROR,
+                    MessageTrace.fields(msg, field("action", "moveToFailedQueue"), field("failureType", e.getClass().getName()),
+                            field("requeueSetting", _enqueueFailedRouting[0])));
         }
     }
 
@@ -215,7 +217,8 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
 
             if (!route.matches(pMsg, getTargets().getWorker(route.getTarget()))) {
                 if (debugRouting) {
-                    logger.info("Message: ({}) ! matches route: ({})", pMsg, route);
+                    ApplicationLog.write(logger.atInfo(), "evaluateRoutingRule", ApplicationLog.Status.SUCCESS,
+                            field("serial", pMsg.serial), field("target", route.getTarget()), field("matched", false));
                 }
                 continue;
             }
@@ -223,22 +226,24 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
                 throw new UnsupportedOperationException("outboundDispatch|error|reason:copiedRouteUnsupported");
             }
             if (debugRouting) {
-                logger.info("Message: ({})   matches route: ({})", pMsg, route);
+                ApplicationLog.write(logger.atInfo(), "evaluateRoutingRule", ApplicationLog.Status.SUCCESS,
+                        field("serial", pMsg.serial), field("target", route.getTarget()), field("matched", true));
             }
             result.mergeRoutingLookupResult(rejectCopied ? getRoutingLookupResultFromRouteForNormal(route, pMsg, true) :
                     getRoutingLookupResultFromRouteForNormal(route, pMsg));
 
             if (result.hasReachedLast()) {
                 if (pMsg.rtxCnt == 0 && !Strings.isNullOrEmpty(pMsg.nextTarget) && pMsg.nextTarget.equals(Strings.nullToEmpty(originalNextTarget))) {
-                    logger.warn("Message has exact same next target as before routing. Switching it to noMoreTargets {}",
-                            MessageTrace.identifiers(pMsg));
+                    ApplicationLog.write(logger.atWarn(), "routeMessage", ApplicationLog.Status.ERROR,
+                            MessageTrace.fields(pMsg, field("reason", "unchangedNextTarget"), field("action", NO_MORE_TARGETS)));
                     pMsg.nextTarget = NO_MORE_TARGETS;
                 }
                 return result;
             }
 
             if (debugRouting) {
-                logger.info("No final target found in route:({})\nfor message:({})\ncontinuing with next route", route, pMsg);
+                ApplicationLog.write(logger.atInfo(), "resolveRoutingTarget", ApplicationLog.Status.ERROR,
+                        field("serial", pMsg.serial), field("target", route.getTarget()), field("reason", "noFinalTarget"));
             }
         }
         return result;
@@ -257,7 +262,8 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
 
         if (targetTable == null && targetWorker == null) {
             if (debugRouting) {
-                logger.info("Route: ({}) points to a non-existing target: ({})", route, targetName);
+                ApplicationLog.write(logger.atInfo(), "resolveRoutingTarget", ApplicationLog.Status.ERROR,
+                        field("target", targetName), field("reason", "unknownTarget"));
             }
             return RoutingLookupResult.EMPTY_RESULT;
         }
@@ -268,7 +274,8 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
                 return RoutingLookupResult.EMPTY_RESULT;
             } else if (!targetWorker.acceptsMessages()) {
                 if (debugRouting) {
-                    logger.info("Route: ({}) points to a worker which does not (currently) accept messages", route);
+                    ApplicationLog.write(logger.atInfo(), "resolveRoutingTarget", ApplicationLog.Status.ERROR,
+                            field("target", targetName), field("reason", "workerNotAcceptingMessages"));
                 }
                 return RoutingLookupResult.EMPTY_RESULT;
             }
@@ -283,11 +290,9 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
             filter.doFilter(AbstractOutWorker.FilterLifecyclePhase.DURING_ROUTING, pMsg);
         } catch (FilterException fe) {
             if (logger.isDebugEnabled()) {
-                logger.debug("Filter({})->{}({}): {}",
-                        fe.getFilter(),
-                        fe.getStatusCode().name(),
-                        fe.getMessage(),
-                        fe.getMessageObj());
+                ApplicationLog.write(logger.atDebug(), "inspectRoutingFilter", ApplicationLog.Status.SUCCESS,
+                        field("filter", filter.getFullName()), field("statusCode", fe.getStatusCode()),
+                        field("serial", pMsg.serial));
             }
             switch (fe.getStatusCode()) {
                 case MODIFIED:

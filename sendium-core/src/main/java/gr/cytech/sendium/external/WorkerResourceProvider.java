@@ -6,6 +6,7 @@ import gr.cytech.sendium.core.queue.QueueProvider;
 import gr.cytech.sendium.core.smpp.client.SmppClientHolder;
 import gr.cytech.sendium.core.worker.DlrService;
 import gr.cytech.sendium.core.worker.ForwardMoService;
+import gr.cytech.sendium.util.ApplicationLog;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -16,6 +17,8 @@ import org.slf4j.LoggerFactory;
 import javax.sql.DataSource;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 @ApplicationScoped
 @DefaultBean
@@ -90,7 +93,8 @@ public class WorkerResourceProvider {
     }
 
     public void notifyError(Visibility visibility, String errorMessage, Object... msgArgs) {
-        logger.error(errorMessage);
+        ApplicationLog.write(logger.atError(), "notifyWorkerError", ApplicationLog.Status.ERROR,
+                field("visibility", visibility), field("detail", errorMessage));
     }
 
     public boolean stopExecutor(ExecutorService executor, Logger errorLogger, String name) {
@@ -101,7 +105,9 @@ public class WorkerResourceProvider {
         try {
             return executor.awaitTermination(1, TimeUnit.MINUTES);
         } catch (Exception e) {
-            (errorLogger != null ? errorLogger : logger).warn("error waiting for {} executor to shutdown", name, e);
+            Logger targetLogger = errorLogger != null ? errorLogger : logger;
+            ApplicationLog.write(targetLogger.atWarn().setCause(e), "awaitExecutorShutdown", ApplicationLog.Status.ERROR,
+                    field("executor", name));
         }
         return false;
     }
