@@ -5,6 +5,7 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.external.filter.FilterException;
 import gr.cytech.sendium.external.filter.FilterStatusCodes;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import io.micrometer.core.instrument.Counter;
 import org.slf4j.Logger;
@@ -19,14 +20,12 @@ public final class StandardOutboundDispatch {
     private StandardOutboundDispatch() {
     }
 
-    /** Polls one accepted item. A routing miss is returned to Accepted; a worker rejection is terminal. */
     public static boolean dispatchAccepted(Queue<StandardMessage> accepted, StandardRoutingManager routing,
                                             Counter rejectedHandoffs) throws IOException {
         StandardMessage message = accepted.poll();
         return message != null && routeAccepted(message, accepted, routing, rejectedHandoffs);
     }
 
-    /** Drains at most one batch; on an early stop, returns each untouched item to Accepted. */
     public static int dispatchAcceptedBatch(Queue<StandardMessage> accepted, StandardRoutingManager routing,
                                              Counter rejectedHandoffs, int max) throws IOException {
         if (max == 1) {
@@ -46,7 +45,7 @@ public final class StandardOutboundDispatch {
     }
 
     private static boolean routeAccepted(StandardMessage message, Queue<StandardMessage> accepted,
-                                         StandardRoutingManager routing, Counter rejectedHandoffs) throws IOException {
+                                          StandardRoutingManager routing, Counter rejectedHandoffs) throws IOException {
         RoutingLookupResult result;
         try {
             result = routing.lookupForLifecycle(message);
@@ -96,7 +95,9 @@ public final class StandardOutboundDispatch {
     private static void recordRejectedHandoff(Counter counter, AbstractOutWorker<StandardMessage> worker,
                                               StandardMessage message, String reason) {
         counter.increment();
-        logger.warn("outboundDispatch|error|sourceId:{}|worker:{}|reason:{}", MessageTrace.value(message.serial),
-                MessageTrace.value(worker.getFullName()), MessageTrace.value(reason));
+        ApplicationLog.write(logger.atWarn(), "outboundDispatch", ApplicationLog.Status.ERROR,
+                ApplicationLog.field("sourceId", MessageTrace.value(message.serial)),
+                ApplicationLog.field("worker", MessageTrace.value(worker.getFullName())),
+                ApplicationLog.field("reason", MessageTrace.value(reason)));
     }
 }

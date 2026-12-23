@@ -2,6 +2,7 @@ package gr.cytech.sendium.core.queue;
 
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.queue.PostgresqlQueue.EnqueueBatchSettings;
 import gr.cytech.sendium.core.worker.ClientDlr;
 import gr.cytech.sendium.core.worker.ClientMo;
 import gr.cytech.sendium.core.worker.ForwardMoService.ForwardFormat;
@@ -20,6 +21,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -58,7 +60,7 @@ class PostgresqlQueueIT {
         var rejection = ClientDlr.providerRejection(sms, null, "001");
         var mo = new ClientMo("https://example.test/mo", ForwardFormat.values()[0]);
         mo.restoreForwardingAttempts(4);
-        assertThat(accepted.offer(sms)).isTrue();
+        assertThat(accepted.enqueue(sms, 5_000)).isTrue();
         assertThat(accepted.offer(raw)).isTrue();
         assertThat(worker.offer(rejection)).isTrue();
         assertThat(worker.offer(mo)).isTrue();
@@ -96,6 +98,85 @@ class PostgresqlQueueIT {
         assertThat(queue.poll()).isNull();
         assertThat(queue.enqueue(sms, 1_000)).isTrue();
         assertThat(queue.poll().serial).isEqualTo(sms.serial);
+    }
+
+    @Test
+    @Timeout(10)
+    void dispatchEnqueuesFillAndCommitOneBatchInOrder() throws Exception {
+        try (var queue = PostgresqlQueue.worker(DATA_SOURCE, "async_batch", false, () -> new EnqueueBatchSettings(2, 10_000))) {
+            var first = message();
+            var second = message();
+
+            assertThat(queue.enqueue(first, 5_000)).isTrue();
+            assertThat(queue.isEmpty()).isTrue();
+            assertThat(queue.enqueue(second, 5_000)).isTrue();
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+            while (queue.size() < 2 && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            try (var connection = DATA_SOURCE.getConnection(); var statement = connection.createStatement();
+                 var rows = statement.executeQuery("SELECT count(*), count(DISTINCT xmin::text) FROM sendium_outbound.async_batch_queue")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getInt(1)).isEqualTo(2);
+                assertThat(rows.getInt(2)).isEqualTo(1);
+            }
+            assertThat(queue.poll().serial).isEqualTo(first.serial);
+            assertThat(queue.poll().serial).isEqualTo(second.serial);
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    void dispatchEnqueueFlushesAnIncompleteBatchOnTheTimer() throws Exception {
+        try (var queue = PostgresqlQueue.worker(DATA_SOURCE, "async_timer", false, () -> new EnqueueBatchSettings(50, 100))) {
+            var item = message();
+            assertThat(queue.enqueue(item, 5_000)).isTrue();
+            assertThat(queue.dequeue(4_000)).isNotNull().extracting(message -> message.serial).isEqualTo(item.serial);
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    void closingTheWorkerQueueFlushesRequeuedWork() {
+        var item = message();
+        try (var queue = PostgresqlQueue.worker(DATA_SOURCE, "batch_close", false, () -> new EnqueueBatchSettings(50, 10_000))) {
+            assertThat(queue.offer(item)).isTrue();
+            var unsent = queue.poll();
+            assertThat(unsent).isNotNull();
+            assertThat(queue.enqueue(unsent, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)).isTrue();
+            assertThat(queue.isEmpty()).isTrue();
+        }
+
+        var reopened = PostgresqlQueue.worker(DATA_SOURCE, "batch_close", false);
+        assertThat(reopened.poll()).isNotNull().extracting(message -> message.serial).isEqualTo(item.serial);
+    }
+
+    @Test
+    @Timeout(10)
+    void runningBatchKeepsItsSettingsAndTheNextBatchUsesTheUpdate() throws Exception {
+        var settings = new AtomicReference<>(new EnqueueBatchSettings(2, 10_000));
+        var firstBatchStarted = new CountDownLatch(2);
+        try (var queue = PostgresqlQueue.worker(DATA_SOURCE, "batch_reload", false, () -> {
+            var snapshot = settings.get();
+            firstBatchStarted.countDown();
+            return snapshot;
+        })) {
+            var first = message();
+            var second = message();
+            var third = message();
+            assertThat(queue.enqueue(first, 5_000)).isTrue();
+            assertThat(firstBatchStarted.await(3, TimeUnit.SECONDS)).isTrue();
+
+            settings.set(new EnqueueBatchSettings(1, 10_000));
+            assertThat(queue.dequeue(150)).isNull();
+            assertThat(queue.enqueue(second, 5_000)).isTrue();
+            assertThat(queue.dequeue(4_000)).isNotNull().extracting(message -> message.serial).isEqualTo(first.serial);
+            assertThat(queue.poll()).isNotNull().extracting(message -> message.serial).isEqualTo(second.serial);
+
+            assertThat(queue.enqueue(third, 5_000)).isTrue();
+            assertThat(queue.dequeue(4_000)).isNotNull().extracting(message -> message.serial).isEqualTo(third.serial);
+        }
     }
 
     @Test

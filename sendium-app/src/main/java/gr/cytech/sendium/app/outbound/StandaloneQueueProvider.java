@@ -6,6 +6,7 @@ import gr.cytech.sendium.core.queue.FileQueue;
 import gr.cytech.sendium.core.queue.InMemoryQueueProvider;
 import gr.cytech.sendium.core.queue.PostgresqlQueue;
 import gr.cytech.sendium.core.queue.Queue;
+import gr.cytech.sendium.util.ApplicationLog;
 import io.agroal.api.AgroalDataSource;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.arc.InjectableInstance;
@@ -19,7 +20,6 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Selects standalone worker storage while preserving the existing memory router queue. */
 @ApplicationScoped
 @Alternative
 @Priority(1)
@@ -44,7 +44,7 @@ public class StandaloneQueueProvider extends InMemoryQueueProvider {
             return super.subscribe(subscriber, queueName, priorities);
         }
         return (Queue<T>) persistentWorkers.computeIfAbsent(subscriber, ignored -> switch (backend) {
-            case "postgresql" -> PostgresqlQueue.worker(postgresqlDataSource(), instance, priorities);
+            case "postgresql" -> postgresqlWorker(instance, priorities);
             case "file" -> FileQueue.worker(fileDirectory(config), instance, priorities);
             default -> throw new IllegalArgumentException("queueConfiguration|error|reason:unsupportedWorkerBackend");
         });
@@ -52,8 +52,26 @@ public class StandaloneQueueProvider extends InMemoryQueueProvider {
 
     @Override
     public void unsubscribe(String subscriber, String queueName) {
-        if (persistentWorkers.remove(subscriber) == null) {
+        var queue = persistentWorkers.remove(subscriber);
+        if (queue instanceof PostgresqlQueue postgres) {
+            postgres.close();
+        } else if (queue == null) {
             super.unsubscribe(subscriber, queueName);
+        }
+    }
+
+    private PostgresqlQueue postgresqlWorker(String instance, boolean priorities) {
+        String prefix = "outSms.instance." + instance + ".queue.enqueue-batch.";
+        return PostgresqlQueue.worker(postgresqlDataSource(), instance, priorities, () -> new PostgresqlQueue.EnqueueBatchSettings(
+                batchSetting(prefix + "size", "50"), batchSetting(prefix + "max-wait-ms", "100")));
+    }
+
+    private int batchSetting(String key, String fallback) {
+        try {
+            return Integer.parseInt(workerConfiguration.getPrpt(key, fallback));
+        } catch (NumberFormatException failure) {
+            throw new IllegalArgumentException(ApplicationLog.format("queueConfiguration", ApplicationLog.Status.ERROR,
+                    ApplicationLog.field("reason", "invalidInteger"), ApplicationLog.field("setting", key)));
         }
     }
 
