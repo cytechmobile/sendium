@@ -21,6 +21,7 @@ import gr.cytech.sendium.external.WorkerResourceProvider;
 import gr.cytech.sendium.external.filter.FilterException;
 import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
+import gr.cytech.sendium.util.SensitiveLogSanitizer;
 import gr.cytech.sendium.util.Sleeper;
 import gr.cytech.sendium.util.StatsKeeper;
 import gr.cytech.sendium.util.TimeUtils;
@@ -50,6 +51,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public abstract class AbstractOutWorker<M extends StandardMessage> implements HealthCheckReporter {
     private static final int MAX_DEQUEUE_BATCH_SIZE = 100;
@@ -178,9 +181,10 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                     }
                     dMsg = null;
                 } catch (InterruptedException e) {
-                    logger.debug("Thread interrupted");
+                    ApplicationLog.write(logger.atDebug(), "requeueDelayedMessage", ApplicationLog.Status.ERROR,
+                            field("reason", "interrupted"));
                 } catch (Exception ex) {
-                    logger.warn("Error re-enqueuing delayed message", ex);
+                    ApplicationLog.write(logger.atWarn().setCause(ex), "requeueDelayedMessage", ApplicationLog.Status.ERROR);
                 } finally {
                     if (dMsg != null) {
                         saveMessage((M) dMsg.getMessage());
@@ -191,7 +195,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
         private void saveMessage(final M msg) {
             if (msg == null) {
-                logger.debug("No message to save");
+                ApplicationLog.write(logger.atDebug(), "saveDelayedMessage", ApplicationLog.Status.ERROR,
+                        field("reason", "missingMessage"));
             }
             try {
                 enqueue(msg);
@@ -412,7 +417,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             try {
                 oldExecutor.awaitTermination(1, TimeUnit.MINUTES);
             } catch (Exception e) {
-                logger.warn("error stopping old executor", e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "stopWorkerExecutor", ApplicationLog.Status.ERROR);
             }
         }
 
@@ -434,7 +439,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             }
         }
         if (stats.statsCnt > 0 || stats.statsPrd > 0) {
-            logger.info(stats.getResetStats("shutdown"));
+            ApplicationLog.write(logger.atInfo(), "reportWorkerStatistics", ApplicationLog.Status.SUCCESS,
+                    field("summary", stats.getResetStats("shutdown")));
         }
         if (suspensionMonitorExecutor != null) {
             suspensionMonitorExecutor.shutdownNow();
@@ -465,10 +471,10 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         }
         String stat = stats.checkGetStats();
         if (stat != null) {
-            logger.info(stat);
+            ApplicationLog.write(logger.atInfo(), "reportWorkerStatistics", ApplicationLog.Status.SUCCESS, field("summary", stat));
         }
         if (printMsgs) {
-            logger.info("{}", msg);
+            ApplicationLog.write(logger.atInfo(), "printWorkerMessage", ApplicationLog.Status.SUCCESS, field("message", msg));
         }
         filterBeforeDoMessage(phase, msg);
         try {
@@ -498,11 +504,9 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                     filter.doFilter(phase, msg);
                 } catch (FilterException fe) {
                     if (logger.isDebugEnabled()) {
-                        logger.debug("Filter({})->{}({}): {}",
-                                fe.getFilter(),
-                                fe.getStatusCode().name(),
-                                fe.getMessage(),
-                                fe.getMessageObj());
+                        ApplicationLog.write(logger.atDebug(), "inspectWorkerFilter", ApplicationLog.Status.SUCCESS,
+                                MessageTrace.fields(fe.getMessageObj(), field("filter", filter.getFullName()),
+                                        field("statusCode", fe.getStatusCode())));
                     }
                     switch (fe.getStatusCode()) {
                         case MODIFIED:
@@ -530,7 +534,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             return;
         }
         if (isFilter()) {
-            logger.debug("Filters do not have queues");
+            ApplicationLog.write(logger.atDebug(), "enqueueWorkerMessage", ApplicationLog.Status.ERROR,
+                    field("reason", "filterHasNoQueue"));
             return;
         }
         if (!this.keepOnRunning) {
@@ -538,7 +543,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         }
         pMsg.outgateway = getFullName();
         if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_ENQUEUED)) {
-            logger.info("enqueueMessage|success|worker:{}|{}", MessageTrace.value(getFullName()), MessageTrace.identifiers(pMsg));
+            ApplicationLog.write(logger.atInfo(), "enqueueMessage", ApplicationLog.Status.SUCCESS,
+                    MessageTrace.fields(pMsg, field("worker", getFullName())));
         }
         msgQ.enqueue(pMsg);
     }
@@ -632,7 +638,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         suspendAuto = pSuspendAuto;
         if (pause || suspendManually || suspendAuto) {
             final String action = suspendManually ? "MANUALLY SUSPENDED" : pause ? "PAUSED" : "AUTO SUSPENDED";
-            logger.info("__{}__", action);
+            ApplicationLog.write(logger.atInfo(), "pauseWorker", ApplicationLog.Status.SUCCESS, field("reason", action));
             // WHY: setupInstance configures pause before init establishes the initial worker queue.
             if (msgQ != null) {
                 if (!acceptsMessages()) {
@@ -645,7 +651,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             if (msgQ != null) {
                 checkSubscribeMessageQueue();
             }
-            logger.info("__UNPAUSED__UNSUSPENDED__");
+            ApplicationLog.write(logger.atInfo(), "unpausedWorker", ApplicationLog.Status.SUCCESS);
         }
     }
 
@@ -668,13 +674,11 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         try {
             if (tps > 0) {
                 setTransactionsPerSecond(tps);
-                logger.debug("Read tps: Setting tps<{}> ={}", oldTps, getTransactionsPerSecond());
             } else if (tps == 0) {
                 setTransactionsPerSecond(Double.MAX_VALUE);
-                logger.debug("Read tps: Setting tps<{}> ={}", oldTps, getTransactionsPerSecond());
-            } else {
-                logger.debug("Read tps: Setting tps<{}> ={}", oldTps, getTransactionsPerSecond());
             }
+            ApplicationLog.write(logger.atDebug(), "configureWorkerRate", ApplicationLog.Status.SUCCESS,
+                    field("oldTps", oldTps), field("tps", getTransactionsPerSecond()));
             rateLimiter = RateLimiter.create(getTransactionsPerSecond());
         } catch (Exception ex) {
             handleException(ex);
@@ -696,7 +700,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
     public void dequeueAllToRouter() {
         if (isFilter()) {
-            logger.debug("Filters do not have queues");
+            ApplicationLog.write(logger.atDebug(), "drainWorkerQueue", ApplicationLog.Status.ERROR,
+                    field("reason", "filterHasNoQueue"));
             return;
         }
         workerResources.geQueueProvider().unsubscribe(getFullName(), getQueueName());
@@ -731,7 +736,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         }
         routerQueue.enqueue(msg);
         if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_ENQUEUED)) {
-            logger.info("enqueueMessage|success|destination:router|{}", MessageTrace.identifiers(msg));
+            ApplicationLog.write(logger.atInfo(), "enqueueMessage", ApplicationLog.Status.SUCCESS,
+                    MessageTrace.fields(msg, field("destination", "router")));
         }
     }
 
@@ -741,7 +747,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                 enqueueToRouter(msg);
                 return;
             } catch (Exception e) {
-                logger.warn("exception re-enqueuing to router, will retry {}", MessageTrace.identifiers(msg), e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "reenqueueWorkerMessage", MessageTrace.Status.RETRY,
+                        MessageTrace.fields(msg, field("destination", "router")));
                 TimeUtils.sleep(100, TimeUnit.MILLISECONDS);
             }
         }
@@ -821,7 +828,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
     public void setBeforeDoMsgFilters(List<AbstractOutWorker<M>> beforeDoMsgFilters) {
         if (beforeDoMsgFilters != null) {
-            logger.info("Setting beforeDoMsgFilters Filters: {}", beforeDoMsgFilters);
+            ApplicationLog.write(logger.atInfo(), "configureWorkerFilters", ApplicationLog.Status.SUCCESS,
+                    field("stage", "beforeDoMessage"), field("filters", beforeDoMsgFilters));
         }
         this.beforeDoMsgFilters = beforeDoMsgFilters;
     }
@@ -835,7 +843,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
     public void setAfterDoMsgSuccessFilters(List<AbstractOutWorker<M>> afterDoMsgSuccessFilters) {
         if (afterDoMsgSuccessFilters != null) {
-            logger.info("Setting afterDoMsgSuccessFilters Filters: {}", afterDoMsgSuccessFilters);
+            ApplicationLog.write(logger.atInfo(), "configureWorkerFilters", ApplicationLog.Status.SUCCESS,
+                    field("stage", "afterDoMessageSuccess"), field("filters", afterDoMsgSuccessFilters));
         }
         this.afterDoMsgSuccessFilters = afterDoMsgSuccessFilters;
     }
@@ -849,7 +858,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
     public void setAfterDoMsgFailureFilters(List<AbstractOutWorker<M>> afterDoMsgFailureFilters) {
         if (afterDoMsgFailureFilters != null) {
-            logger.info("Setting afterDoMsgFailureFilters Filters: {}", afterDoMsgFailureFilters);
+            ApplicationLog.write(logger.atInfo(), "configureWorkerFilters", ApplicationLog.Status.SUCCESS,
+                    field("stage", "afterDoMessageFailure"), field("filters", afterDoMsgFailureFilters));
         }
         this.afterDoMsgFailureFilters = afterDoMsgFailureFilters;
     }
@@ -918,10 +928,14 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
     }
 
     private void myPropertyChange(PropertyChangeEvent evt) {
-        logger.trace("myPropertyChange({}={}<{}>)", evt.getKey(), evt.getNewValue(), evt.getOldValue());
         String key = evt.getKey();
         String newValue = evt.getNewValue();
         String oldValue = evt.getOldValue();
+        if (logger.isTraceEnabled()) {
+            ApplicationLog.write(logger.atTrace(), "configureWorkerProperty", ApplicationLog.Status.SUCCESS,
+                    field("key", key), field("newValue", SensitiveLogSanitizer.maskValue(key, newValue)),
+                    field("oldValue", SensitiveLogSanitizer.maskValue(key, oldValue)));
+        }
         // WHY: Update the shared worker properties here so core behavior does not depend on subclass propagation.
         if (localMyPropertyChange(key, newValue, oldValue) ||
                 myPropertyChange(key, newValue, oldValue)) {
@@ -990,7 +1004,9 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         alertMaxPendingQueue = configurationProvider.getLongPrpt(_alertMaxPending);
         alertMaxRejectedQueue = configurationProvider.getLongPrpt(_alertMaxRejected);
         alertMaxQueueSize = configurationProvider.getLongPrpt(_alertMaxQueueSize);
-        logger.info("Set maxPending: {}, maxRejected: {}, maxQueueSize: {}", alertMaxPendingQueue, alertMaxRejectedQueue, alertMaxQueueSize);
+        ApplicationLog.write(logger.atInfo(), "configureWorkerAlerts", ApplicationLog.Status.SUCCESS,
+                field("maxPending", alertMaxPendingQueue), field("maxRejected", alertMaxRejectedQueue),
+                field("maxQueueSize", alertMaxQueueSize));
     }
 
     public void configKPIs() {
@@ -1010,7 +1026,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         suspensionPolicy = SuspensionPolicy.of(configurationProvider.getPrpt(_suspensionPolicy));
 
         if (oldPolicy != null && oldPolicy != suspensionPolicy) {
-            logger.warn("Changed suspension policy to: {}", suspensionPolicy);
+            ApplicationLog.write(logger.atWarn(), "configureSuspensionPolicy", ApplicationLog.Status.SUCCESS,
+                    field("policy", suspensionPolicy));
         }
 
         if (oldPause != newPause || oldSuspend != newSuspend || (oldPolicy != null && oldPolicy != suspensionPolicy)) {
@@ -1064,17 +1081,20 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
     protected void suspensionActionDisable() {
         if (!suspendAuto) {
-            logger.warn("Action DISABLE called, but not auto-suspended!");
+            ApplicationLog.write(logger.atWarn(), "disableSuspendedWorker", ApplicationLog.Status.ERROR,
+                    field("reason", "notAutoSuspended"));
             return;
         }
         int period = configurationProvider.getIntPrpt(_suspensionDisableAfter);
         workerResources.notifyError(WorkerResourceProvider.Visibility.EXTERNAL, "Worker:{} DISABLED after suspension period: {}ms", getFullName(), period);
         if (!workerResources.checkIfWorkerExists(getFullName())) {
-            logger.warn("disabled during start, so manually stopping self");
+            ApplicationLog.write(logger.atWarn(), "disableSuspendedWorker", ApplicationLog.Status.SUCCESS,
+                    field("reason", "disabledDuringStart"), field("action", "stop"));
             try {
                 this.stop();
             } catch (Exception e) {
-                logger.warn("error stopping self", e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "disableSuspendedWorker", ApplicationLog.Status.ERROR,
+                        field("action", "stop"));
             }
             this.keepOnRunning = false;
         }
@@ -1083,7 +1103,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
     protected void suspensionActionStopMessages() {
         if (!suspendAuto) {
-            logger.warn("Action STOP MESSAGES called, but not auto-suspended!");
+            ApplicationLog.write(logger.atWarn(), "stopSuspendedWorkerIntake", ApplicationLog.Status.ERROR,
+                    field("reason", "notAutoSuspended"));
             return;
         }
         int period = configurationProvider.getIntPrpt(_suspensionStopMessagesAfter);
@@ -1143,7 +1164,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                     internalTries = getMaxRetries() + 1;
                     break;
                 case RESCHEDULE:
-                    logger.warn("The RESCHEDULE filter is not yet implemented. Fallback to REENQUEUE.");
+                    ApplicationLog.write(logger.atWarn(), "applyWorkerFilterStatus", ApplicationLog.Status.ERROR,
+                            field("reason", "rescheduleUnsupported"), field("action", "requeue"));
                     // fall through
                 case UNKNOWN:
                 case REENQUEUE:
@@ -1154,13 +1176,14 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                     break;
             }
         } catch (Exception e) {
-            logger.error("Exception caught in worker", e);
+            ApplicationLog.write(logger.atError().setCause(e), "processWorkerMessage", ApplicationLog.Status.ERROR);
         }
 
         if (!shouldAttemptWorkerRetry || m != msg || (internalTries >= getMaxRetries() && getMaxRetries() != 0)) {
             if (m != null) {
                 if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_DELIVERY_FAILED)) {
-                    logger.info("deliverMessage|error|mode:async|tries:{}|{}", internalTries, MessageTrace.identifiers(msg));
+                    ApplicationLog.write(logger.atInfo(), "deliverMessage", ApplicationLog.Status.ERROR,
+                            MessageTrace.fields(msg, field("mode", "async"), field("tries", internalTries)));
                 }
                 handleMessageFailInWorker("async", m, enqueueInstead);
             }
@@ -1170,7 +1193,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         failedMsgCounter.put(m.msgId, internalTries);
 
         if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_DELIVERY_RETRY)) {
-            logger.info("deliverMessage|retry|mode:async|tries:{}|{}", internalTries, MessageTrace.identifiers(msg));
+            ApplicationLog.write(logger.atInfo(), "deliverMessage", MessageTrace.Status.RETRY,
+                    MessageTrace.fields(msg, field("mode", "async"), field("tries", internalTries)));
         }
 
         m = doFailDelayWorkerRetryPolicyAction(m, internalTries);
@@ -1241,17 +1265,20 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             failedMsgCounter.remove(msg.msgId);
             checkAfterDoMessageSuccessFilters(msg);
         } catch (FilterException fe) {
-            logger.warn("unexpected filter exception onMessageSuccess {}", MessageTrace.identifiers(msg), fe);
+            ApplicationLog.write(logger.atWarn().setCause(fe), "applyWorkerSuccessFilter", ApplicationLog.Status.ERROR,
+                    MessageTrace.fields(msg));
         }
     }
 
     protected void handleMessageFailInWorker(String id, M m, boolean enqueueInstead) {
         if (m != null) {
             try {
-                logger.info("{}: requeueing: {}", id, m);
+                ApplicationLog.write(logger.atInfo(), "beginWorkerRequeue", ApplicationLog.Status.SUCCESS,
+                        MessageTrace.fields(m, field("workerThread", id)));
                 if (enqueueInstead) {
                     if (routerQueue == null) {
-                        logger.warn("Worker {} does not have a reference to router", getFullName());
+                        ApplicationLog.write(logger.atWarn(), "reenqueueWorkerMessage", ApplicationLog.Status.ERROR,
+                                field("worker", getFullName()), field("reason", "missingRouterQueue"));
                         enqueueFallback(m);
                     } else {
                         enqueueToRouter(m);
@@ -1335,7 +1362,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             case CUSTOM:
                 if (customFailAction(m, FailDelayPolicy.Stage.WORKER_END_RETRY, m.rtxCnt)) {
                     if (routerQueue == null) {
-                        logger.warn("Worker {} does not have a reference to router", getFullName());
+                        ApplicationLog.write(logger.atWarn(), "reenqueueWorkerMessage", ApplicationLog.Status.ERROR,
+                                field("worker", getFullName()), field("reason", "missingRouterQueue"));
                         enqueueFallback(m);
                     } else {
                         enqueueToRouter(m);
@@ -1347,11 +1375,13 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             case SLEEP:
             default:
                 // WHY: Avoid re-enqueueing to the same worker when its configuration says to return the message to the router.
-                logger.info("Overriding action {} and re-enqueuing to router instead", action.action);
+                ApplicationLog.write(logger.atInfo(), "overrideWorkerFailureAction", ApplicationLog.Status.SUCCESS,
+                        field("previousAction", action.action), field("action", FailDelayPolicyAction.Action.RE_ENQUEUE_ROUTER));
                 //fall through
             case RE_ENQUEUE_ROUTER:
                 if (routerQueue == null) {
-                    logger.warn("Worker {} does not have a reference to router", getFullName());
+                    ApplicationLog.write(logger.atWarn(), "reenqueueWorkerMessage", ApplicationLog.Status.ERROR,
+                            field("worker", getFullName()), field("reason", "missingRouterQueue"));
                     enqueueFallback(m);
                 } else {
                     enqueueToRouter(m);
@@ -1374,9 +1404,11 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
     public void handleException(Throwable t) {
         if (t != null) {
-            logger.warn(t.getMessage(), t);
+            ApplicationLog.write(logger.atWarn().setCause(t), "handleWorkerException", ApplicationLog.Status.ERROR,
+                    field("failureType", t.getClass().getName()));
         } else {
-            logger.warn("handleException was called with a null Throwable.");
+            ApplicationLog.write(logger.atWarn(), "handleWorkerException", ApplicationLog.Status.ERROR,
+                    field("reason", "missingThrowable"));
         }
     }
 
@@ -1416,7 +1448,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
     public final void setFailDelayPolicy(FailDelayPolicy policy) {
         if (policy == null) {
-            logger.warn("Cannot set FailDelayPolicy to null, ignoring call");
+            ApplicationLog.write(logger.atWarn(), "configureFailDelayPolicy", ApplicationLog.Status.ERROR,
+                    field("reason", "missingPolicy"));
             return;
         }
         this.failDelayPolicy = policy;
@@ -1430,7 +1463,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
      * @return true to continue with normal operations of the message, false to drop the message
      */
     protected boolean customFailAction(M msg, FailDelayPolicy.Stage stage, int trial) {
-        logger.warn("CustomFailAction is no-op in {}", getFullName());
+        ApplicationLog.write(logger.atWarn(), "applyCustomFailureAction", ApplicationLog.Status.SUCCESS,
+                field("worker", getFullName()), field("action", "noOp"));
         return true;
     }
 
@@ -1525,7 +1559,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                 try {
                     if (isPause()) {
                         healthCheckReport = HealthCheckReport.checkAndGet(healthCheckReport, HealthCheckCode.PAUSED);
-                        logger.trace("worker {} is paused, sleeping", getFullName());
+                        ApplicationLog.write(logger.atTrace(), "sleepWhileWorkerPaused", ApplicationLog.Status.SUCCESS,
+                                field("worker", getFullName()));
                         sleeper.sleep(configurationProvider.getLongPrpt(_pauseSleepMs), TimeUnit.MILLISECONDS);
                         continue;
                     }
@@ -1545,7 +1580,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                         if (acceptedQueue != null) {
                             requeueStandaloneWork();
                         } else {
-                            logger.info("enqueued message msg:{} back to queue since worker stopping, and keepOnRunning:{}", msg.msgId, keepOnRunning);
+                            ApplicationLog.write(logger.atInfo(), "beginWorkerRequeue", ApplicationLog.Status.SUCCESS,
+                                    field("msgId", msg.msgId), field("reason", "workerStopping"), field("keepOnRunning", keepOnRunning));
                             msgQ.enqueue(msg);
                         }
                         return;
@@ -1553,7 +1589,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                     if (acceptedProvider == null) {
                         String stat = stats.checkGetStats();
                         if (stat != null) {
-                            logger.info(stat);
+                            ApplicationLog.write(logger.atInfo(), "reportWorkerStatistics", ApplicationLog.Status.SUCCESS,
+                                    field("summary", stat));
                         }
                     }
                     try {
@@ -1599,7 +1636,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                         workerResources.notifyError(WorkerResourceProvider.Visibility.INTERNAL,
                                 "WARNING: CAUGHT EXCEPTION. FAILURE COUNT EXCEEDED THRESHOLD : <br>" + e.getMessage());
                     }
-                    logger.warn("caught exception", e);
+                    ApplicationLog.write(logger.atWarn().setCause(e), "runOutgoingWorker", ApplicationLog.Status.ERROR);
                     sleeper.sleep(Math.min(failureCount, 60), TimeUnit.SECONDS);
                 }
             }
@@ -1633,7 +1670,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                 String originalMessageBody = doCharMap(m);
                 try {
                     if (printMsgs) {
-                        logger.info("{}", msg);
+                        ApplicationLog.write(logger.atInfo(), "printWorkerMessage", ApplicationLog.Status.SUCCESS, field("message", msg));
                     }
                     checkBeforeDoMessageFilters(msg);
 
@@ -1655,7 +1692,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                             internalTries = getMaxRetries() + 1;
                             break;
                         case RESCHEDULE:
-                            logger.warn("The RESCHEDULE filter is not yet implemented. Fallback to REENQUEUE.");
+                            ApplicationLog.write(logger.atWarn(), "applyWorkerFilterStatus", ApplicationLog.Status.ERROR,
+                                    field("reason", "rescheduleUnsupported"), field("action", "requeue"));
                             // fall through
                         case UNKNOWN:
                         case REENQUEUE:
@@ -1666,7 +1704,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                             break;
                     }
                 } catch (Exception e) {
-                    logger.error("Exception caught in worker", e);
+                    ApplicationLog.write(logger.atError().setCause(e), "processWorkerMessage", ApplicationLog.Status.ERROR);
                 } finally {
                     if (m != null) {
                         m.body = originalMessageBody;
@@ -1675,8 +1713,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                 if (m == null || m != msg || (internalTries >= getMaxRetries() && getMaxRetries() != 0)) {
                     if (m != null && !enqueueInstead) {
                         if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_DELIVERY_FAILED)) {
-                            logger.info("deliverMessage|error|workerThread:{}|tries:{}|{}", id, internalTries,
-                                    MessageTrace.identifiers(msg));
+                            ApplicationLog.write(logger.atInfo(), "deliverMessage", ApplicationLog.Status.ERROR,
+                                    MessageTrace.fields(msg, field("workerThread", id), field("tries", internalTries)));
                         }
                     }
                     break;
@@ -1690,7 +1728,8 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                 }
 
                 if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_DELIVERY_RETRY)) {
-                    logger.info("deliverMessage|retry|workerThread:{}|tries:{}|{}", id, tries, MessageTrace.identifiers(msg));
+                    ApplicationLog.write(logger.atInfo(), "deliverMessage", MessageTrace.Status.RETRY,
+                            MessageTrace.fields(msg, field("workerThread", id), field("tries", tries)));
                 }
 
                 if (tries >= getMaxRetries() && getMaxRetries() != 0) {

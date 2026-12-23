@@ -503,6 +503,8 @@ ApplicationLog.write(logger.atWarn().setCause(failure), "reloadCredentials", App
 
 In the example, `field` is a static import from `ApplicationLog`. Use `ApplicationLog.Status` for general outcomes and `MessageTrace.Status` for message-flow outcomes. SLF4J supplies the severity independently: for example, a `WARN` log can report a `retry` outcome. Use stable operation and field names and supply only values safe to disclose. Keep credentials and message payloads out of routine logs and preserve existing masking. For application exception messages that can surface in logs, use `ApplicationLog.format(...)` while retaining the exception type and cause. Third-party exception messages do not need to be wrapped just to match the format.
 
+When converting a free-text log, keep the words operators already recognize in the operation name or a named field. For example, convert `__UNPAUSED__UNSUSPENDED__` to `unpausedWorker|success`. The operation names the event and stays stable if the Java method is renamed. Preserve existing structured operation names, statuses, and fields that consumers rely on.
+
 For message-flow events, keep existing correlation identifiers and use `MessageTrace` for `message.trace.mode` filtering where it already applies. Pass `MessageTrace.fields(message, ...)` to `ApplicationLog.write(...)` when the event needs the full message trace; any event-specific fields go before the trace fields. General application logs, such as configuration reloads, do not use that filter. Preserve log levels, event filtering, and volume when adopting the handler incrementally.
 
 ## Related Documentation

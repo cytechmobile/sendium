@@ -101,7 +101,7 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
     public void startup(@Observes @Priority(Interceptor.Priority.APPLICATION) StartupEvent se) {
         Object actualActiveInstance = ClientProxy.unwrap(activeManager);
         if (actualActiveInstance != this) {
-            ApplicationLog.write(logger.atInfo(), "detectOutgoingWorkerManager", ApplicationLog.Status.SUCCESS,
+            ApplicationLog.write(logger.atInfo(), "detectExtendedOutgoingWorkerManager", ApplicationLog.Status.SUCCESS,
                     field("action", "skipStandardStartup"));
             return;
         }
@@ -313,7 +313,7 @@ public class StandardOutgoingWorkerHandler implements PropertyChangeListener, Ou
         if (runtimeRemoval) {
             worker.dequeueAllToRouter();
         }
-        ApplicationLog.write(logger.atDebug(), "finishOutgoingWorkerRemoval", ApplicationLog.Status.SUCCESS,
+        ApplicationLog.write(logger.atDebug(), "finishOutgoingWorkerStopAttempt", ApplicationLog.Status.SUCCESS,
                 field("worker", worker.getFullName()), field("thread", Thread.currentThread().getName()),
                 field("elapsedMs", System.currentTimeMillis() - start));
     }

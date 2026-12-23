@@ -42,7 +42,7 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
         prependInstanceName(parameters);
         configuration.loadDefaultParams(parameters);
         configure();
-        ApplicationLog.write(logger.atWarn(), "configureSimulatorWorker", ApplicationLog.Status.SUCCESS,
+        ApplicationLog.write(logger.atWarn(), "enabledSimulatorWorker", ApplicationLog.Status.SUCCESS,
                 field("worker", getFullName()), field("outcome", settings.outcome()),
                 field("generateDlrs", settings.generateDlrs()), field("reason", "noRealSmsDelivery"));
     }

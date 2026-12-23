@@ -126,7 +126,7 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
     }
 
     protected void parseNewRoutingTable(Map<String, RoutingTable> table, Collection<AbstractOutWorker> workers) {
-        ApplicationLog.write(logger.atInfo(), "beginRoutingTableUpdate", ApplicationLog.Status.SUCCESS);
+        ApplicationLog.write(logger.atInfo(), "beginRoutingTableParse", ApplicationLog.Status.SUCCESS);
         Map<String, RoutingTable> tmpTargets = new HashMap<>();
         try {
             if (table != null) {
@@ -153,9 +153,9 @@ public class StandardRoutingManager extends AbstractRoutingManager<StandardMessa
                 throw new Exception("no default routing table in new targets! " + tmpTargets);
             }
             targets = new RoutingTargets(tmpTargets, workerTargets);
-            ApplicationLog.write(logger.atInfo(), "updateRoutingTable", ApplicationLog.Status.SUCCESS);
+            ApplicationLog.write(logger.atInfo(), "parseRoutingTable", ApplicationLog.Status.SUCCESS);
         } catch (Exception e) {
-            ApplicationLog.write(logger.atInfo().setCause(e), "updateRoutingTable", ApplicationLog.Status.ERROR);
+            ApplicationLog.write(logger.atInfo().setCause(e), "parseRoutingTable", ApplicationLog.Status.ERROR);
         }
     }
 
