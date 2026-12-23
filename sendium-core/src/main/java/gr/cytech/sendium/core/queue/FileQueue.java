@@ -38,9 +38,13 @@ public final class FileQueue extends JdbcQueue {
     }
 
     @Override
-    String rowLockClause() {
+    String dequeueSql(String order) {
         // WHY: SQLite's IMMEDIATE transaction serializes writers before selecting rows.
-        return "";
+        return """
+                DELETE FROM %s WHERE id IN (
+                    SELECT id FROM %s ORDER BY %s LIMIT ?
+                ) RETURNING id, priority, payload
+                """.formatted(table, table, order);
     }
 
     @Override
