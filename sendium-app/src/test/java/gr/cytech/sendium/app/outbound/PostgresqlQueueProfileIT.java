@@ -6,6 +6,10 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.PostgresqlQueue;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.routing.OutgoingWorkerManager;
+import gr.cytech.sendium.routing.RoutingLookupResult;
+import gr.cytech.sendium.routing.StandardOutboundDispatch;
+import gr.cytech.sendium.routing.StandardRoutingManager;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.test.QuarkusExtensionTest;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
@@ -13,7 +17,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class PostgresqlQueueProfileIT {
     private static final PostgreSQLContainer POSTGRESQL = new PostgreSQLContainer("postgres:17-alpine");
@@ -59,6 +68,78 @@ class PostgresqlQueueProfileIT {
         enablePostgresqlWorker("mixed");
         assertThat(worker("mixed").getMsgQueue()).isInstanceOf(PostgresqlQueue.class);
         assertThat(worker("moforward").getMsgQueue()).isNotInstanceOf(PostgresqlQueue.class);
+    }
+
+    @Test
+    void sizeOneFlushesWithoutWaitingForMoreItems() throws Exception {
+        configuration.setPropertyAndNotify("outSms.instance.single.queue.enqueue-batch.size", "1");
+        configuration.setPropertyAndNotify("outSms.instance.single.queue.enqueue-batch.max-wait-ms", "10000");
+        enablePostgresqlWorker("single");
+        var worker = worker("single");
+
+        assertThat(worker.enqueue(message("single"), Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)).isTrue();
+        assertThat((StandardMessage) worker.getMsgQueue().dequeue(4_000)).isNotNull().extracting(item -> item.serial).isEqualTo("single");
+    }
+
+    @Test
+    void activeWorkerPicksUpNewBatchSizeAndWait() throws Exception {
+        String prefix = "outSms.instance.batchreload.queue.enqueue-batch.";
+        configuration.setPropertyAndNotify(prefix + "size", "1");
+        configuration.setPropertyAndNotify(prefix + "max-wait-ms", "10000");
+        enablePostgresqlWorker("batchreload");
+        var worker = worker("batchreload");
+        var queue = worker.getMsgQueue();
+
+        assertThat(worker.enqueue(message("initial"), Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)).isTrue();
+        assertThat((StandardMessage) queue.dequeue(4_000)).isNotNull().extracting(item -> item.serial).isEqualTo("initial");
+
+        configuration.setPropertyAndNotify(prefix + "size", "2");
+        configuration.setPropertyAndNotify(prefix + "max-wait-ms", "invalid");
+        assertThat(worker.enqueue(message("last-valid"), Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)).isTrue();
+        assertThat((StandardMessage) queue.dequeue(4_000)).isNotNull().extracting(item -> item.serial).isEqualTo("last-valid");
+
+        configuration.setPropertyAndNotify(prefix + "max-wait-ms", "10000");
+        assertThat(worker.enqueue(message("first"), Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)).isTrue();
+        assertThat(queue.dequeue(100)).isNull();
+        assertThat(worker.enqueue(message("second"), Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)).isTrue();
+        assertThat((StandardMessage) queue.dequeue(4_000)).isNotNull().extracting(item -> item.serial).isEqualTo("first");
+        assertThat((StandardMessage) queue.poll()).isNotNull().extracting(item -> item.serial).isEqualTo("second");
+
+        configuration.setPropertyAndNotify(prefix + "max-wait-ms", "100");
+        assertThat(worker.enqueue(message("shorter-wait"), Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)).isTrue();
+        assertThat((StandardMessage) queue.dequeue(4_000)).isNotNull().extracting(item -> item.serial).isEqualTo("shorter-wait");
+        assertThat(worker("batchreload").getMsgQueue()).isSameAs(queue);
+    }
+
+    @Test
+    void dispatcherCanSubmitAcrossPollsToAPostgresqlWorker() throws Exception {
+        String prefix = "outSms.instance.batched.queue.enqueue-batch.";
+        configuration.setPropertyAndNotify(prefix + "size", "2");
+        configuration.setPropertyAndNotify(prefix + "max-wait-ms", "10000");
+        enablePostgresqlWorker("batched");
+        var worker = worker("batched");
+        var input = new Queue<StandardMessage>();
+        input.offer(message("first"));
+        input.offer(message("second"));
+        var routing = mock(StandardRoutingManager.class);
+        when(routing.lookupForLifecycle(any())).thenReturn(new RoutingLookupResult(List.of(worker), true));
+        var metrics = new SimpleMeterRegistry();
+        try {
+            var rejected = metrics.counter("test.rejected");
+            assertThat(StandardOutboundDispatch.dispatchAcceptedBatch(input, routing, rejected, 1)).isEqualTo(1);
+            assertThat(worker.getMsgQueue().isEmpty()).isTrue();
+            assertThat(StandardOutboundDispatch.dispatchAcceptedBatch(input, routing, rejected, 1)).isEqualTo(1);
+            assertThat(rejected.count()).isZero();
+        } finally {
+            metrics.close();
+        }
+        var first = (StandardMessage) worker.getMsgQueue().dequeue(4_000);
+        var second = (StandardMessage) worker.getMsgQueue().poll();
+        assertThat(first).isNotNull();
+        assertThat(second).isNotNull();
+        assertThat(first.serial).isEqualTo("first");
+        assertThat(second.serial).isEqualTo("second");
+        assertThat(first.outgateway).isEqualTo(worker.getFullName());
     }
 
     @Test

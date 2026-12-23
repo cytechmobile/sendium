@@ -29,6 +29,28 @@ worker opens or creates its own `<name>_queue` table on enable. Use lowercase le
 and underscores in the name, starting with a letter or underscore (up to 57 characters).
 The name `accepted` is reserved for PostgreSQL.
 
+Standalone PostgreSQL worker queues batch timed enqueues by default. Override the settings per
+worker in `smsg.properties`, for example:
+
+```properties
+outSms.instance.provider.queue.backend=postgresql
+outSms.instance.provider.queue.enqueue-batch.size=50
+outSms.instance.provider.queue.enqueue-batch.max-wait-ms=100
+```
+
+The size defaults to `50` (allowed range `1`–`500`) and the positive wait defaults to `100`
+milliseconds. Set the size to `1` to write one item per transaction without waiting to collect
+more items. The worker still takes ownership through the buffer. Changes to both settings apply
+when the worker starts its next batch, without restarting it. If a reload contains an invalid
+setting, the worker logs a warning and keeps the last valid settings.
+
+The worker queue starts a write when the batch fills or the oldest item reaches the wait limit.
+A timed enqueue succeeds when the worker queue takes ownership of the item in its bounded
+in-memory buffer. The queue flushes pending items, including requeued work, on normal close and
+reports later write failures in `flushQueueBatch` logs. PostgreSQL Accepted enqueues still wait
+for a database commit. A crash before a worker-queue commit can lose items already removed from
+Accepted.
+
 ### File
 
 Set `sendium.message.file.path` to a writable local directory. Sendium creates `accepted.db`,

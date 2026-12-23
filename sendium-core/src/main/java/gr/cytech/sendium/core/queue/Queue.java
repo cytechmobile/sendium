@@ -73,7 +73,6 @@ public class Queue<T extends StandardMessage> {
         queue.put(msg);
     }
 
-    /** Returns false if the handoff times out or is interrupted. */
     public boolean enqueue(T message, long timeoutMillis) {
         try {
             return queue.offer(message, timeoutMillis, TimeUnit.MILLISECONDS);
