@@ -1,6 +1,9 @@
 package gr.cytech.sendium.core.smpp.server.tasks;
 
 import gr.cytech.sendium.core.smpp.server.SmppServerWorker;
+import gr.cytech.sendium.util.ApplicationLog;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public class PrintStatisticsTask implements Runnable {
     private final SmppServerWorker worker;
@@ -10,10 +13,12 @@ public class PrintStatisticsTask implements Runnable {
     }
 
     public void run() {
-        worker.statsLogger.info("-------------------- Statistics Start ----------------------");
+        ApplicationLog.write(worker.statsLogger.atInfo(), "printSmppServerStatistics", ApplicationLog.Status.SUCCESS,
+                field("phase", "start"));
         worker.printServerTotalStatistics();
         worker.printSessionsTotalStatistics();
         worker.printServerConnectionsStatistics();
-        worker.statsLogger.info("--------------------- Statistics End -----------------------");
+        ApplicationLog.write(worker.statsLogger.atInfo(), "printSmppServerStatistics", ApplicationLog.Status.SUCCESS,
+                field("phase", "end"));
     }
 }

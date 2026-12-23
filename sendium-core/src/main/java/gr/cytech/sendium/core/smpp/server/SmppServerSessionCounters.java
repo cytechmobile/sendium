@@ -1,7 +1,10 @@
 package gr.cytech.sendium.core.smpp.server;
 
+import gr.cytech.sendium.util.ApplicationLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public class SmppServerSessionCounters {
     private int count;
@@ -52,7 +55,8 @@ public class SmppServerSessionCounters {
         String stat = inRequest.checkGetStats();
 
         if (stat != null && (count > 0 || period > 0)) {
-            logger.info(stat);
+            ApplicationLog.write(logger.atInfo(), "reportSmppSessionStatistics", ApplicationLog.Status.SUCCESS,
+                    field("summary", stat));
         }
     }
 
@@ -60,7 +64,8 @@ public class SmppServerSessionCounters {
         String stat = inResponse.checkGetStats();
 
         if (stat != null && (count > 0 || period > 0)) {
-            logger.info(stat);
+            ApplicationLog.write(logger.atInfo(), "reportSmppSessionStatistics", ApplicationLog.Status.SUCCESS,
+                    field("summary", stat));
         }
     }
 
@@ -68,7 +73,8 @@ public class SmppServerSessionCounters {
         String stat = outRequest.checkGetStats();
 
         if (stat != null && (count > 0 || period > 0)) {
-            logger.info(stat);
+            ApplicationLog.write(logger.atInfo(), "reportSmppSessionStatistics", ApplicationLog.Status.SUCCESS,
+                    field("summary", stat));
         }
     }
 
@@ -76,7 +82,8 @@ public class SmppServerSessionCounters {
         String stat = outResponse.checkGetStats();
 
         if (stat != null && (count > 0 || period > 0)) {
-            logger.info(stat);
+            ApplicationLog.write(logger.atInfo(), "reportSmppSessionStatistics", ApplicationLog.Status.SUCCESS,
+                    field("summary", stat));
         }
     }
 

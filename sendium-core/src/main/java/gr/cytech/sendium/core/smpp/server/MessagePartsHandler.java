@@ -1,6 +1,7 @@
 package gr.cytech.sendium.core.smpp.server;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,6 +18,8 @@ import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 /**
  * This class implements a handler that collects message parts for various concatenated
@@ -49,12 +52,15 @@ public class MessagePartsHandler<M extends StandardMessage> {
                 Thread.ofVirtual()
                         .name(listener.getName() + "-MessagePartsHandler-Executor-", 1)
                         .uncaughtExceptionHandler((thread, throwable) ->
-                                logger.warn("uncaught exception in {}-MessagePartsHandler-Executor", listener.getName(), throwable))
+                                ApplicationLog.write(logger.atWarn().setCause(throwable), "MessagePartsHandlerExecutor",
+                                        ApplicationLog.Status.ERROR, field("listener", listener.getName()),
+                                        field("reason", "uncaught-exception")))
                         .factory()));
     }
 
     public synchronized boolean stop() {
-        logger.info("Stopping MessagePartsHandler: {} ...", listener.getName());
+        ApplicationLog.write(logger.atInfo(), "stoppingMessagePartsHandler", ApplicationLog.Status.SUCCESS,
+                field("listener", listener.getName()));
 
         executor.shutdown();
 
@@ -63,7 +69,8 @@ public class MessagePartsHandler<M extends StandardMessage> {
             task.call();
         }
 
-        logger.info("MessagePartsHandler stopped.");
+        ApplicationLog.write(logger.atInfo(), "stoppedMessagePartsHandler", ApplicationLog.Status.SUCCESS,
+                field("listener", listener.getName()));
         return true;
     }
 
@@ -93,7 +100,8 @@ public class MessagePartsHandler<M extends StandardMessage> {
         SortedSet<M> receivedParts = pendingMessageParts.computeIfAbsent(msgRefNum,
                 k -> new ConcurrentSkipListSet<>(new MessagePartsComparator()));
 
-        logger.debug("adding message part for msgRefNum: {} with udh: {}", msgRefNum, part.binheader);
+        ApplicationLog.write(logger.atDebug(), "addMessagePart", ApplicationLog.Status.SUCCESS,
+                field("msgRefNum", msgRefNum), field("udh", part.binheader));
         if (!receivedParts.add(part)) {
             listener.onDuplicateMessagePart(receivedParts.tailSet(part).first(), part);
         }
@@ -197,7 +205,8 @@ public class MessagePartsHandler<M extends StandardMessage> {
                     listener.onMessagePartsHandlingEvent(MessagePartsEventType.DELAYED, new ArrayList<>(expectedParts));
                 }
             } catch (Exception ex) {
-                logger.error("exception caught while handling the delayed parts with msgRefNum: " + msgRefNum);
+                ApplicationLog.write(logger.atError(), "handleDelayedMessageParts", ApplicationLog.Status.ERROR,
+                        field("msgRefNum", msgRefNum));
                 return false;
             }
             return true;

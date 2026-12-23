@@ -1,7 +1,7 @@
 package gr.cytech.sendium.core.smpp.server;
 
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.util.MessageTrace;
+import gr.cytech.sendium.util.ApplicationLog;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
@@ -9,6 +9,8 @@ import org.slf4j.LoggerFactory;
 
 import java.util.HashSet;
 import java.util.Set;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public final class DlrDeliveryBatch<M extends StandardMessage> {
     public static final String COMPLETION_STORAGE_ERROR = "completion_storage_error";
@@ -125,11 +127,12 @@ public final class DlrDeliveryBatch<M extends StandardMessage> {
         try {
             completed = messageStore.completeDlrDeliveryAttempt(message, attempt);
         } catch (RuntimeException e) {
-            logger.error("SMPP DLR completion storage error gatewayMsgId={} attempt={}",
-                    message.serial, attempt, e);
+            ApplicationLog.write(logger.atError().setCause(e), "completeSmppDlrDelivery", ApplicationLog.Status.ERROR,
+                    field("gatewayMsgId", message.serial), field("attempt", attempt), field("reason", "storageError"));
         }
         if (completed) {
-            logger.info("SMPP DLR delivery completed gatewayMsgId={} attempt={}", message.serial, attempt);
+            ApplicationLog.write(logger.atInfo(), "completeSmppDlrDelivery", ApplicationLog.Status.SUCCESS,
+                    field("gatewayMsgId", message.serial), field("attempt", attempt));
         } else {
             release(COMPLETION_STORAGE_ERROR);
         }
@@ -138,21 +141,22 @@ public final class DlrDeliveryBatch<M extends StandardMessage> {
 
     private void release(String result) {
         if (messageStore == null) {
-            logger.warn("deliverToClient|error|gatewayMsgId:{}|reason:{}",
-                    MessageTrace.value(message.serial), result);
+            ApplicationLog.write(logger.atWarn(), "deliverToClient", ApplicationLog.Status.ERROR,
+                    field("gatewayMsgId", message.serial), field("reason", result));
             return;
         }
         try {
             if (!messageStore.releaseDlrDeliveryAttempt(message, attempt, result)) {
-                logger.error("SMPP DLR attempt release was not applied gatewayMsgId={} attempt={} result={}",
-                        message.serial, attempt, result);
+                ApplicationLog.write(logger.atError(), "releaseSmppDlrAttempt", ApplicationLog.Status.ERROR,
+                        field("gatewayMsgId", message.serial), field("attempt", attempt), field("result", result),
+                        field("reason", "notApplied"));
             } else {
-                logger.warn("SMPP DLR delivery attempt failed gatewayMsgId={} attempt={} result={}",
-                        message.serial, attempt, result);
+                ApplicationLog.write(logger.atWarn(), "smppDlrDeliveryAttempt", ApplicationLog.Status.ERROR,
+                        field("gatewayMsgId", message.serial), field("attempt", attempt), field("result", result));
             }
         } catch (RuntimeException e) {
-            logger.error("SMPP DLR attempt release failed gatewayMsgId={} attempt={} result={}",
-                    message.serial, attempt, result, e);
+            ApplicationLog.write(logger.atError().setCause(e), "releaseSmppDlrAttempt", ApplicationLog.Status.ERROR,
+                    field("gatewayMsgId", message.serial), field("attempt", attempt), field("result", result));
         }
     }
 
