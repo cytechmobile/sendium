@@ -3,6 +3,7 @@ package gr.cytech.sendium.core.smpp.server;
 import com.cloudhopper.smpp.SmppServerSession;
 import com.cloudhopper.smpp.SmppSession;
 import com.google.common.base.Strings;
+import gr.cytech.sendium.util.ApplicationLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -10,6 +11,8 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public class ServerConnections {
     public final ConcurrentMap<String, AccountConnections> connections;
@@ -27,13 +30,16 @@ public class ServerConnections {
             connections.putIfAbsent(accountId, new AccountConnections(this));
         }
         boolean added = connections.get(accountId).add(handler);
-        logger.info("new session handler for account:{} was added:{}", accountId, added);
+        ApplicationLog.write(logger.atInfo(), "addSmppSessionHandler",
+                added ? ApplicationLog.Status.SUCCESS : ApplicationLog.Status.ERROR,
+                field("accountId", accountId), field("added", added));
 
         String ip = handler.getSession().getConfiguration().getHost();
         conPerIPCounters.putIfAbsent(ip, new AtomicInteger());
         conPerIPCounters.get(ip).incrementAndGet();
 
-        logger.debug("Count of connections per ip for ip:{} {}", ip, conPerIPCounters.get(ip).get());
+        ApplicationLog.write(logger.atDebug(), "countSmppConnectionsPerIp", ApplicationLog.Status.SUCCESS,
+                field("ip", ip), field("connectionCount", conPerIPCounters.get(ip).get()));
     }
 
     public synchronized boolean removeConnection(SmppServerSessionHandler handler, SmppSession session) {
@@ -41,7 +47,8 @@ public class ServerConnections {
             handler.failActiveDlrBatches();
         }
         if (session == null) {
-            logger.warn("trying to remove a null session from account connections, rejecting");
+            ApplicationLog.write(logger.atWarn(), "removeSmppAccountConnection", ApplicationLog.Status.ERROR,
+                    field("reason", "missingSession"));
             return false;
         }
 
@@ -145,7 +152,8 @@ public class ServerConnections {
         String[] lines = statistics.split("\\n");
 
         for (String line : lines) {
-            log.info(line);
+            ApplicationLog.write(log.atInfo(), "printSmppConnectionStatistics", ApplicationLog.Status.SUCCESS,
+                    field("summary", line));
         }
 
     }
