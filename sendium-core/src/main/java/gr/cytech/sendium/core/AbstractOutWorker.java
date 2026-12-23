@@ -31,6 +31,7 @@ import org.slf4j.LoggerFactory;
 import javax.sql.DataSource;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
@@ -51,10 +52,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 
 public abstract class AbstractOutWorker<M extends StandardMessage> implements HealthCheckReporter {
+    private static final int MAX_DEQUEUE_BATCH_SIZE = 100;
 
     public final String[][] prms = {
             {"maxRetries", "1"} // WHY: The retry configuration uses zero as the sentinel for unlimited retries.
-            , {"threadCount", "1"}
+            , {"threadCount", String.valueOf(defaultThreadCount())}
             , {"debug", "false"}
             , {"pause", "false"}
             , {"suspend", "false"}
@@ -84,6 +86,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             , {"kpi.period.minutes", "60"}
             , {"kpi.volume", "100"}
             , {"kpi.fail.statuses", ""}
+            , {"queue.dequeue-batch.size", String.valueOf(defaultDequeueBatchSize())}
     };
     public final DelayQueue<DelayedMessage<M>> delayQ = new DelayQueue<>();
     public final ConcurrentMap<Integer, Integer> failedMsgCounter = new ConcurrentHashMap<>();
@@ -147,6 +150,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
     public final String[] _kpiPeriod = prms[prmsIndex++];
     public final String[] _kpiVolume = prms[prmsIndex++];
     public final String[] _kpiFailStatuses = prms[prmsIndex++];
+    public final String[] _dequeueBatchSize = prms[prmsIndex++];
 
     private Queue<M> msgQ;
     /**
@@ -159,6 +163,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
     private long alertMaxRejectedQueue;
     private long alertMaxQueueSize;
     private PropertyChangeListener propertyChangeListener;
+    private volatile int dequeueBatchSize = defaultDequeueBatchSize();
     private String fullName;
     private final Thread delayQDrainer = Thread.ofVirtual().unstarted(new Runnable() {
         @Override
@@ -303,6 +308,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         if (resources != null) {
             this.workerResources = resources;
             msgQ = checkSubscribeMessageQueue();
+            configDequeueBatchSize(defaultDequeueBatchSize(), "default");
             registerPropertyChangeListener();
             this.messageTracker = messageTrackerInstance;
             this.messageTracker.init();
@@ -950,10 +956,30 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             failDelayPolicy = createFailDelayPolicy();
         } else if (key.equals(_alertMaxPending[0]) || key.equals(_alertMaxRejected[0]) || key.equals(_alertMaxQueueSize[0])) {
             configAlertQueue();
+        } else if (key.equals(_dequeueBatchSize[0])) {
+            configDequeueBatchSize(dequeueBatchSize, "current");
         } else {
             return false;
         }
         return true;
+    }
+
+    private void configDequeueBatchSize(int fallback, String fallbackKind) {
+        String configured = configurationProvider.getPrpt(_dequeueBatchSize);
+        try {
+            int size = Integer.parseInt(configured == null ? "" : configured.trim());
+            if (size >= 1 && size <= MAX_DEQUEUE_BATCH_SIZE) {
+                dequeueBatchSize = size;
+                return;
+            }
+        } catch (NumberFormatException ignored) {
+            // WHY: Non-numeric values follow the same fallback as out-of-range values.
+        }
+        dequeueBatchSize = fallback;
+        ApplicationLog.write(logger.atWarn(), "workerConfiguration", ApplicationLog.Status.ERROR,
+                ApplicationLog.field("worker", getFullName()), ApplicationLog.field("setting", _dequeueBatchSize[0]),
+                ApplicationLog.field("reason", "invalidDequeueBatchSize"), ApplicationLog.field("allowedMax", MAX_DEQUEUE_BATCH_SIZE),
+                ApplicationLog.field("fallback", fallbackKind), ApplicationLog.field("dequeueBatchSize", fallback));
     }
 
     private void configPrintMsgs() {
@@ -1090,6 +1116,14 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
      */
     public boolean isMessageHandlingSynchronous() {
         return true;
+    }
+
+    protected int defaultDequeueBatchSize() {
+        return 1;
+    }
+
+    protected int defaultThreadCount() {
+        return 1;
     }
 
     public void onMessageTemporaryFailed(M m) {
@@ -1459,6 +1493,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
     public class Worker implements Runnable {
         private final int id;
+        private final ArrayDeque<M> prefetched = new ArrayDeque<>();
         private M msg;
 
         public Worker(int id) {
@@ -1468,6 +1503,31 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
         @Override
         public void run() {
+            try {
+                process();
+            } finally {
+                returnPrefetched();
+            }
+        }
+
+        M nextMessage() throws InterruptedException {
+            if (prefetched.isEmpty() && acceptedQueue != null) {
+                int limit = dequeueBatchSize;
+                if (limit > 1) {
+                    msgQ.drainTo(prefetched, limit);
+                }
+            }
+            M next = prefetched.pollFirst();
+            return next != null ? next : msgQ.dequeue(200);
+        }
+
+        void returnPrefetched() {
+            while ((msg = prefetched.pollFirst()) != null) {
+                requeueStandaloneWork();
+            }
+        }
+
+        private void process() {
             int failureCount = 0;
             while (keepOnRunning) {
                 try {
@@ -1478,7 +1538,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                         continue;
                     }
                     if (msg == null) {
-                        msg = msgQ.dequeue(200);
+                        msg = nextMessage();
                     }
                     if (msg == null) {
                         continue;

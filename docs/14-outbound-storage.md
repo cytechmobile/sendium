@@ -51,6 +51,30 @@ reports later write failures in `flushQueueBatch` logs. PostgreSQL Accepted enqu
 for a database commit. A crash before a worker-queue commit can lose items already removed from
 Accepted.
 
+Standalone workers can also remove several items from their queue in one transaction. The
+receipt correlator (`dlrcorrelator`) takes up to `20` items per dequeue by default; other workers
+take one. Override the limit per worker, for example:
+
+```properties
+outSms.instance.correlate.queue.dequeue-batch.size=20
+```
+
+The allowed range is `1`–`100`. A change applies the next time the worker thread fetches a batch.
+If the value is not a whole number or is out of range when the worker starts, the worker uses its
+default and logs an `invalidDequeueBatchSize` warning. An invalid value on reload is logged the
+same way, and the worker keeps its current size.
+Each worker thread holds its fetched items in memory until it processes them. On normal shutdown,
+the worker enqueues any unprocessed items back to its queue, after items already queued there.
+A crash can lose fetched items that were not yet processed.
+
+The receipt correlator runs two threads by default, because each receipt costs a write to
+Accepted and a mapping delete. With PostgreSQL storage in a local test at 300 offered messages
+per second, one thread forwarded about 64 receipts per second and two forwarded about 116. The
+extra database work lowered provider throughput from about 138 to 119 messages per second in
+that run. Override the count per worker, for example
+`outSms.instance.correlate.threadCount=1`. Each thread holds its own dequeue batch, so two
+threads can hold up to twice as many fetched receipts.
+
 ### File
 
 Set `sendium.message.file.path` to a writable local directory. Sendium creates `accepted.db`,
