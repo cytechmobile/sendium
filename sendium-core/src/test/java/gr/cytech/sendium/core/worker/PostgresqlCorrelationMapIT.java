@@ -14,8 +14,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PostgresqlCorrelationMapIT {
     private static final PostgreSQLContainer POSTGRESQL = new PostgreSQLContainer("postgres:17-alpine");
@@ -50,6 +55,38 @@ class PostgresqlCorrelationMapIT {
         var reopened = reopen(ACCEPTED_AT.plusSeconds(5));
         assertThat(reopened.find(first)).contains(http);
         assertThat(reopened.find(second)).contains(smpp);
+    }
+
+    @Test
+    void earlyLookupWaitsForCommitAndCloseDrainsRemainingWrites() throws Exception {
+        var first = new Key("async", "first");
+        var second = new Key("async", "second");
+        var mapping = correlation(DlrReturnMetadata.smpp("account", "system", "sender", "recipient"));
+        try (var map = reopen(ACCEPTED_AT); var reader = Executors.newSingleThreadExecutor()) {
+            assertThat(map.find(first)).isEmpty();
+            try (var lock = DATA_SOURCE.getConnection(); var statement = lock.createStatement()) {
+                lock.setAutoCommit(false);
+                statement.execute("LOCK TABLE sendium_outbound.provider_correlation IN SHARE MODE");
+                var firstWrite = map.putAsync(first, mapping).toCompletableFuture();
+                map.putAsync(second, mapping);
+
+                var reading = new CountDownLatch(1);
+                var lookup = reader.submit(() -> {
+                    reading.countDown();
+                    return map.find(first);
+                });
+                assertThat(reading.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(() -> lookup.get(100, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+                assertThat(firstWrite).isNotDone();
+
+                lock.commit();
+                assertThat(lookup.get(5, TimeUnit.SECONDS)).contains(mapping);
+                firstWrite.get(5, TimeUnit.SECONDS);
+            }
+        }
+        try (var reopened = reopen(ACCEPTED_AT)) {
+            assertThat(reopened.find(second)).contains(mapping);
+        }
     }
 
     @Test
