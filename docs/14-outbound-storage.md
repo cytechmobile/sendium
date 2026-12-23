@@ -74,6 +74,11 @@ using only memory and file backends needs no PostgreSQL connection.
   acknowledgement time and `payload` contains DLR return metadata. Mappings expire after seven
   days; a matched terminal DLR consumes its mapping. See the [standalone forwarding rules](13-dlr-persistence.md#standalone-accepted-flow)
   for client delivery and retries.
+- With a PostgreSQL correlation map, a dedicated writer commits one mapping at a time off the
+  SMPP I/O thread. The receipt correlator waits for a pending write for its provider message ID
+  before looking it up. Normal shutdown drains the writer. A full writer queue or a failed
+  write is logged and counted as a correlation write failure; the accepted SMS is never resent
+  for that reason. A process crash can lose mappings whose writes have not committed.
 - Run one active Sendium instance per queue set and correlation map. For a stopped file instance,
   back up the entire storage directory. Queue rows and correlation mappings may also live in
   different backends; there is no cross-store snapshot or transaction.

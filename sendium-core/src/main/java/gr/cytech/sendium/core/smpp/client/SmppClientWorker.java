@@ -39,6 +39,7 @@ import gr.cytech.sendium.core.worker.DlrService;
 import gr.cytech.sendium.core.worker.DlrStorageException;
 import gr.cytech.sendium.core.worker.ForwardMoService;
 import gr.cytech.sendium.core.worker.OutboundProvider;
+import gr.cytech.sendium.core.worker.PostgresqlProviderCorrelationMap;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Correlation;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Key;
@@ -49,6 +50,7 @@ import gr.cytech.sendium.external.HealthCheckReport;
 import gr.cytech.sendium.external.WorkerResourceProvider;
 import gr.cytech.sendium.external.filter.FilterException;
 import gr.cytech.sendium.external.filter.FilterStatusCodes;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageFlexValue;
 import gr.cytech.sendium.util.MessageTrace;
 import gr.cytech.sendium.util.SecurityUtils;
@@ -75,6 +77,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -694,8 +697,8 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         }
         String providerMessageId = getProviderMessageId(responseMessageId);
         if (status == SmppConstants.STATUS_OK && acceptedQueue() != null) {
-            recordProviderCorrelation(message, providerMessageId);
-            return finishSuccessfulSubmission(message);
+            return recordProviderCorrelation(message, providerMessageId)
+                    .thenCompose(ignored -> finishSuccessfulSubmission(message));
         }
         if (status == SmppConstants.STATUS_OK) {
             String hashed = getHashedMessageID(providerMessageId);
@@ -738,29 +741,45 @@ public class SmppClientWorker<M extends StandardMessage> extends AbstractOutWork
         logger.warn("providerRejectionDlr|error|sourceId:{}|reason:acceptedQueueRejected", MessageTrace.value(message.serial));
     }
 
-    private void recordProviderCorrelation(M message, String providerMessageId) {
+    private CompletionStage<Void> recordProviderCorrelation(M message, String providerMessageId) {
         if (providerMessageId == null || providerMessageId.isBlank()) {
             if (message.dlrReturnMetadata != null) {
                 logger.warn("providerCorrelation|error|sourceId:{}|worker:{}|reason:missingProviderMessageId",
                         MessageTrace.value(message.serial), MessageTrace.value(getFullName()));
             }
-            return;
+            return CompletableFuture.completedStage(null);
         }
         message.extrid = providerMessageId;
         message.field1 = getHashedMessageID(providerMessageId);
         if (message.dlrReturnMetadata == null) {
-            return;
+            return CompletableFuture.completedStage(null);
         }
         try {
-            providerCorrelations.put(new Key(getDlrProviderName(), providerMessageId),
-                    new Correlation(message.serial, message.dlrReturnMetadata, Instant.now()));
+            var key = new Key(getDlrProviderName(), providerMessageId);
+            var correlation = new Correlation(message.serial, message.dlrReturnMetadata, Instant.now());
+            if (providerCorrelations instanceof PostgresqlProviderCorrelationMap postgres) {
+                return postgres.putAsync(key, correlation).exceptionally(failure -> {
+                    recordCorrelationWriteFailure(message, providerMessageId, failure);
+                    return null;
+                });
+            }
+            providerCorrelations.put(key, correlation);
         } catch (RuntimeException failure) {
-            // WHY: The provider already accepted the SMS; losing its receipt correlation must not retry submission.
-            failedCorrelationWrites.increment();
-            logger.warn("providerCorrelation|error|sourceId:{}|worker:{}|providerMessageId:{}|reason:mapWriteFailed|failureType:{}",
-                    MessageTrace.value(message.serial), MessageTrace.value(getFullName()), MessageTrace.value(providerMessageId),
-                    failure.getClass().getSimpleName());
+            recordCorrelationWriteFailure(message, providerMessageId, failure);
         }
+        return CompletableFuture.completedStage(null);
+    }
+
+    private void recordCorrelationWriteFailure(M message, String providerMessageId, Throwable failure) {
+        // WHY: The provider already accepted the SMS; losing its receipt correlation must not retry submission.
+        failedCorrelationWrites.increment();
+        Throwable cause = failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure;
+        ApplicationLog.write(logger.atWarn(), "providerCorrelation", ApplicationLog.Status.ERROR,
+                ApplicationLog.field("sourceId", MessageTrace.value(message.serial)),
+                ApplicationLog.field("worker", MessageTrace.value(getFullName())),
+                ApplicationLog.field("providerMessageId", MessageTrace.value(providerMessageId)),
+                ApplicationLog.field("reason", "mapWriteFailed"),
+                ApplicationLog.field("failureType", cause.getClass().getSimpleName()));
     }
 
     private CompletionStage<Void> finishSuccessfulSubmission(M message) {

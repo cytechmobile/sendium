@@ -21,6 +21,7 @@ import gr.cytech.sendium.core.worker.ClientMo;
 import gr.cytech.sendium.core.worker.DlrStorageException;
 import gr.cytech.sendium.core.worker.ForwardMoService;
 import gr.cytech.sendium.core.worker.MemoryProviderCorrelationMap;
+import gr.cytech.sendium.core.worker.PostgresqlProviderCorrelationMap;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap.Key;
 import gr.cytech.sendium.core.worker.Tracker;
@@ -453,6 +454,38 @@ class SmppClientWorkerTest {
         });
         verify(correlations).put(any(), any());
         assertThat(accepted.poll()).isNull();
+    }
+
+    @Test
+    void postgresqlHandoffWaitsForWriteWithoutBlockingAckHandler() throws Exception {
+        var correlations = mock(PostgresqlProviderCorrelationMap.class);
+        var pendingWrite = new CompletableFuture<Void>();
+        when(correlations.putAsync(any(), any())).thenReturn(pendingWrite);
+        var worker = correlationWorker("carrier-a", correlations, new Queue<>());
+        var submission = submitWithoutRetry(worker, messageWithDlrMetadata("account-a"));
+
+        respond(handler(worker), worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
+        assertThat(submission.completion().toCompletableFuture()).isNotDone();
+
+        pendingWrite.complete(null);
+        submission.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        verify(correlations).putAsync(any(), any());
+    }
+
+    @Test
+    void failedAsyncCorrelationWriteDoesNotRetryAcceptedSms() throws Exception {
+        var correlations = mock(PostgresqlProviderCorrelationMap.class);
+        var pendingWrite = new CompletableFuture<Void>();
+        when(correlations.putAsync(any(), any())).thenReturn(pendingWrite);
+        var worker = correlationWorker("carrier-a", correlations, new Queue<>());
+        var submission = submitWithoutRetry(worker, messageWithDlrMetadata("account-a"));
+
+        respond(handler(worker), worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
+        pendingWrite.completeExceptionally(new DlrStorageException("storage unavailable"));
+        submission.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+        assertThat(worker.coordinatedRequests).hasSize(1);
+        assertThat(metricRegistry.get("sendium.dlr.correlation.write.failures").counter().count()).isEqualTo(1);
     }
 
     @Test
