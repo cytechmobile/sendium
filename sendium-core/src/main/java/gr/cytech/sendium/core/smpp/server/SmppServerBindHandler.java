@@ -10,11 +10,14 @@ import com.cloudhopper.smpp.tlv.Tlv;
 import com.cloudhopper.smpp.type.SmppProcessingException;
 import com.google.common.base.Strings;
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.util.ApplicationLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public class SmppServerBindHandler<M extends StandardMessage> implements SmppServerHandler {
     private static final Logger logger = LoggerFactory.getLogger(SmppServerBindHandler.class);
@@ -39,7 +42,8 @@ public class SmppServerBindHandler<M extends StandardMessage> implements SmppSer
             SmppSessionConfiguration sessionConfiguration,
             final BaseBind bindRequest
     ) throws SmppProcessingException {
-        logger.info("new bind request from ip:{} systemId:{}", sessionConfiguration.getHost(), sessionConfiguration.getSystemId());
+        ApplicationLog.write(logger.atInfo(), "receivedSmppBindRequest", ApplicationLog.Status.SUCCESS,
+                field("ip", sessionConfiguration.getHost()), field("sessionId", sessionId));
         checkIfConnectionFromIpIsOverLimit(sessionConfiguration.getHost());
         var context = authProvider.authenticate(
                 sessionConfiguration.getSystemId(),
@@ -85,7 +89,8 @@ public class SmppServerBindHandler<M extends StandardMessage> implements SmppSer
             connections.addConnection(accountId, handler);
         }
 
-        logger.info("Session created for account ID: {}", accountId);
+        ApplicationLog.write(logger.atInfo(), "createdSmppServerSession", ApplicationLog.Status.SUCCESS,
+                field("accountId", accountId));
         session.serverReady(handler);
         scheduleUnpushedDlrReplay(handler);
     }
@@ -102,13 +107,14 @@ public class SmppServerBindHandler<M extends StandardMessage> implements SmppSer
     private void replayUnpushedDlrsWhenBound(SmppServerSessionHandler<M> handler) {
         try {
             if (!waitForBoundSession(handler)) {
-                logger.warn("Skipping unpushed DLR replay because session did not become bound for systemId:{}",
-                        handler.getSystemId());
+                ApplicationLog.write(logger.atWarn(), "replayUnpushedDlrs", ApplicationLog.Status.ERROR,
+                        field("reason", "sessionNotBound"), field("systemId", handler.getSystemId()));
                 return;
             }
             worker.getMessageStore().onClientConnected(handler.getSystemId());
         } catch (Exception e) {
-            logger.warn("Failed to process unpushed DLRs for systemId:{}", handler.getSystemId(), e);
+            ApplicationLog.write(logger.atWarn().setCause(e), "replayUnpushedDlrs", ApplicationLog.Status.ERROR,
+                    field("systemId", handler.getSystemId()));
         }
     }
 
@@ -124,9 +130,11 @@ public class SmppServerBindHandler<M extends StandardMessage> implements SmppSer
     }
 
     public void sessionDestroyed(Long sessionId, SmppServerSession session) {
-        logger.info("Session destroyed: id:{} - name:{}", sessionId, session.getConfiguration().getName());
+        ApplicationLog.write(logger.atInfo(), "destroyedSmppServerSession", ApplicationLog.Status.SUCCESS,
+                field("sessionId", sessionId), field("name", session.getConfiguration().getName()));
         if (session.hasCounters()) {
-            logger.info("final session rx-submitSM: name:{}-{}", session.getConfiguration().getName(), session.getCounters().getRxSubmitSM());
+            ApplicationLog.write(logger.atInfo(), "finalSmppSessionCounters", ApplicationLog.Status.SUCCESS,
+                    field("name", session.getConfiguration().getName()), field("rxSubmitSm", session.getCounters().getRxSubmitSM()));
         }
         connections.removeConnection(session);
         pendingSessionContexts.remove(sessionId);
@@ -148,20 +156,24 @@ public class SmppServerBindHandler<M extends StandardMessage> implements SmppSer
     public void checkIfConnectionFromIpIsOverLimit(String ip) throws SmppProcessingException {
         int maxConnectionsPerIp = worker.getMaxConnectionsPerIP();
         int currConnections = connections.getConnectionsSizeForIP(ip);
-        logger.debug("checking connection from ip limit, ip:{}, current:{} maxLimit:{}", ip, currConnections, maxConnectionsPerIp);
+        ApplicationLog.write(logger.atDebug(), "checkSmppConnectionLimit", ApplicationLog.Status.SUCCESS,
+                field("ip", ip), field("current", currConnections), field("maxLimit", maxConnectionsPerIp));
         if (maxConnectionsPerIp > 0 && currConnections >= maxConnectionsPerIp) {
-            logger.warn("Rejecting connection due to max connections per ip limit. ip:{} current:{} limit:{}",
-                    ip, currConnections, maxConnectionsPerIp);
+            ApplicationLog.write(logger.atWarn(), "checkSmppConnectionLimit", ApplicationLog.Status.ERROR,
+                    field("reason", "maxConnectionsPerIp"), field("ip", ip),
+                    field("current", currConnections), field("maxLimit", maxConnectionsPerIp));
             throw new SmppProcessingException(VendorSpecificConstants.STATUS_MAXCONSPERIP, null);
         }
     }
 
     public void checkIfConnectionsFromAccountIdIsOverLimit(String accountId, int maxConnectionsPerAccount) throws SmppProcessingException {
         int cons = connections.getConnectionsSizeFromAccount(accountId);
-        logger.debug("checking connection from accountId limit, accountId:{}, current:{} maxLimit:{}", accountId, cons, maxConnectionsPerAccount);
+        ApplicationLog.write(logger.atDebug(), "checkSmppConnectionLimit", ApplicationLog.Status.SUCCESS,
+                field("accountId", accountId), field("current", cons), field("maxLimit", maxConnectionsPerAccount));
         if (maxConnectionsPerAccount > 0 && cons >= maxConnectionsPerAccount) {
-            logger.warn("Rejecting connection due to max connections per accountId limit. Account:{} current:{} limit:{}",
-                    accountId, cons, maxConnectionsPerAccount);
+            ApplicationLog.write(logger.atWarn(), "checkSmppConnectionLimit", ApplicationLog.Status.ERROR,
+                    field("reason", "maxConnectionsPerAccount"), field("accountId", accountId),
+                    field("current", cons), field("maxLimit", maxConnectionsPerAccount));
             throw new SmppProcessingException(VendorSpecificConstants.STATUS_MAXCONSPERUSER, null);
         }
     }

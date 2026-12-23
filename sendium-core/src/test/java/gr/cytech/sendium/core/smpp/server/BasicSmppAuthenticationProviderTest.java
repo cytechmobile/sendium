@@ -7,11 +7,16 @@ import gr.cytech.sendium.external.WorkerResourceProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Map;
 import java.util.Set;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -128,9 +133,23 @@ class BasicSmppAuthenticationProviderTest {
         );
         when(credentialFileWatcher.getValidCredentials()).thenReturn(Map.of("apiKey123", httpCred));
 
-        SmppProcessingException ex = assertThrows(SmppProcessingException.class, () ->
-                authProvider.authenticate("httpSystemId", "anyPassword", "192.168.1.1"));
-        assertEquals(SmppConstants.STATUS_INVSYSID, ex.getErrorCode());
+        var logger = Logger.getLogger(BasicSmppAuthenticationProvider.class.getName());
+        var previousLevel = logger.getLevel();
+        var handler = mock(Handler.class);
+        logger.setLevel(Level.WARNING);
+        logger.addHandler(handler);
+        try {
+            SmppProcessingException ex = assertThrows(SmppProcessingException.class, () ->
+                    authProvider.authenticate("apiKey123", "anyPassword", "192.168.1.1"));
+            assertEquals(SmppConstants.STATUS_INVSYSID, ex.getErrorCode());
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+
+        var record = ArgumentCaptor.forClass(LogRecord.class);
+        verify(handler).publish(record.capture());
+        assertEquals("authenticateSmppBind|error|reason:invalidSystemId|ip:192.168.1.1", record.getValue().getMessage());
     }
 
     @Test
