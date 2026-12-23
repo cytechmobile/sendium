@@ -206,6 +206,26 @@ class PostgresqlQueueIT {
     }
 
     @Test
+    void limitedDequeueLeavesUnselectedRowsAfterQueueGrows() throws Exception {
+        try (var queue = PostgresqlQueue.worker(DATA_SOURCE, "limited_dequeue", false)) {
+            var items = Stream.generate(PostgresqlQueueIT::message).limit(20).toList();
+            assertThat(queue.offer(items.getFirst())).isTrue();
+            try (var connection = DATA_SOURCE.getConnection(); var statement = connection.createStatement()) {
+                statement.execute("ANALYZE sendium_outbound.limited_dequeue_queue");
+            }
+            items.stream().skip(1).forEach(item -> assertThat(queue.offer(item)).isTrue());
+            assertThat(queue.poll().serial).isEqualTo(items.getFirst().serial);
+            assertThat(queue.size()).isEqualTo(19);
+
+            var drained = new ArrayList<StandardMessage>();
+            assertThat(queue.drainTo(drained, 16)).isEqualTo(16);
+            assertThat(drained).extracting(item -> item.serial)
+                    .containsExactlyElementsOf(items.subList(1, 17).stream().map(item -> item.serial).toList());
+            assertThat(queue.size()).isEqualTo(3);
+        }
+    }
+
+    @Test
     void rollsBackWholeDrainIfAPayloadCannotBeDecoded() throws Exception {
         var queue = PostgresqlQueue.worker(DATA_SOURCE, "batch_rollback", false);
         var sms = message();

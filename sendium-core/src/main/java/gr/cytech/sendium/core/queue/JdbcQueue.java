@@ -33,7 +33,7 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
         this.insertSql = "INSERT INTO " + table + " (priority, payload) VALUES (?, " + payloadParameter + ")";
     }
 
-    abstract String rowLockClause();
+    abstract String dequeueSql(String order);
 
     @Override
     public boolean offer(StandardMessage message) {
@@ -144,11 +144,7 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
     private List<StandardMessage> removeBatch(int max) {
         boolean prioritize = priorities;
         String order = prioritize ? "priority DESC, id" : "id";
-        String sql = """
-                DELETE FROM %s WHERE id IN (
-                    SELECT id FROM %s ORDER BY %s LIMIT ? %s
-                ) RETURNING id, priority, payload
-                """.formatted(table, table, order, rowLockClause());
+        String sql = dequeueSql(order);
         try (var connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try {

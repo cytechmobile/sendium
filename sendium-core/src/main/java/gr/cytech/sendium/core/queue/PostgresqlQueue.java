@@ -63,8 +63,15 @@ public final class PostgresqlQueue extends JdbcQueue implements AutoCloseable {
     }
 
     @Override
-    String rowLockClause() {
-        return "FOR UPDATE SKIP LOCKED";
+    String dequeueSql(String order) {
+        // WHY: Re-scanning a locking subquery can select different rows and exceed the dequeue limit.
+        return """
+                WITH selected AS MATERIALIZED (
+                    SELECT id FROM %s ORDER BY %s LIMIT ? FOR UPDATE SKIP LOCKED
+                )
+                DELETE FROM %s WHERE id IN (SELECT id FROM selected)
+                RETURNING id, priority, payload
+                """.formatted(table, order, table);
     }
 
     private void prepareWorkerTable() {
