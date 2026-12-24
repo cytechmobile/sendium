@@ -6,6 +6,7 @@ import gr.cytech.sendium.core.worker.PostgresqlProviderCorrelationMap;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap;
 import io.quarkus.runtime.Startup;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Singleton;
 import org.eclipse.microprofile.config.Config;
@@ -23,5 +24,11 @@ class StandaloneCorrelationStorage {
             case "postgresql" -> new PostgresqlProviderCorrelationMap(queues.postgresqlDataSource());
             default -> throw new IllegalArgumentException("providerCorrelation|error|reason:unsupportedBackend");
         };
+    }
+
+    void closeCorrelationStorage(@Disposes ProviderCorrelationMap correlations) {
+        if (correlations instanceof PostgresqlProviderCorrelationMap postgres) {
+            postgres.close();
+        }
     }
 }

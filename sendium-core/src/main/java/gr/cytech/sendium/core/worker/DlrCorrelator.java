@@ -42,6 +42,16 @@ public class DlrCorrelator extends AbstractOutWorker<StandardMessage> {
     }
 
     @Override
+    protected int defaultDequeueBatchSize() {
+        return 20;
+    }
+
+    @Override
+    protected int defaultThreadCount() {
+        return 2;
+    }
+
+    @Override
     public StandardMessage doMessage(int threadIndex, StandardMessage message) {
         if (!(message instanceof RawProviderDlr receipt)) {
             logger.warn("dlrCorrelate|error|sourceId:{}|reason:unexpectedMessageType", MessageTrace.value(message.serial));

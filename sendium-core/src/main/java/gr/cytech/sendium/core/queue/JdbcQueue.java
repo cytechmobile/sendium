@@ -7,6 +7,7 @@ import javax.sql.DataSource;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -32,7 +33,7 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
         this.insertSql = "INSERT INTO " + table + " (priority, payload) VALUES (?, " + payloadParameter + ")";
     }
 
-    abstract String rowLockClause();
+    abstract String dequeueSql(String order);
 
     @Override
     public boolean offer(StandardMessage message) {
@@ -86,6 +87,54 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
         return failure instanceof SQLTimeoutException || "57014".equals(failure.getSQLState());
     }
 
+    boolean insertBatch(List<StandardMessage> messages, long timeoutMillis) {
+        long start = System.nanoTime();
+        var payloads = messages.stream().map(codec::encode).toList();
+        try (var connection = dataSource.getConnection();
+             var statement = connection.prepareStatement(insertSql)) {
+            long remainingMillis = timeoutMillis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            if (remainingMillis <= 0 || Thread.currentThread().isInterrupted()) {
+                return false;
+            }
+            connection.setAutoCommit(false);
+            boolean committing = false;
+            try {
+                configureEnqueueTimeout(statement, (int) remainingMillis);
+                for (int index = 0; index < messages.size(); index++) {
+                    statement.setInt(1, messages.get(index).priority);
+                    statement.setString(2, payloads.get(index));
+                    statement.addBatch();
+                }
+                int[] results = statement.executeBatch();
+                if (results.length != messages.size()) {
+                    connection.rollback();
+                    return false;
+                }
+                for (int result : results) {
+                    if (result != 1 && result != Statement.SUCCESS_NO_INFO) {
+                        connection.rollback();
+                        return false;
+                    }
+                }
+                committing = true;
+                connection.commit();
+                return true;
+            } catch (SQLException failure) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    throw storageFailure("enqueueQueueBatch", failure);
+                }
+                if (!committing && enqueueTimedOut(failure)) {
+                    return false;
+                }
+                throw failure;
+            }
+        } catch (SQLException failure) {
+            throw storageFailure("enqueueQueueBatch", failure);
+        }
+    }
+
     @Override
     public StandardMessage poll() {
         var messages = removeBatch(1);
@@ -95,11 +144,7 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
     private List<StandardMessage> removeBatch(int max) {
         boolean prioritize = priorities;
         String order = prioritize ? "priority DESC, id" : "id";
-        String sql = """
-                DELETE FROM %s WHERE id IN (
-                    SELECT id FROM %s ORDER BY %s LIMIT ? %s
-                ) RETURNING id, priority, payload
-                """.formatted(table, table, order, rowLockClause());
+        String sql = dequeueSql(order);
         try (var connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try {

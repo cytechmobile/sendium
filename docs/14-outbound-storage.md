@@ -29,6 +29,52 @@ worker opens or creates its own `<name>_queue` table on enable. Use lowercase le
 and underscores in the name, starting with a letter or underscore (up to 57 characters).
 The name `accepted` is reserved for PostgreSQL.
 
+Standalone PostgreSQL worker queues batch timed enqueues by default. Override the settings per
+worker in `smsg.properties`, for example:
+
+```properties
+outSms.instance.provider.queue.backend=postgresql
+outSms.instance.provider.queue.enqueue-batch.size=50
+outSms.instance.provider.queue.enqueue-batch.max-wait-ms=100
+```
+
+The size defaults to `50` (allowed range `1`–`500`) and the positive wait defaults to `100`
+milliseconds. Set the size to `1` to write one item per transaction without waiting to collect
+more items. The worker still takes ownership through the buffer. Changes to both settings apply
+when the worker starts its next batch, without restarting it. If a reload contains an invalid
+setting, the worker logs a warning and keeps the last valid settings.
+
+The worker queue starts a write when the batch fills or the oldest item reaches the wait limit.
+A timed enqueue succeeds when the worker queue takes ownership of the item in its bounded
+in-memory buffer. The queue flushes pending items, including requeued work, on normal close and
+reports later write failures in `flushQueueBatch` logs. PostgreSQL Accepted enqueues still wait
+for a database commit. A crash before a worker-queue commit can lose items already removed from
+Accepted.
+
+Standalone workers can also remove several items from their queue in one transaction. The
+receipt correlator (`dlrcorrelator`) takes up to `20` items per dequeue by default; other workers
+take one. Override the limit per worker, for example:
+
+```properties
+outSms.instance.correlate.queue.dequeue-batch.size=20
+```
+
+The allowed range is `1`–`100`. A change applies the next time the worker thread fetches a batch.
+If the value is not a whole number or is out of range when the worker starts, the worker uses its
+default and logs an `invalidDequeueBatchSize` warning. An invalid value on reload is logged the
+same way, and the worker keeps its current size.
+Each worker thread holds its fetched items in memory until it processes them. On normal shutdown,
+the worker enqueues any unprocessed items back to its queue, after items already queued there.
+A crash can lose fetched items that were not yet processed.
+
+The receipt correlator runs two threads by default, because each receipt costs a write to
+Accepted and a mapping delete. With PostgreSQL storage in a local test at 300 offered messages
+per second, one thread forwarded about 64 receipts per second and two forwarded about 116. The
+extra database work lowered provider throughput from about 138 to 119 messages per second in
+that run. Override the count per worker, for example
+`outSms.instance.correlate.threadCount=1`. Each thread holds its own dequeue batch, so two
+threads can hold up to twice as many fetched receipts.
+
 ### File
 
 Set `sendium.message.file.path` to a writable local directory. Sendium creates `accepted.db`,
@@ -52,6 +98,11 @@ using only memory and file backends needs no PostgreSQL connection.
   acknowledgement time and `payload` contains DLR return metadata. Mappings expire after seven
   days; a matched terminal DLR consumes its mapping. See the [standalone forwarding rules](13-dlr-persistence.md#standalone-accepted-flow)
   for client delivery and retries.
+- With a PostgreSQL correlation map, a dedicated writer commits one mapping at a time off the
+  SMPP I/O thread. The receipt correlator waits for a pending write for its provider message ID
+  before looking it up. Normal shutdown drains the writer. A full writer queue or a failed
+  write is logged and counted as a correlation write failure; the accepted SMS is never resent
+  for that reason. A process crash can lose mappings whose writes have not committed.
 - Run one active Sendium instance per queue set and correlation map. For a stopped file instance,
   back up the entire storage directory. Queue rows and correlation mappings may also live in
   different backends; there is no cross-store snapshot or transaction.
