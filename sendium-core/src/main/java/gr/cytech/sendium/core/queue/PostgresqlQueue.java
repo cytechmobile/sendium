@@ -216,6 +216,7 @@ public final class PostgresqlQueue extends JdbcQueue implements AutoCloseable {
             try {
                 if (!closed) {
                     closed = true;
+                    // WHY: A full buffer means the writer is not waiting in take(); it drains and exits once closed.
                     pending.offer(stop);
                 }
             } finally {
