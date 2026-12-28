@@ -11,6 +11,7 @@ These instructions apply to all work in this repository.
 - If a direct settings change is sufficient, explain that option before proposing repository changes. Do not create a PR solely because the request mentions one; explain when the effective fix lives outside Git.
 - Before adding an abstraction, dependency, service, or maintenance command, explain what necessary benefit it provides over the simpler alternative.
 - Keep changes focused. Include tests and documentation proportionate to the behavior changed; avoid scaffolding that only supports unnecessary complexity.
+- When changing code, review the tests affected by the change. Remove obsolete or redundant tests, update tests for intentional behavior changes, and preserve coverage for behavior the system still promises.
 
 ## Code Comments
 
