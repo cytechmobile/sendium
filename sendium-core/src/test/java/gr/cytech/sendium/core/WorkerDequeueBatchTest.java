@@ -68,15 +68,16 @@ class WorkerDequeueBatchTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"0", "101", "abc", ""})
-    void invalidValueAtStartFallsBackToTheWorkerDefault(String configured) throws Exception {
+    void invalidValueAtStartFallsBackToSingleItemDequeue(String configured) throws Exception {
         start(configured, true);
 
-        worker.new Worker(0).nextMessage();
-        verify(queue).drainTo(any(Collection.class), eq(TestWorker.DEFAULT_SIZE));
+        assertThat(worker.new Worker(0).nextMessage()).isSameAs(items.getFirst());
+        verify(queue, never()).drainTo(any(Collection.class), anyInt());
+        assertThat(queue.size()).isEqualTo(4);
     }
 
     @Test
-    void otherWorkersKeepOneThreadAndSingleItemDequeueByDefault() {
+    void workerDefaultsToOneThreadAndSingleItemDequeue() {
         var defaults = new AbstractOutWorker<StandardMessage>(configuration, new Queue<>(), "plain", "worker") {
             @Override
             public StandardMessage doMessage(int threadIndex, StandardMessage message) {
@@ -129,15 +130,8 @@ class WorkerDequeueBatchTest {
     }
 
     private static final class TestWorker extends AbstractOutWorker<StandardMessage> {
-        private static final int DEFAULT_SIZE = 4;
-
         private TestWorker(SendiumConfigurationProvider configuration) {
             super(configuration, new Queue<>(), "batch-test", "worker");
-        }
-
-        @Override
-        protected int defaultDequeueBatchSize() {
-            return DEFAULT_SIZE;
         }
 
         @Override

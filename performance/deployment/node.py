@@ -298,6 +298,8 @@ class Node:
             worker_settings["outSms.instance.smpp.queue.backend"] = accepted
         if self.storage_profile == "postgresql":
             worker_settings["outSms.instance.provider.queue.dequeue-batch.size"] = "20"
+            worker_settings["outSms.instance.correlate.queue.dequeue-batch.size"] = "20"
+            worker_settings["outSms.instance.correlate.threadCount"] = "2"
         workers_path = self.root / "generated/sendium/conf/smsg.properties"
         workers_path.parent.mkdir(exist_ok=True)
         existing_workers = workers_path.read_text() if workers_path.exists() else ""

@@ -56,7 +56,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
 
     public final String[][] prms = {
             {"maxRetries", "1"} // WHY: The retry configuration uses zero as the sentinel for unlimited retries.
-            , {"threadCount", String.valueOf(defaultThreadCount())}
+            , {"threadCount", "1"}
             , {"debug", "false"}
             , {"pause", "false"}
             , {"suspend", "false"}
@@ -86,7 +86,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             , {"kpi.period.minutes", "60"}
             , {"kpi.volume", "100"}
             , {"kpi.fail.statuses", ""}
-            , {"queue.dequeue-batch.size", String.valueOf(defaultDequeueBatchSize())}
+            , {"queue.dequeue-batch.size", "1"}
     };
     public final DelayQueue<DelayedMessage<M>> delayQ = new DelayQueue<>();
     public final ConcurrentMap<Integer, Integer> failedMsgCounter = new ConcurrentHashMap<>();
@@ -163,7 +163,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
     private long alertMaxRejectedQueue;
     private long alertMaxQueueSize;
     private PropertyChangeListener propertyChangeListener;
-    private volatile int dequeueBatchSize = defaultDequeueBatchSize();
+    private volatile int dequeueBatchSize = 1;
     private String fullName;
     private final Thread delayQDrainer = Thread.ofVirtual().unstarted(new Runnable() {
         @Override
@@ -308,7 +308,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
         if (resources != null) {
             this.workerResources = resources;
             msgQ = checkSubscribeMessageQueue();
-            configDequeueBatchSize(defaultDequeueBatchSize(), "default");
+            configDequeueBatchSize(1, "default");
             registerPropertyChangeListener();
             this.messageTracker = messageTrackerInstance;
             this.messageTracker.init();
@@ -1116,14 +1116,6 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
      */
     public boolean isMessageHandlingSynchronous() {
         return true;
-    }
-
-    protected int defaultDequeueBatchSize() {
-        return 1;
-    }
-
-    protected int defaultThreadCount() {
-        return 1;
     }
 
     public void onMessageTemporaryFailed(M m) {

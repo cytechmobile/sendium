@@ -31,16 +31,20 @@ class PendingStorageTests(unittest.TestCase):
                     worker_config = (node.root / "generated/sendium/conf/smsg.properties").read_text()
                     for worker in ("provider", "correlate", "dlrforward", "moforward", "smpp"):
                         self.assertIn(f"outSms.instance.{worker}.queue.backend={profile}", worker_config)
-                    provider_batch_key = "outSms.instance.provider.queue.dequeue-batch.size"
-                    if profile == "postgresql":
-                        self.assertIn(f"{provider_batch_key}=20", worker_config.splitlines())
-                    else:
-                        self.assertNotIn(provider_batch_key, worker_config)
+                    tuning = {"outSms.instance.provider.queue.dequeue-batch.size": "20",
+                              "outSms.instance.correlate.queue.dequeue-batch.size": "20",
+                              "outSms.instance.correlate.threadCount": "2"}
+                    for key, value in tuning.items():
+                        if profile == "postgresql":
+                            self.assertIn(f"{key}={value}", worker_config.splitlines())
+                        else:
+                            self.assertNotIn(key, worker_config)
                     for location in ("public", "harness"):
                         effective = read(node.root / "generated" / location / "effective-configuration.json")
-                        self.assertEqual(effective["workerProperties"].get(provider_batch_key),
-                                         "20" if profile == "postgresql" else None)
-                    self.assertEqual(read(node.root / "generated/harness/effective-configuration.json")["messageStorageProfile"], profile)
+                        self.assertEqual(effective["messageStorageProfile"], profile)
+                        for key, value in tuning.items():
+                            self.assertEqual(effective["workerProperties"].get(key),
+                                             value if profile == "postgresql" else None)
                     self.assertEqual("SENDIUM_MESSAGE_FILE_PATH" in environment, profile == "file")
 
     def test_profiles_reach_gateway_documents_and_report_context_for_both_runtimes_and_ingresses(self):
