@@ -31,6 +31,15 @@ class PendingStorageTests(unittest.TestCase):
                     worker_config = (node.root / "generated/sendium/conf/smsg.properties").read_text()
                     for worker in ("provider", "correlate", "dlrforward", "moforward", "smpp"):
                         self.assertIn(f"outSms.instance.{worker}.queue.backend={profile}", worker_config)
+                    provider_batch_key = "outSms.instance.provider.queue.dequeue-batch.size"
+                    if profile == "postgresql":
+                        self.assertIn(f"{provider_batch_key}=20", worker_config.splitlines())
+                    else:
+                        self.assertNotIn(provider_batch_key, worker_config)
+                    for location in ("public", "harness"):
+                        effective = read(node.root / "generated" / location / "effective-configuration.json")
+                        self.assertEqual(effective["workerProperties"].get(provider_batch_key),
+                                         "20" if profile == "postgresql" else None)
                     self.assertEqual(read(node.root / "generated/harness/effective-configuration.json")["messageStorageProfile"], profile)
                     self.assertEqual("SENDIUM_MESSAGE_FILE_PATH" in environment, profile == "file")
 
