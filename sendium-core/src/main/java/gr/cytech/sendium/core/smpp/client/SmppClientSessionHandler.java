@@ -18,12 +18,15 @@ import com.google.common.base.Strings;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.smpp.SmsgSmppSessionHandler;
 import gr.cytech.sendium.core.smpp.util.SmppServerUtil;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.channels.ClosedChannelException;
 import java.util.concurrent.CompletionStage;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
     public SmppSession session;
@@ -113,25 +116,32 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
                     resp = smppClientWorker.parseMoAndCreateResponse(deliverSm);
                 }
                 resp.setReferenceObject(this);
-                logger.debug("responding to request:{} with resp:{}", pduRequest, resp);
+                ApplicationLog.write(logger.atDebug(), "respondToSmppRequest", ApplicationLog.Status.SUCCESS,
+                        MessageTrace.pduFields(pduRequest, logFields(responseStatus(resp))));
                 break;
             case SmppConstants.CMD_ID_SUBMIT_SM:
                 SubmitSm submitSm = (SubmitSm) pduRequest;
                 resp = smppClientWorker.parseMoAndCreateResponse(submitSm);
-                logger.debug("responding to request:{} with resp:{}", pduRequest, resp);
+                ApplicationLog.write(logger.atDebug(), "respondToSmppRequest", ApplicationLog.Status.SUCCESS,
+                        MessageTrace.pduFields(pduRequest, logFields(responseStatus(resp))));
                 break;
             case SmppConstants.CMD_ID_ENQUIRE_LINK:
                 resp = pduRequest.createResponse();
                 resp.setReferenceObject(this);
-                logger.trace("responding to enquire link request:{} with resp:{}", pduRequest, resp);
+                if (logger.isTraceEnabled()) {
+                    ApplicationLog.write(logger.atTrace(), "respondToSmppRequest", ApplicationLog.Status.SUCCESS,
+                            MessageTrace.pduFields(pduRequest, logFields(responseStatus(resp))));
+                }
                 break;
             case SmppConstants.CMD_ID_UNBIND:
                 resp = pduRequest.createResponse();
                 resp.setReferenceObject(this);
-                logger.info("responding to unbind request {} with resp {}", MessageTrace.pdu(pduRequest), MessageTrace.pdu(resp));
+                ApplicationLog.write(logger.atInfo(), "respondToSmppRequest", ApplicationLog.Status.SUCCESS,
+                        MessageTrace.pduFields(pduRequest, logFields(responseStatus(resp))));
                 break;
             default:
-                logger.debug("{}: received (invalid/not handled) pdu request: {}", this, pduRequest);
+                ApplicationLog.write(logger.atDebug(), "receiveSmppRequest", ApplicationLog.Status.ERROR,
+                        MessageTrace.pduFields(pduRequest, logFields(field("reason", "unsupportedCommand"))));
                 resp = SmppServerUtil.createGenericNack(pduRequest, SmppConstants.STATUS_INVCMDID);
                 break;
         }
@@ -154,7 +164,8 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            logger.warn("Unable to acknowledge persisted provider receipt", e);
+            ApplicationLog.write(logger.atWarn().setCause(e), "acknowledgeProviderReceipt", ApplicationLog.Status.ERROR,
+                    MessageTrace.pduFields(request, logFields()));
         }
     }
 
@@ -165,7 +176,8 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
      * @param pduRequest The request PDU received on this session
      */
     public void firePduRequestExpired(PduRequest pduRequest) {
-        logger.info("{}: received expired request PDU {}", this, MessageTrace.pdu(pduRequest));
+        ApplicationLog.write(logger.atInfo(), "receiveExpiredRequestPdu", ApplicationLog.Status.SUCCESS,
+                MessageTrace.pduFields(pduRequest, logFields()));
 
         switch (pduRequest.getCommandId()) {
             case SmppConstants.CMD_ID_SUBMIT_SM:
@@ -178,7 +190,8 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
                     smppClientWorker.handleResponse(this, SmppConstants.STATUS_DELIVERYFAILURE, null, msg);
 
                 } else {
-                    logger.warn("Pdu response with no object reference received, do nothing {}", MessageTrace.pdu(pduRequest));
+                    ApplicationLog.write(logger.atWarn(), "receiveExpiredRequestPdu", ApplicationLog.Status.ERROR,
+                            MessageTrace.pduFields(pduRequest, logFields(field("reason", "missingReferenceObject"))));
                     return;
                 }
                 break;
@@ -196,7 +209,8 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
      * session's actual "close" method was called, this won't be triggered.
      */
     public void fireChannelUnexpectedlyClosed() {
-        logger.warn("{}: a channel closed unexpectedly", smppClientWorker.getFullName());
+        ApplicationLog.write(logger.atWarn(), "smppChannel", ApplicationLog.Status.ERROR,
+                logFields(field("reason", "closedUnexpectedly")));
         smppClientWorker.removeConnection(this, false, true);
     }
 
@@ -214,7 +228,10 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
      * @param pduAsyncResponse The "expected" response PDU received on this session
      */
     public void fireExpectedPduResponseReceived(PduAsyncResponse pduAsyncResponse) {
-        logger.trace("{}: received expected response PDU: {}", this, pduAsyncResponse.getResponse());
+        if (logger.isTraceEnabled()) {
+            ApplicationLog.write(logger.atTrace(), "receiveExpectedPduResponse", ApplicationLog.Status.SUCCESS,
+                    MessageTrace.pduFields(pduAsyncResponse.getResponse(), logFields()));
+        }
 
         // WHY: A peer may answer with a generic NACK rather than the response type expected for the request.
         switch (pduAsyncResponse.getRequest().getCommandId()) {
@@ -233,8 +250,9 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
                 StandardMessage msg = (StandardMessage) submit.getReferenceObject();
                 String respMessageId = resp.getMessageId();
                 if (msg == null) {
-                    logger.warn("{} no attached message for submit {} with response {}", this,
-                            MessageTrace.pdu(submit), MessageTrace.pdu(resp));
+                    ApplicationLog.write(logger.atWarn(), "receiveExpectedPduResponse", ApplicationLog.Status.ERROR,
+                            MessageTrace.pduFields(submit, logFields(field("reason", "missingAttachedMessage"),
+                                    responseStatus(resp))));
                     return;
                 }
                 smppClientWorker.handleResponse(this, statusCode, respMessageId, msg);
@@ -265,7 +283,8 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
      * @param pduResponse The "unexpected" response PDU received on this session
      */
     public void fireUnexpectedPduResponseReceived(PduResponse pduResponse) {
-        logger.warn("{}: received unexpected response PDU (it will be ignored) {}", this, MessageTrace.pdu(pduResponse));
+        ApplicationLog.write(logger.atWarn(), "receiveUnexpectedPduResponse", ApplicationLog.Status.ERROR,
+                MessageTrace.pduFields(pduResponse, logFields(field("action", "ignored"))));
     }
 
     /**
@@ -277,7 +296,8 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
      * @param e The exception
      */
     public void fireUnrecoverablePduException(UnrecoverablePduException e) {
-        logger.warn("{}: destroyed because of {}", this, e);
+        ApplicationLog.write(logger.atWarn(), "destroySmppSession", ApplicationLog.Status.SUCCESS,
+                logFields(field("reason", "unrecoverablePduException"), field("exception", e)));
         smppClientWorker.removeConnection(this, true, true);
     }
 
@@ -290,7 +310,8 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
      * to trigger a GenericNack for PduRequests.
      */
     public void fireRecoverablePduException(RecoverablePduException e) {
-        logger.warn("{}: received: {}", this, e);
+        ApplicationLog.write(logger.atWarn(), "receiveRecoverablePduException", ApplicationLog.Status.ERROR,
+                logFields(field("exception", e)));
 
         PartialPdu partialPdu = (PartialPdu) e.getPartialPdu();
         if (smppClientWorker.handleCoordinatedResponse(partialPdu.getReferenceObject(),
@@ -314,7 +335,8 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
             try {
                 this.session.sendResponsePdu(resp);
             } catch (Exception ex) {
-                logger.warn("received further exception while trying to send back generic nack for partial PDU", ex);
+                ApplicationLog.write(logger.atWarn().setCause(ex), "sendPartialPduGenericNack", ApplicationLog.Status.ERROR,
+                        logFields());
             }
         }
     }
@@ -329,7 +351,8 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
             if (t instanceof ClosedChannelException) {
                 fireChannelUnexpectedlyClosed();
             } else {
-                logger.warn("{}: received Unknown Throwable: {}", this, t);
+                ApplicationLog.write(logger.atWarn(), "receiveUnknownThrowable", ApplicationLog.Status.ERROR,
+                        logFields(field("exception", t)));
             }
         }
     }
@@ -376,7 +399,10 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
         lastPduTimestamp = System.currentTimeMillis();
 
         pdu.setReferenceObject(this);
-        logger.trace("{}: firePduReceived {} ", this, pdu);
+        if (logger.isTraceEnabled()) {
+            ApplicationLog.write(logger.atTrace(), "receivePdu", ApplicationLog.Status.SUCCESS,
+                    MessageTrace.pduFields(pdu, logFields()));
+        }
         return true;
     }
 
@@ -390,7 +416,10 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
      * @return boolean allow PDU sending. If false PDU would be discarded.
      */
     public boolean firePduDispatch(Pdu pdu) {
-        logger.trace("{}: firePduDispatch {} ", this, pdu);
+        if (logger.isTraceEnabled()) {
+            ApplicationLog.write(logger.atTrace(), "dispatchPdu", ApplicationLog.Status.SUCCESS,
+                    MessageTrace.pduFields(pdu, logFields()));
+        }
         return true;
     }
 
@@ -406,10 +435,23 @@ public class SmppClientSessionHandler implements SmsgSmppSessionHandler {
         this.consecutiveFailedEnquireLinks++;
         int maxErrors = smppClientWorker.getMaxConsecutiveFailedEnquireLinksBeforeReconnecting();
         if (maxErrors > 0 && this.consecutiveFailedEnquireLinks >= maxErrors) {
-            logger.warn("removing connection:{} due to reaching maximum consecutive number of failed enquire links: {}",
-                    this, maxErrors);
+            ApplicationLog.write(logger.atWarn(), "removeSmppConnection", ApplicationLog.Status.SUCCESS,
+                    logFields(field("reason", "maxConsecutiveFailedEnquireLinks"), field("maxErrors", maxErrors)));
             smppClientWorker.removeConnection(this, true, true);
         }
+    }
+
+    private ApplicationLog.Field[] logFields(ApplicationLog.Field... eventFields) {
+        var fields = new ApplicationLog.Field[eventFields.length + 3];
+        fields[0] = field("worker", smppClientWorker.getFullName());
+        fields[1] = field("bindType", session == null ? null : session.getBindType());
+        fields[2] = field("sessionState", session == null ? null : session.getStateName());
+        System.arraycopy(eventFields, 0, fields, 3, eventFields.length);
+        return fields;
+    }
+
+    private static ApplicationLog.Field responseStatus(PduResponse response) {
+        return field("responseStatus", response == null ? null : response.getCommandStatus());
     }
 
     @Override

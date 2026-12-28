@@ -91,6 +91,15 @@ public final class MessageTrace {
                 " pduStatus=" + pdu.getCommandStatus();
     }
 
+    public static Field[] pduFields(Pdu pdu, Field... eventFields) {
+        var fields = new ArrayList<Field>();
+        Collections.addAll(fields, eventFields);
+        fields.add(ApplicationLog.field("pduCommandId", pdu == null ? null : pdu.getCommandId()));
+        fields.add(ApplicationLog.field("pduSequence", pdu == null ? null : pdu.getSequenceNumber()));
+        fields.add(ApplicationLog.field("pduStatus", pdu == null ? null : pdu.getCommandStatus()));
+        return fields.toArray(Field[]::new);
+    }
+
     public static String value(String value) {
         return ApplicationLog.sanitizeValue(value);
     }
