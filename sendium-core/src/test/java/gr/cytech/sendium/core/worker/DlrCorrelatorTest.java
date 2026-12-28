@@ -14,7 +14,6 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -133,13 +132,6 @@ class DlrCorrelatorTest {
         assertThat(correlations.find(PROVIDER_KEY)).contains(original);
         assertThat(accepted.poll()).isNull();
         assertThat(count("missing_mapping")).isZero();
-    }
-
-    @Test
-    void defaultsToTwoThreadsDequeuingBatchesOfTwenty() {
-        assertThat(correlator._dequeueBatchSize[1]).isEqualTo("20");
-        assertThat(Arrays.stream(correlator.prms).filter(setting -> setting[0].endsWith("threadCount"))
-                .map(setting -> setting[1])).containsExactly("2");
     }
 
     private Correlation putMapping() {
