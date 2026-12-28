@@ -10,14 +10,22 @@ import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -61,6 +69,7 @@ class PostgresqlCorrelationMapIT {
     void earlyLookupWaitsForCommitAndCloseDrainsRemainingWrites() throws Exception {
         var first = new Key("async", "first");
         var second = new Key("async", "second");
+        var third = new Key("async", "third");
         var mapping = correlation(DlrReturnMetadata.smpp("account", "system", "sender", "recipient"));
         try (var map = reopen(ACCEPTED_AT); var reader = Executors.newSingleThreadExecutor()) {
             assertThat(map.find(first)).isEmpty();
@@ -69,6 +78,7 @@ class PostgresqlCorrelationMapIT {
                 statement.execute("LOCK TABLE sendium_outbound.provider_correlation IN SHARE MODE");
                 var firstWrite = map.putAsync(first, mapping).toCompletableFuture();
                 map.putAsync(second, mapping);
+                map.putAsync(third, mapping);
 
                 var reading = new CountDownLatch(1);
                 var lookup = reader.submit(() -> {
@@ -86,6 +96,56 @@ class PostgresqlCorrelationMapIT {
         }
         try (var reopened = reopen(ACCEPTED_AT)) {
             assertThat(reopened.find(second)).contains(mapping);
+            assertThat(reopened.find(third)).contains(mapping);
+        }
+    }
+
+    @Test
+    void rejectedBatchRollsBackValidMappings() {
+        var valid = new Key("batch", "valid");
+        var invalid = new Key("batch", "invalid");
+        var mapping = correlation(DlrReturnMetadata.smpp("account", "system", "sender", "recipient"));
+        var invalidMapping = new Correlation("invalid-uuid", mapping.returnMetadata(), mapping.acceptedAt());
+        try (var map = reopen(ACCEPTED_AT)) {
+            assertThatThrownBy(() -> map.putBatch(List.of(Map.entry(valid, mapping), Map.entry(invalid, invalidMapping))))
+                    .isInstanceOf(JdbcProviderCorrelationMap.StorageFailure.class);
+            assertThat(map.find(valid)).isEmpty();
+        }
+    }
+
+    @Test
+    void retriesThroughOutageWithoutRejectingBacklog() throws Exception {
+        var unavailable = new AtomicBoolean(true);
+        var failedConnections = new CountDownLatch(3);
+        var dataSource = new PGSimpleDataSource() {
+            @Override
+            public Connection getConnection() throws SQLException {
+                if (unavailable.get()) {
+                    failedConnections.countDown();
+                    throw new SQLTransientConnectionException("Database unavailable", "08006");
+                }
+                return DATA_SOURCE.getConnection();
+            }
+        };
+        var clock = Clock.fixed(ACCEPTED_AT, ZoneOffset.UTC);
+        var mapping = correlation(DlrReturnMetadata.smpp("account", "system", "sender", "recipient"));
+        var invalidMapping = new Correlation("invalid-uuid", mapping.returnMetadata(), mapping.acceptedAt());
+        var writes = new ArrayList<CompletableFuture<Void>>();
+        try (var map = new PostgresqlProviderCorrelationMap(dataSource, clock)) {
+            for (int id = 0; id < 600; id++) {
+                writes.add(map.putAsync(new Key("outage", Integer.toString(id)), mapping).toCompletableFuture());
+            }
+            var invalid = map.putAsync(new Key("outage", "invalid"), invalidMapping).toCompletableFuture();
+            var afterInvalid = new Key("outage", "after-invalid");
+            writes.add(map.putAsync(afterInvalid, mapping).toCompletableFuture());
+
+            assertThat(failedConnections.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(writes).allSatisfy(write -> assertThat(write).isNotDone());
+            unavailable.set(false);
+
+            CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new)).get(15, TimeUnit.SECONDS);
+            assertThatThrownBy(invalid::join).hasCauseInstanceOf(JdbcProviderCorrelationMap.StorageFailure.class);
+            assertThat(map.find(afterInvalid)).contains(mapping);
         }
     }
 

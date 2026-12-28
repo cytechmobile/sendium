@@ -15,6 +15,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -63,10 +65,42 @@ abstract class JdbcProviderCorrelationMap implements ProviderCorrelationMap {
     public void put(Key key, Correlation correlation) {
         Instant now = clock.instant();
         evictExpired(now);
-        if (!correlation.acceptedAt().truncatedTo(ChronoUnit.MICROS).isAfter(now.minus(RETENTION))) {
+        if (expired(correlation, now)) {
             return;
         }
         write(putSql, key, correlation, "put");
+    }
+
+    void putBatch(List<Map.Entry<Key, Correlation>> mappings) {
+        Instant now = clock.instant();
+        evictExpired(now);
+        try (var connection = dataSource.getConnection();
+             var statement = connection.prepareStatement(putSql)) {
+            connection.setAutoCommit(false);
+            try {
+                for (var mapping : mappings) {
+                    if (!expired(mapping.getValue(), now)) {
+                        bindMapping(statement, mapping.getKey(), mapping.getValue());
+                        statement.addBatch();
+                    }
+                }
+                statement.executeBatch();
+                connection.commit();
+            } catch (SQLException | RuntimeException failure) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    throw storageFailure("rollbackBatch", rollbackFailure);
+                }
+                throw failure;
+            }
+        } catch (SQLException failure) {
+            throw storageFailure("putBatch", failure);
+        }
+    }
+
+    private static boolean expired(Correlation correlation, Instant now) {
+        return !correlation.acceptedAt().truncatedTo(ChronoUnit.MICROS).isAfter(now.minus(RETENTION));
     }
 
     @Override
@@ -96,14 +130,18 @@ abstract class JdbcProviderCorrelationMap implements ProviderCorrelationMap {
     private void write(String sql, Key key, Correlation correlation, String operation) {
         try (var connection = dataSource.getConnection();
              var statement = connection.prepareStatement(sql)) {
-            bindKey(statement, key);
-            statement.setString(3, correlation.sourceId());
-            statement.setObject(4, timestamp(correlation.acceptedAt()));
-            statement.setString(5, encode(correlation.returnMetadata()));
+            bindMapping(statement, key, correlation);
             statement.executeUpdate();
         } catch (SQLException failure) {
             throw storageFailure(operation, failure);
         }
+    }
+
+    private void bindMapping(PreparedStatement statement, Key key, Correlation correlation) throws SQLException {
+        bindKey(statement, key);
+        statement.setString(3, correlation.sourceId());
+        statement.setObject(4, timestamp(correlation.acceptedAt()));
+        statement.setString(5, encode(correlation.returnMetadata()));
     }
 
     private void evictExpired(Instant now) {
@@ -152,8 +190,25 @@ abstract class JdbcProviderCorrelationMap implements ProviderCorrelationMap {
         }
     }
 
-    private static IllegalStateException storageFailure(String operation, SQLException failure) {
-        // WHY: Driver diagnostics may include callback data.
-        return new IllegalStateException("providerCorrelation|error|action:" + operation + "|sqlState:" + failure.getSQLState());
+    private static StorageFailure storageFailure(String operation, SQLException failure) {
+        return new StorageFailure(operation, failure.getSQLState());
+    }
+
+    static final class StorageFailure extends IllegalStateException {
+        private final String sqlState;
+
+        private StorageFailure(String operation, String sqlState) {
+            // WHY: Driver diagnostics may include callback data.
+            super("providerCorrelation|error|action:" + operation + "|sqlState:" + sqlState);
+            this.sqlState = sqlState;
+        }
+
+        boolean isRowFailure() {
+            return sqlState != null && (sqlState.startsWith("22") || sqlState.startsWith("23") || sqlState.equals("21000"));
+        }
+
+        String sqlState() {
+            return sqlState;
+        }
     }
 }
