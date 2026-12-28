@@ -496,6 +496,8 @@ http://localhost:3000
 
 Use [`ApplicationLog`](../sendium-core/src/main/java/gr/cytech/sendium/util/ApplicationLog.java) for new or changed application log messages. Pass the operation, outcome, and named fields separately. It renders `operation|status|field:value` and sanitizes field values so delimiters and line breaks cannot create extra fields or lines.
 
+The shared Checkstyle configuration enforces this for production Java in `sendium-core` and `sendium-app`. Select the logger and severity at the call site (for example, `logger.atWarn()`) and pass the event builder to `ApplicationLog.write(...)`.
+
 ```java
 ApplicationLog.write(logger.atWarn().setCause(failure), "reloadCredentials", ApplicationLog.Status.ERROR,
         field("reason", "invalidConfiguration"));

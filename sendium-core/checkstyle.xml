@@ -259,7 +259,20 @@
             <property name="exceptionVariableName" value="expected|ignored?"/>
         </module>
         <module name="CommentsIndentation"/>
+        <module name="MatchXpath">
+            <property name="id" value="applicationLogging"/>
+            <property name="query"
+                      value="//METHOD_CALL/DOT/IDENT[last()][matches(@text, '^(trace|debug|info|warn|error|log)$')] |
+                             //METHOD_REF/IDENT[last()][matches(@text, '^(trace|debug|info|warn|error|log)$')] |
+                             //METHOD_CALL/DOT[DOT[IDENT[@text='System'] and IDENT[@text=('out','err')]]]/IDENT |
+                             //METHOD_CALL/DOT/IDENT[@text='printStackTrace']"/>
+            <message key="matchxpath.match" value="Use ApplicationLog for application logging."/>
+        </module>
         <module name="SuppressionCommentFilter"/>
+    </module>
+    <module name="SuppressionSingleFilter">
+        <property name="id" value="applicationLogging"/>
+        <property name="files" value="[/\\]sendium-core[/\\]src[/\\]main[/\\]java[/\\]gr[/\\]cytech[/\\]sendium[/\\]util[/\\]ApplicationLog\.java$"/>
     </module>
     <module name="SuppressWithPlainTextCommentFilter"/>
 </module>

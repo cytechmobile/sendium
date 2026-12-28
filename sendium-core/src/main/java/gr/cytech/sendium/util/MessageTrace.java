@@ -81,16 +81,6 @@ public final class MessageTrace {
         field.accept("tlvCount", size(msg.tlvs));
     }
 
-    public static String pdu(Pdu pdu) {
-        if (pdu == null) {
-            return "pduCommandId=- pduSequence=- pduStatus=-";
-        }
-
-        return "pduCommandId=" + pdu.getCommandId() +
-                " pduSequence=" + pdu.getSequenceNumber() +
-                " pduStatus=" + pdu.getCommandStatus();
-    }
-
     public static Field[] pduFields(Pdu pdu, Field... eventFields) {
         var fields = new ArrayList<Field>();
         Collections.addAll(fields, eventFields);
