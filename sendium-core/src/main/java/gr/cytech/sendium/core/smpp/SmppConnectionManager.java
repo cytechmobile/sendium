@@ -6,6 +6,7 @@ import com.cloudhopper.commons.util.RoundRobinLoadBalancedList;
 import com.cloudhopper.smpp.SmppBindType;
 import com.cloudhopper.smpp.SmppSession;
 import com.cloudhopper.smpp.SmppSessionCounters;
+import gr.cytech.sendium.util.ApplicationLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -14,6 +15,8 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public class SmppConnectionManager<T extends SmsgSmppSessionHandler> {
     protected static final Logger logger = LoggerFactory.getLogger(SmppConnectionManager.class);
@@ -45,7 +48,8 @@ public class SmppConnectionManager<T extends SmsgSmppSessionHandler> {
 
     public boolean add(T handler) {
         if (handler == null || handler.getSession() == null || handler.getSession().getBindType() == null) {
-            logger.debug("Trying to add empty handler/session, rejected {}", handler);
+            ApplicationLog.write(logger.atDebug(), "addSmppSessionHandler", ApplicationLog.Status.ERROR,
+                    field("reason", "missingHandlerSessionOrBindType"));
             return false;
         }
 
@@ -71,13 +75,14 @@ public class SmppConnectionManager<T extends SmsgSmppSessionHandler> {
 
     public boolean remove(T handler) {
         if (handler == null) {
-            logger.debug("trying to remove empty handler, rejecting...");
+            ApplicationLog.write(logger.atDebug(), "removeSmppSessionHandler", ApplicationLog.Status.ERROR,
+                    field("reason", "missingHandler"));
             return false;
         }
 
         if (handler.getSession() == null || handler.getSession().getBindType() == null ||
                 isTransmittable(handler.getSession().getBindType(), handler.getSession().getLocalType())) {
-            logger.debug("removing trasmittable (or unidentified with empty session) handler");
+            ApplicationLog.write(logger.atDebug(), "removeTransmittableSmppHandler", ApplicationLog.Status.SUCCESS);
             if (handler.isBackupConnection()) {
                 backupTransmittables.remove(handler);
             } else {
@@ -256,9 +261,9 @@ public class SmppConnectionManager<T extends SmsgSmppSessionHandler> {
     protected void checkHandlerForInactivity(T handler, long now, int maxInactivityTime) {
         int currentInactiveTime = (int) (now - handler.getLastPduTimestamp()) / 60000;
         if (currentInactiveTime >= maxInactivityTime) {
-            logger.warn("Destroying session {} because of inactivity time {}",
-                    "[SystemID:" + handler.getSession().getConfiguration().getSystemId() + "]",
-                    currentInactiveTime);
+            ApplicationLog.write(logger.atWarn(), "beginDestroyInactiveSmppSession", ApplicationLog.Status.SUCCESS,
+                    field("systemId", handler.getSession().getConfiguration().getSystemId()),
+                    field("inactiveMinutes", currentInactiveTime));
             if (handler.getSession() != null) {
                 handler.getSession().destroy();
             }

@@ -7,6 +7,7 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.smpp.server.SmppServerWorker;
 import gr.cytech.sendium.routing.OutgoingWorkerManager;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -21,6 +22,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.function.Supplier;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 @Dependent
 @WorkerType("forward")
@@ -105,10 +108,12 @@ public class ForwardWorker extends AbstractOutWorker<StandardMessage> {
                     forwardHttp(mo, () -> buildMoRequest(mo), moSuccesses, moFailures, failedMoReoffers);
                 } else {
                     missingMoCallbackDrops.increment();
-                    logger.warn("forwardMessage|dropped|sourceId:{}|reason:missingMoCallback", MessageTrace.value(mo.serial));
+                    ApplicationLog.write(logger.atWarn(), "forwardMessage", MessageTrace.Status.DROPPED,
+                            field("sourceId", mo.serial), field("reason", "missingMoCallback"));
                 }
             }
-            default -> logger.warn("forwardMessage|error|sourceId:{}|reason:unexpectedMessage", MessageTrace.value(message.serial));
+            default -> ApplicationLog.write(logger.atWarn(), "forwardMessage", ApplicationLog.Status.ERROR,
+                    field("sourceId", message.serial), field("reason", "unexpectedMessage"));
         }
         return null;
     }
@@ -120,7 +125,8 @@ public class ForwardWorker extends AbstractOutWorker<StandardMessage> {
             }
         }
         unboundDrops.increment();
-        logger.warn("forwardMessage|dropped|sourceId:{}|reason:smppClientUnbound", MessageTrace.value(receipt.serial));
+        ApplicationLog.write(logger.atWarn(), "forwardMessage", MessageTrace.Status.DROPPED,
+                field("sourceId", receipt.serial), field("reason", "smppClientUnbound"));
     }
 
     private HttpRequest buildDlrRequest(ClientDlr receipt) {
@@ -154,7 +160,8 @@ public class ForwardWorker extends AbstractOutWorker<StandardMessage> {
         try {
             request = buildRequest.get();
         } catch (IllegalArgumentException failure) {
-            logger.warn("forwardCallback|error|sourceId:{}|reason:invalidUri", MessageTrace.value(work.serial));
+            ApplicationLog.write(logger.atWarn(), "forwardCallback", ApplicationLog.Status.ERROR,
+                    field("sourceId", work.serial), field("reason", "invalidUri"));
             return;
         }
         if (request == null) {
@@ -175,29 +182,34 @@ public class ForwardWorker extends AbstractOutWorker<StandardMessage> {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             failures.increment();
-            logger.warn("forwardCallback|error|sourceId:{}|attempt:{}|reason:interrupted",
-                    MessageTrace.value(work.serial), attempt);
+            ApplicationLog.write(logger.atWarn(), "forwardCallback", ApplicationLog.Status.ERROR,
+                    field("sourceId", work.serial), field("attempt", attempt), field("reason", "interrupted"));
         }
     }
 
     private void retryHttp(ForwardWork work, int attempt, String reason, Counter reofferFailures) {
-        String sourceId = MessageTrace.value(work.serial);
+        var sourceId = field("sourceId", work.serial);
+        var attemptField = field("attempt", attempt);
         if (attempt >= maxHttpAttempts) {
-            logger.warn("forwardCallback|error|sourceId:{}|attempt:{}|reason:attemptsExhausted", sourceId, attempt);
+            ApplicationLog.write(logger.atWarn(), "forwardCallback", ApplicationLog.Status.ERROR,
+                    sourceId, attemptField, field("reason", "attemptsExhausted"));
             return;
         }
         try {
             if (acceptedQueue().enqueue(work, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
-                logger.warn("forwardCallback|retry|sourceId:{}|attempt:{}|reason:{}", sourceId, attempt, reason);
+                ApplicationLog.write(logger.atWarn(), "forwardCallback", MessageTrace.Status.RETRY,
+                        sourceId, attemptField, field("reason", reason));
                 return;
             }
         } catch (RuntimeException failure) {
-            logger.warn("forwardCallback|error|sourceId:{}|attempt:{}|reason:acceptedQueueUnavailable|failureType:{}",
-                    sourceId, attempt, failure.getClass().getSimpleName());
+            ApplicationLog.write(logger.atWarn(), "forwardCallback", ApplicationLog.Status.ERROR,
+                    sourceId, attemptField, field("reason", "acceptedQueueUnavailable"),
+                    field("failureType", failure.getClass().getSimpleName()));
             reofferFailures.increment();
             return;
         }
         reofferFailures.increment();
-        logger.warn("forwardCallback|error|sourceId:{}|attempt:{}|reason:acceptedQueueRejected", sourceId, attempt);
+        ApplicationLog.write(logger.atWarn(), "forwardCallback", ApplicationLog.Status.ERROR,
+                sourceId, attemptField, field("reason", "acceptedQueueRejected"));
     }
 }

@@ -3,6 +3,7 @@ package gr.cytech.sendium.core.smpp.server;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.worker.DlrService;
 import gr.cytech.sendium.core.worker.MessageState;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.SensitiveLogSanitizer;
 import jakarta.inject.Inject;
 import org.slf4j.Logger;
@@ -11,6 +12,8 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalInt;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public class StandardSmppServerMessageStore implements SmppServerMessageStore<StandardMessage> {
     private static final Logger logger = LoggerFactory.getLogger(StandardSmppServerMessageStore.class);
@@ -24,12 +27,12 @@ public class StandardSmppServerMessageStore implements SmppServerMessageStore<St
 
     @Override
     public void start() {
-        logger.info("StandardSmppServerMessageStore started");
+        ApplicationLog.write(logger.atInfo(), "startedStandardSmppServerMessageStore", ApplicationLog.Status.SUCCESS);
     }
 
     @Override
     public void stop() {
-        logger.info("StandardSmppServerMessageStore stopped");
+        ApplicationLog.write(logger.atInfo(), "stoppedStandardSmppServerMessageStore", ApplicationLog.Status.SUCCESS);
     }
 
     @Override
@@ -78,13 +81,16 @@ public class StandardSmppServerMessageStore implements SmppServerMessageStore<St
             StandardMessage dlr = toDlrMessage(state);
             try {
                 worker.enqueue(dlr);
-                logger.info("SMPP DLR replay enqueued gatewayMsgId={}", state.getGatewayMsgId());
+                ApplicationLog.write(logger.atInfo(), "enqueueSmppDlrReplay", ApplicationLog.Status.SUCCESS,
+                        field("gatewayMsgId", state.getGatewayMsgId()));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                logger.warn("SMPP DLR replay enqueue interrupted gatewayMsgId={}", state.getGatewayMsgId());
+                ApplicationLog.write(logger.atWarn(), "enqueueSmppDlrReplay", ApplicationLog.Status.ERROR,
+                        field("gatewayMsgId", state.getGatewayMsgId()), field("reason", "interrupted"));
                 return;
             } catch (RuntimeException e) {
-                logger.warn("SMPP DLR replay enqueue failed gatewayMsgId={}", state.getGatewayMsgId(), e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "enqueueSmppDlrReplay", ApplicationLog.Status.ERROR,
+                        field("gatewayMsgId", state.getGatewayMsgId()));
             }
         }
     }
@@ -119,10 +125,10 @@ public class StandardSmppServerMessageStore implements SmppServerMessageStore<St
 
     @Override
     public void configure(String key, String newValue, String oldValue) {
-        logger.debug("Configure: key={}, newValue={}, oldValue={}",
-                key,
-                SensitiveLogSanitizer.maskValue(key, newValue),
-                SensitiveLogSanitizer.maskValue(key, oldValue));
+        ApplicationLog.write(logger.atDebug(), "configureSmppServerMessageStore", ApplicationLog.Status.SUCCESS,
+                field("key", key),
+                field("newValue", SensitiveLogSanitizer.maskValue(key, newValue)),
+                field("oldValue", SensitiveLogSanitizer.maskValue(key, oldValue)));
     }
 
     @Override

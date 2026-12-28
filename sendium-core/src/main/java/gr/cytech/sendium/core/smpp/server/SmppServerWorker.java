@@ -36,6 +36,7 @@ import gr.cytech.sendium.core.worker.WorkerType;
 import gr.cytech.sendium.external.filter.FilterException;
 import gr.cytech.sendium.external.filter.FilterStatusCodes;
 import gr.cytech.sendium.external.filter.InMessageFiltering;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -70,11 +71,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 
+import static gr.cytech.sendium.util.ApplicationLog.field;
+
 @Dependent
 @WorkerType(SmppServerWorker.TYPE_SMPP_SERVER)
 public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWorker<M> implements InMessageFiltering {
     public static final String TYPE_SMPP_SERVER = "smppserver";
     public static final Logger statsLogger = LoggerFactory.getLogger(SmppServerWorker.class.getCanonicalName() + ".statistics");
+    private static final ApplicationLog.Outcome STARTED = () -> "started";
+    private static final ApplicationLog.Outcome WARN = () -> "warn";
     public boolean flagReverseDlrSrcDst;
     public volatile ScheduledFuture<?> inactivityTimeFuture;
     public InTask<M> inExecutorRunnable;
@@ -222,12 +227,13 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
 
     @Override
     public Thread start() {
-        logger.info("starting SmppServer");
+        ApplicationLog.write(logger.atInfo(), "startingSmppServer", ApplicationLog.Status.SUCCESS);
         this.keepOnRunning = true;
         stopExecutor(inExecutor, "in");
         inExecutor = new ScheduledThreadPoolExecutor(1, Thread.ofPlatform().daemon(false).name(getFullName() + "-SmppServerInExecutor-", 1)
                 .uncaughtExceptionHandler((thread, throwable) ->
-                        logger.warn("uncaught exception in SmppServerOutSmsWorker:{} inExecutor", getFullName(), throwable))
+                        ApplicationLog.write(logger.atWarn().setCause(throwable), "smppServerExecutor", ApplicationLog.Status.ERROR,
+                                field("worker", getFullName()), field("executor", "in"), field("reason", "uncaughtException")))
                 .factory());
         inExecutorRunnable = new InTask<M>(this);
         inExecutor.execute(inExecutorRunnable);
@@ -245,8 +251,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                         .setDaemon(false)
                         .setNameFormat(getFullName() + "-SmppServerOutResponder-%d")
                         .setUncaughtExceptionHandler((thread, throwable) ->
-                                logger.warn("uncaught exception in SmppServerOutSmsWorker:{} outExecutor",
-                                        getFullName(), throwable))
+                                ApplicationLog.write(logger.atWarn().setCause(throwable), "smppServerExecutor", ApplicationLog.Status.ERROR,
+                                        field("worker", getFullName()), field("executor", "out"), field("reason", "uncaughtException")))
                         .build());
         configMaxInactivityTime();
         if (messageStore != null) {
@@ -261,13 +267,13 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
 
     @Override
     public boolean stop() {
-        logger.info("Stopping SMPP server...");
+        ApplicationLog.write(logger.atInfo(), "stoppingSmppServer", ApplicationLog.Status.SUCCESS);
         stopAcceptingSubmitSm();
         if (inactivityTimeFuture != null) {
             try {
                 inactivityTimeFuture.cancel(true);
             } catch (Exception e) {
-                logger.warn("error canceling inactivity time job", e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "cancelInactivityTimeJob", ApplicationLog.Status.ERROR);
             }
         }
         if (inExecutorRunnable != null) {
@@ -278,7 +284,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         final boolean ingressDrained = drainIngressAndMultipart();
         final boolean responsesDrained = stopExecutor(outExecutor, "out");
         if (!responsesDrained) {
-            logger.error("Timed out draining SMPP responses during shutdown");
+            ApplicationLog.write(logger.atError(), "drainSmppResponses", ApplicationLog.Status.ERROR,
+                    field("reason", "timeout"));
         }
         destroyServer(server);
         destroyServer(tlsServer);
@@ -287,16 +294,16 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
             try {
                 serverStatsScheduledFuture.cancel(true);
             } catch (Exception e) {
-                logger.warn("error canceling server stats job", e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "cancelServerStatsJob", ApplicationLog.Status.ERROR);
                 serverStatsScheduledFuture = null;
             }
         }
         stopExecutor(statsManager, "stats");
         if (server != null || tlsServer != null || proxyServer != null) {
-            logger.info("SMPP server stopped. Server counters: {}. TLS Server counters:{}. PROXY Server counters:{}",
-                    server != null ? server.getCounters() : null,
-                    tlsServer != null ? tlsServer.getCounters() : null,
-                    proxyServer != null ? proxyServer.getCounters() : null);
+            ApplicationLog.write(logger.atInfo(), "stoppedSmppServer", ApplicationLog.Status.SUCCESS,
+                    field("serverCounters", server != null ? server.getCounters() : null),
+                    field("tlsServerCounters", tlsServer != null ? tlsServer.getCounters() : null),
+                    field("proxyServerCounters", proxyServer != null ? proxyServer.getCounters() : null));
         }
         boolean workerStopped = super.stop();
         return ingressDrained && responsesDrained && workerStopped;
@@ -350,14 +357,16 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
             if (!inEventQueue.isEmpty() && !isFastUnsafeStop) {
                 long remainingMillis = deadline - System.currentTimeMillis();
                 if (remainingMillis <= 0) {
-                    logger.error("Timed out draining {} acknowledged SMPP ingress events", inEventQueue.size());
+                    ApplicationLog.write(logger.atError(), "drainAcknowledgedSmppIngress", ApplicationLog.Status.ERROR,
+                            field("reason", "timeout"), field("pendingEvents", inEventQueue.size()));
                     return false;
                 }
                 try {
                     Thread.sleep(Math.min(1_000, remainingMillis));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    logger.error("Interrupted while draining acknowledged SMPP ingress events");
+                    ApplicationLog.write(logger.atError(), "drainAcknowledgedSmppIngress", ApplicationLog.Status.ERROR,
+                            field("reason", "interrupted"));
                     return false;
                 }
             }
@@ -374,7 +383,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                     smppServer.destroy();
                 }
             } catch (Exception ex) {
-                logger.warn("error stopping proxy server. This might be expected, as boss/worker NELGs might have been stopped by plain server", ex);
+                ApplicationLog.write(logger.atWarn().setCause(ex), "stopProxyServer", ApplicationLog.Status.ERROR,
+                        field("detail", "Event loop groups may already have been stopped by the plain server"));
             }
         }
     }
@@ -409,7 +419,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         final var prefix = type == ServerType.NORMAL ? "" : type == ServerType.TLS ? "tls-" : "proxy-";
         if (start) {
             if (srv != null) {
-                logger.warn("not (re)starting {}server", prefix);
+                ApplicationLog.write(logger.atWarn(), "startSmppServer", ApplicationLog.Status.ERROR,
+                        field("type", type), field("reason", "alreadyExists"));
                 return;
             } else {
                 var config = createSmppServerConfiguration(type);
@@ -423,9 +434,11 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 srv = new DefaultSmppServer(config, bindHandler, monitorExecutor, boss, worker, sockets.serverChannelFactory(false));
                 try {
                     srv.start();
-                    logger.info("smppServer|started|type:{}|transport:{}", type, transport.name());
+                    ApplicationLog.write(logger.atInfo(), "smppServer", STARTED,
+                            field("type", type), field("transport", transport.name()));
                 } catch (Exception e) {
-                    logger.error("ERROR starting {}server", prefix, e);
+                    ApplicationLog.write(logger.atError().setCause(e), "startSmppServer", ApplicationLog.Status.ERROR,
+                            field("type", type));
                 }
             }
         } else {
@@ -433,7 +446,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 try {
                     srv.destroy();
                 } catch (Exception e) {
-                    logger.warn("error destroying {}server", prefix);
+                    ApplicationLog.write(logger.atWarn(), "destroySmppServer", ApplicationLog.Status.ERROR,
+                            field("type", type));
                 }
                 srv = null;
             }
@@ -495,14 +509,16 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         try {
             return executor.awaitTermination(1, TimeUnit.MINUTES);
         } catch (Exception e) {
-            logger.warn("error waiting for {} executor to shutdown", name, e);
+            ApplicationLog.write(logger.atWarn().setCause(e), "awaitExecutorShutdown", ApplicationLog.Status.ERROR,
+                    field("executor", name));
         }
         return false;
     }
 
     private void configMaxInactivityTime() {
         long inactivityTime = configurationProvider.getLongPrpt(_srvMaxInactivityTime);
-        logger.debug("setting srv.inactivityTime: {}", inactivityTime);
+        ApplicationLog.write(logger.atDebug(), "configureSmppServer", ApplicationLog.Status.SUCCESS,
+                field("key", "srv.inactivityTime"), field("value", inactivityTime));
 
         if (inactivityTimeFuture != null) {
             inactivityTimeFuture.cancel(false);
@@ -522,7 +538,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
 
     private void configServerStatsPrintPeriod() {
         long statisticsPrintPeriod = configurationProvider.getLongPrpt(_srvStatsPrintPeriod);
-        logger.debug("setting srv.statisticsPrintPeriod: {}", statisticsPrintPeriod);
+        ApplicationLog.write(logger.atDebug(), "configureSmppServer", ApplicationLog.Status.SUCCESS,
+                field("key", "srv.statisticsPrintPeriod"), field("value", statisticsPrintPeriod));
 
         if (serverStatsScheduledFuture != null) {
             serverStatsScheduledFuture.cancel(false);
@@ -536,10 +553,11 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                                 .setDaemon(false)
                                 .setNameFormat(getFullName() + "-SmppServerStatsMonitor-%d")
                                 .setUncaughtExceptionHandler((thread, throwable) ->
-                                        logger.warn("uncaught exception in SmppServer:{} statsManager",
-                                                getFullName(), throwable))
+                                        ApplicationLog.write(logger.atWarn().setCause(throwable), "smppServerExecutor", ApplicationLog.Status.ERROR,
+                                                field("worker", getFullName()), field("executor", "statsManager"),
+                                                field("reason", "uncaughtException")))
                                 .build());
-                logger.info("started stats monitor thread");
+                ApplicationLog.write(logger.atInfo(), "startedStatsMonitorThread", ApplicationLog.Status.SUCCESS);
             }
 
             // WHY: Reschedule when the configured period changes so the old interval does not stay active.
@@ -550,7 +568,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                     TimeUnit.SECONDS);
         } else {
             if (statsManager != null) {
-                logger.info("Shutting down statsManager {}", statsManager);
+                ApplicationLog.write(logger.atInfo(), "shuttingDownStatsManager", ApplicationLog.Status.SUCCESS,
+                        field("statsManager", statsManager));
                 statsManager.shutdown();
                 statsManager = null;
             }
@@ -559,31 +578,36 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
 
     private void configServerRatePrintPeriod() {
         long ratePrintPeriod = configurationProvider.getLongPrpt(_srvRatePrintPeriod);
-        logger.debug("setting srv.ratePrintPeriod: {}", ratePrintPeriod);
+        ApplicationLog.write(logger.atDebug(), "configureSmppServer", ApplicationLog.Status.SUCCESS,
+                field("key", "srv.ratePrintPeriod"), field("value", ratePrintPeriod));
 
         totalCounters.setPeriod(ratePrintPeriod);
     }
 
     private void configServerRatePrintCount() {
         int ratePrintCount = configurationProvider.getIntPrpt(_srvRatePrintCount);
-        logger.debug("setting srv.ratePrintCount: {}", ratePrintCount);
+        ApplicationLog.write(logger.atDebug(), "configureSmppServer", ApplicationLog.Status.SUCCESS,
+                field("key", "srv.ratePrintCount"), field("value", ratePrintCount));
 
         totalCounters.setCount(ratePrintCount);
     }
 
     private void configPtrnReceiver() {
-        logger.debug("setting ptrn.valid.receiver = {}", configurationProvider.getPrpt(_ptrnVreceiver));
+        ApplicationLog.write(logger.atDebug(), "configureSmppServer", ApplicationLog.Status.SUCCESS,
+                field("key", "ptrn.valid.receiver"), field("value", configurationProvider.getPrpt(_ptrnVreceiver)));
     }
 
     private void configOutThreads() {
         int threads = configurationProvider.getIntPrpt(_srvOutThreads);
-        logger.debug("setting maximum out.threads to {}", threads);
+        ApplicationLog.write(logger.atDebug(), "configureSmppServer", ApplicationLog.Status.SUCCESS,
+                field("key", "out.threads"), field("value", threads));
         outExecutor.setMaximumPoolSize(threads);
     }
 
     private void configMonitorThreads() {
         int threads = configurationProvider.getIntPrpt(_srvMonitorThreads);
-        logger.debug("setting monitor.threads to {}", threads);
+        ApplicationLog.write(logger.atDebug(), "configureSmppServer", ApplicationLog.Status.SUCCESS,
+                field("key", "monitor.threads"), field("value", threads));
         monitorExecutor.setCorePoolSize(threads);
     }
 
@@ -591,18 +615,22 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         try {
             double newRate = Double.parseDouble(newValue);
             bindHandler.configMaxRate(userId);
-            logger.debug("configured max rate of user:{} to {}", (userId == null ? "all" : userId), newRate);
+            ApplicationLog.write(logger.atDebug(), "configureMaxRate", ApplicationLog.Status.SUCCESS,
+                    field("accountId", userId == null ? "all" : userId), field("rate", newRate));
         } catch (Exception e) {
-            logger.warn("Exception caught trying to parse new max rate value:{} for user:{}. Not propagating change", newValue, userId);
+            ApplicationLog.write(logger.atWarn(), "configureMaxRate", ApplicationLog.Status.ERROR,
+                    field("accountId", userId), field("value", newValue), field("reason", "invalidRate"));
         }
     }
 
     protected void configMaxConnectionsPerUser(String accountId, String newValue) {
         try {
             int newMax = Integer.parseInt(newValue);
-            logger.warn("Max connections per user changed to:{}", newMax);
+            ApplicationLog.write(logger.atWarn(), "configureMaxConnectionsPerUser", ApplicationLog.Status.SUCCESS,
+                    field("maxConnections", newMax));
         } catch (Exception e) {
-            logger.warn("Exception caught trying to parse new max connections per user value:{}Not propagating change", newValue);
+            ApplicationLog.write(logger.atWarn(), "configureMaxConnectionsPerUser", ApplicationLog.Status.ERROR,
+                    field("value", newValue), field("reason", "invalidMaxConnections"));
         }
     }
 
@@ -615,10 +643,11 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         long timeout = configurationProvider.getLongPrpt(_timeoutMillis);
         if (timeout > 0) {
             setMessagePartsHandler(new MessagePartsHandler<M>(new CcatMessagePartsEventsListener(), configurationProvider.getLongPrpt(_timeoutMillis)));
-            logger.warn("configReassemblingTimeout|warn|set:{}", timeout);
+            ApplicationLog.write(logger.atWarn(), "configReassemblingTimeout", WARN, field("set", timeout));
         } else {
             setMessagePartsHandler((new MessagePartsHandler<M>(new CcatMessagePartsEventsListener(), 30000L)));
-            logger.warn("configReassemblingTimeout|error|setting|value:{}|default:30000", timeout);
+            ApplicationLog.write(logger.atWarn(), "configReassemblingTimeout", ApplicationLog.Status.ERROR,
+                    field("value", timeout), field("default", 30000), field("reason", "setting"));
         }
     }
 
@@ -673,7 +702,7 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                     });
                 });
             } catch (Exception e) {
-                logger.warn("error changing logging options", e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "changeSmppLoggingOptions", ApplicationLog.Status.ERROR);
             }
         } else {
             return super.myPropertyChange(key, newValue, oldValue);
@@ -714,7 +743,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         try {
             requests = isDlr ? generateDeliverSmForDLR(pMsg) : generateDeliverSmForMO(pMsg);
         } catch (Exception e) {
-            logger.warn("Caught exception while generating SMPP request(s) {}", MessageTrace.identifiers(pMsg), e);
+            ApplicationLog.write(logger.atWarn().setCause(e), "generateSmppRequests", ApplicationLog.Status.ERROR,
+                    MessageTrace.fields(pMsg));
             return isDlr ? null : pMsg;
         }
 
@@ -736,7 +766,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
             }
             enqueueOut(deliverSm);
             if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_DELIVER_ENQUEUED)) {
-                logger.info("deliverToClient|enqueued|worker:{}|{}", MessageTrace.value(getFullName()), MessageTrace.identifiers(pMsg));
+                ApplicationLog.write(logger.atInfo(), "deliverToClient", MessageTrace.Status.ENQUEUED,
+                        MessageTrace.fields(pMsg, field("worker", getFullName())));
             }
         }
         return null;
@@ -747,11 +778,13 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         try {
             started = messageStore.startDlrDeliveryAttempt(message);
         } catch (RuntimeException e) {
-            logger.error("Failed to start SMPP DLR attempt gatewayMsgId={}", message.serial, e);
+            ApplicationLog.write(logger.atError().setCause(e), "startSmppDlrAttempt", ApplicationLog.Status.ERROR,
+                    field("gatewayMsgId", message.serial));
             return;
         }
         if (started.isEmpty()) {
-            logger.debug("SMPP DLR attempt already active gatewayMsgId={}", message.serial);
+            ApplicationLog.write(logger.atDebug(), "startSmppDlrAttempt", ApplicationLog.Status.ERROR,
+                    field("gatewayMsgId", message.serial), field("reason", "alreadyActive"));
             return;
         }
 
@@ -775,8 +808,9 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
             var requests = generateDeliverSmForDLR(message);
             enqueueDlrRequests(handler, message, requests, 1, null);
         } catch (Exception failure) {
-            logger.warn("deliverToClient|error|sourceId:{}|worker:{}|reason:generateReceiptFailed|failureType:{}",
-                    MessageTrace.value(receipt.serial), MessageTrace.value(getFullName()), failure.getClass().getSimpleName());
+            ApplicationLog.write(logger.atWarn(), "deliverToClient", ApplicationLog.Status.ERROR,
+                    field("sourceId", receipt.serial), field("worker", getFullName()),
+                    field("reason", "generateReceiptFailed"), field("failureType", failure.getClass().getSimpleName()));
         }
         return true;
     }
@@ -806,11 +840,12 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
             try {
                 enqueueOut(deliverSm);
                 if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_DELIVER_ENQUEUED)) {
-                    logger.info("deliverToClient|enqueued|worker:{}|{}", MessageTrace.value(getFullName()), MessageTrace.identifiers(message));
+                    ApplicationLog.write(logger.atInfo(), "deliverToClient", MessageTrace.Status.ENQUEUED,
+                            MessageTrace.fields(message, field("worker", getFullName())));
                 }
             } catch (RuntimeException e) {
-                logger.warn("deliverToClient|error|gatewayMsgId:{}|attempt:{}|reason:enqueueFailed",
-                        MessageTrace.value(message.serial), attempt, e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "deliverToClient", ApplicationLog.Status.ERROR,
+                        field("gatewayMsgId", message.serial), field("attempt", attempt), field("reason", "enqueueFailed"));
                 batch.fail("enqueue_failed");
                 return;
             }
@@ -948,7 +983,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         try {
             msg = (M) original.clone();
         } catch (CloneNotSupportedException e) {
-            logger.warn("unable to clone original message. using the original");
+            ApplicationLog.write(logger.atWarn(), "cloneOriginalMessage", ApplicationLog.Status.ERROR,
+                    field("fallback", "original"));
             return original;
         }
 
@@ -982,11 +1018,13 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
     public void outTaskFailed(Pdu pdu, M message) {
         if (pdu != null && pdu.isRequest() && pdu.getCommandId() == SmppConstants.CMD_ID_DELIVER_SM) {
             if (message == null) {
-                logger.warn("no message found for the failed out pdu {}", MessageTrace.pdu(pdu));
+                ApplicationLog.write(logger.atWarn(), "failedOutboundPdu", ApplicationLog.Status.ERROR,
+                        MessageTrace.pduFields(pdu, field("reason", "missingMessage")));
                 return;
             }
             if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_DELIVER_FAILED)) {
-                logger.warn("deliverToClient|error|worker:{}|{}", MessageTrace.value(getFullName()), MessageTrace.identifiers(message));
+                ApplicationLog.write(logger.atWarn(), "deliverToClient", ApplicationLog.Status.ERROR,
+                        MessageTrace.fields(message, field("worker", getFullName())));
             }
             if (!markAsUnpushed(message)) {
                 enqueueNoExceptions(message);
@@ -1007,7 +1045,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
 
     private void acceptIngress(InEvent<M> ine) {
         if (printMsgs) {
-            logger.debug("IN: {}", ine);
+            ApplicationLog.write(logger.atDebug(), "printWorkerMessage", ApplicationLog.Status.SUCCESS,
+                    field("direction", "in"), field("message", ine));
         }
         if (!keepOnRunning) {
             enqueueOut(SmppServerUtil.createSubmitRsp(ine.submitSm, SmppConstants.STATUS_SYSERR, null));
@@ -1040,21 +1079,27 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         try {
             boolean multipart = event.submitSm != null && !Strings.isNullOrEmpty(event.pMsg.binheader);
             if (multipart && !messagePartsHandler.isSupportedMessagePart(event.pMsg)) {
-                logger.warn("submitMessage|rejected|ingress:smppserver|sourceId:{}|reason:unsupportedMultipartHeader", gatewayMessageId);
+                ApplicationLog.write(logger.atWarn(), "submitMessage", MessageTrace.Status.REJECTED,
+                        field("ingress", "smppserver"), field("sourceId", gatewayMessageId),
+                        field("reason", "unsupportedMultipartHeader"));
                 rejectIngress(event, SmppConstants.STATUS_SUBMITFAIL);
                 return false;
             }
             if (!acceptedQueue().enqueue(event.pMsg, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
-                logger.warn("submitMessage|rejected|ingress:smppserver|sourceId:{}|reason:acceptedQueueRejected", gatewayMessageId);
+                ApplicationLog.write(logger.atWarn(), "submitMessage", MessageTrace.Status.REJECTED,
+                        field("ingress", "smppserver"), field("sourceId", gatewayMessageId),
+                        field("reason", "acceptedQueueRejected"));
                 rejectIngress(event, SmppConstants.STATUS_THROTTLED);
                 return false;
             }
             if (MessageTrace.shouldLog(configurationProvider, MessageTrace.EVENT_ACCEPTED)) {
-                logger.info("submitMessage|accepted|ingress:smppserver|worker:{}|{}", MessageTrace.value(getFullName()), MessageTrace.identifiers(event.pMsg));
+                ApplicationLog.write(logger.atInfo(), "submitMessage", MessageTrace.Status.ACCEPTED,
+                        MessageTrace.fields(event.pMsg, field("ingress", "smppserver"), field("worker", getFullName())));
             }
             return true;
         } catch (RuntimeException failure) {
-            logger.error("SMPP admission failed before acknowledgement", failure);
+            ApplicationLog.write(logger.atError().setCause(failure), "smppAdmission", ApplicationLog.Status.ERROR,
+                    field("phase", "beforeAcknowledgement"));
             rejectIngress(event, SmppConstants.STATUS_SYSERR);
             return false;
         }
@@ -1097,15 +1142,16 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 }
                 if (event.submitSm != null && MessageTrace.shouldLog(
                         configurationProvider, MessageTrace.EVENT_ACCEPTED)) {
-                    logger.info("submitMessage|accepted|ingress:smppserver|worker:{}|{}", MessageTrace.value(getFullName()),
-                            MessageTrace.identifiers(event.pMsg));
+                    ApplicationLog.write(logger.atInfo(), "submitMessage", MessageTrace.Status.ACCEPTED,
+                            MessageTrace.fields(event.pMsg, field("ingress", "smppserver"), field("worker", getFullName())));
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                logger.error("Router admission interrupted for accepted SMPP submission");
+                ApplicationLog.write(logger.atError(), "routeAcceptedSmppSubmission", ApplicationLog.Status.ERROR,
+                        field("reason", "interrupted"));
                 requeueIngress(List.of(event));
             } catch (Exception e) {
-                logger.error("Failed to route accepted SMPP submission", e);
+                ApplicationLog.write(logger.atError().setCause(e), "routeAcceptedSmppSubmission", ApplicationLog.Status.ERROR);
                 requeueIngress(List.of(event));
             }
         }
@@ -1142,13 +1188,17 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
                 filter.doFilter(FilterLifecyclePhase.BEFORE_INSERT, ine.pMsg);
             } catch (FilterException fe) {
                 if (fe.getStatusCode() == FilterStatusCodes.DROP) {
-                    logger.debug("Dropping message after filtering (before insert) {}", MessageTrace.identifiers(ine.pMsg));
+                    if (logger.isDebugEnabled()) {
+                        ApplicationLog.write(logger.atDebug(), "dropFilteredMessage", ApplicationLog.Status.SUCCESS,
+                                MessageTrace.fields(ine.pMsg, field("phase", "beforeInsert")));
+                    }
                     enqueueOut(SmppServerUtil.createSubmitRsp(ine.submitSm, VendorSpecificConstants.STATUS_NUMBLOCKED, null));
                     return null;
                 }
             } catch (Exception e) {
-                logger.warn("exception caught while trying to apply filter:{} before inserting message {}. " +
-                        "ignoring filter and continuing", filter.getFullName(), MessageTrace.identifiers(ine.pMsg), e);
+                ApplicationLog.write(logger.atWarn().setCause(e), "applyIngressFilter", ApplicationLog.Status.ERROR,
+                        MessageTrace.fields(ine.pMsg, field("filter", filter.getFullName()), field("phase", "beforeInsert"),
+                                field("action", "ignoreFilter")));
             }
         }
 
@@ -1157,7 +1207,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
 
     public void enqueueOut(Pdu event) {
         if (printMsgs) {
-            logger.debug("OUT: {}", event);
+            ApplicationLog.write(logger.atDebug(), "printWorkerMessage", ApplicationLog.Status.SUCCESS,
+                    field("direction", "out"), field("pdu", event));
         }
         // WHY: using execute instead of submit, so as to not wrap our OutTask runnable with a FutureTask and
         // our PriorityBlockingQueue can prioritize it as needed
@@ -1219,7 +1270,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         try {
             return configurationProvider.getIntPrpt(_srvMaxConnectionsPerIp);
         } catch (Exception e) {
-            logger.warn("Exception trying to parse max connections per ip. Will use unlimited (0)");
+            ApplicationLog.write(logger.atWarn(), "configureMaxConnectionsPerIp", ApplicationLog.Status.ERROR,
+                    field("reason", "invalidMaxConnections"), field("fallback", 0));
         }
 
         return 0;
@@ -1229,7 +1281,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         double res;
         res = Double.valueOf(configurationProvider.getPrpt(_defaultMaxRate));
         if (res <= 0) {
-            logger.debug("Translating negative/zero max rate to MAX_VALUE");
+            ApplicationLog.write(logger.atDebug(), "configureMaxRate", ApplicationLog.Status.SUCCESS,
+                    field("reason", "nonPositiveRate"), field("rate", Double.MAX_VALUE));
             res = Double.MAX_VALUE;
         }
 
@@ -1308,7 +1361,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
     }
 
     public void printServerTotalStatistics() {
-        statsLogger.info("{}", getServerTotalStatistics());
+        ApplicationLog.write(statsLogger.atInfo(), "reportSmppServerStatistics", ApplicationLog.Status.SUCCESS,
+                field("summary", getServerTotalStatistics()));
     }
 
     public String getServerTotalStatistics() {
@@ -1343,7 +1397,8 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         String statistics = getSessionsTotalStatistics();
         String[] lines = statistics.split("\\n");
         for (String line : lines) {
-            statsLogger.info(line);
+            ApplicationLog.write(statsLogger.atInfo(), "reportSmppSessionStatistics", ApplicationLog.Status.SUCCESS,
+                    field("summary", line));
         }
     }
 

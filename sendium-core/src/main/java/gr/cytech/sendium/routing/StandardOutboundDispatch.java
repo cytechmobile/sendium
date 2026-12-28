@@ -6,13 +6,14 @@ import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.external.filter.FilterException;
 import gr.cytech.sendium.external.filter.FilterStatusCodes;
 import gr.cytech.sendium.util.ApplicationLog;
-import gr.cytech.sendium.util.MessageTrace;
 import io.micrometer.core.instrument.Counter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public final class StandardOutboundDispatch {
     private static final Logger logger = LoggerFactory.getLogger(StandardOutboundDispatch.class);
@@ -84,11 +85,13 @@ public final class StandardOutboundDispatch {
     private static void returnToAccepted(Queue<StandardMessage> accepted, StandardMessage message) {
         try {
             if (!accepted.enqueue(message, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
-                logger.warn("outboundDispatch|error|sourceId:{}|reason:acceptedQueueRejected", MessageTrace.value(message.serial));
+                ApplicationLog.write(logger.atWarn(), "outboundDispatch", ApplicationLog.Status.ERROR,
+                        field("sourceId", message.serial), field("reason", "acceptedQueueRejected"));
             }
         } catch (RuntimeException failure) {
-            logger.warn("outboundDispatch|error|sourceId:{}|reason:acceptedQueueUnavailable|failureType:{}",
-                    MessageTrace.value(message.serial), failure.getClass().getSimpleName());
+            ApplicationLog.write(logger.atWarn(), "outboundDispatch", ApplicationLog.Status.ERROR,
+                    field("sourceId", message.serial), field("reason", "acceptedQueueUnavailable"),
+                    field("failureType", failure.getClass().getSimpleName()));
         }
     }
 
@@ -96,8 +99,6 @@ public final class StandardOutboundDispatch {
                                               StandardMessage message, String reason) {
         counter.increment();
         ApplicationLog.write(logger.atWarn(), "outboundDispatch", ApplicationLog.Status.ERROR,
-                ApplicationLog.field("sourceId", MessageTrace.value(message.serial)),
-                ApplicationLog.field("worker", MessageTrace.value(worker.getFullName())),
-                ApplicationLog.field("reason", MessageTrace.value(reason)));
+                field("sourceId", message.serial), field("worker", worker.getFullName()), field("reason", reason));
     }
 }

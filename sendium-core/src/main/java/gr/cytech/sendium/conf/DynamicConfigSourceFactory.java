@@ -1,5 +1,6 @@
 package gr.cytech.sendium.conf;
 
+import gr.cytech.sendium.util.ApplicationLog;
 import io.smallrye.config.ConfigSourceContext;
 import io.smallrye.config.ConfigSourceFactory;
 import io.smallrye.config.PropertiesConfigSource;
@@ -29,7 +30,7 @@ public class DynamicConfigSourceFactory implements ConfigSourceFactory {
                 return Collections.singletonList(
                         new PropertiesConfigSource(file.toURI().toURL(), ORDINAL));
             } catch (Exception e) {
-                logger.error("Failed to load smsg.properties", e);
+                ApplicationLog.write(logger.atError().setCause(e), "loadConfigSource", ApplicationLog.Status.ERROR);
             }
         }
 

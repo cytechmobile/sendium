@@ -7,9 +7,12 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.smpp.server.DlrDeliverSmReference;
 import gr.cytech.sendium.core.smpp.server.SmppServerSessionHandler;
 import gr.cytech.sendium.core.smpp.server.SmppServerWorker;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public class OutTask<M extends StandardMessage> implements Runnable {
     private static final Logger logger = LoggerFactory.getLogger(OutTask.class);
@@ -62,14 +65,15 @@ public class OutTask<M extends StandardMessage> implements Runnable {
             }
         } catch (Exception e) {
             success = false;
-            logger.warn("Exception at send pdu for worker {}", worker.getFullName(), e);
+            ApplicationLog.write(logger.atWarn().setCause(e), "sendSmppPdu", ApplicationLog.Status.ERROR,
+                    field("worker", worker.getFullName()));
         }
 
         if (!success) {
             if (dlrReference != null) {
                 if (MessageTrace.shouldLog(worker.getConfigurationProvider(), MessageTrace.EVENT_DELIVER_FAILED)) {
-                    logger.warn("deliverToClient|error|worker:{}|{}", MessageTrace.value(worker.getFullName()),
-                            MessageTrace.identifiers(durableDlr));
+                    ApplicationLog.write(logger.atWarn(), "deliverToClient", ApplicationLog.Status.ERROR,
+                            MessageTrace.fields(durableDlr, field("worker", worker.getFullName())));
                 }
                 dlrReference.batch().fail("send_failed");
             } else {
@@ -77,8 +81,9 @@ public class OutTask<M extends StandardMessage> implements Runnable {
             }
         } else if (!pdu.isResponse() && (msg != null || durableDlr != null)) {
             if (MessageTrace.shouldLog(worker.getConfigurationProvider(), MessageTrace.EVENT_DELIVER_SENT)) {
-                logger.info("deliverToClient|sent|worker:{}|deliverMsgId:{}|{}", MessageTrace.value(worker.getFullName()),
-                        MessageTrace.value(deliverMsgId), MessageTrace.identifiers(msg != null ? msg : durableDlr));
+                ApplicationLog.write(logger.atInfo(), "deliverToClient", MessageTrace.Status.SENT,
+                        MessageTrace.fields(msg != null ? msg : durableDlr, field("worker", worker.getFullName()),
+                                field("deliverMsgId", deliverMsgId)));
             }
         }
     }

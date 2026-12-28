@@ -4,6 +4,7 @@ package gr.cytech.sendium.core.message;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableMap;
+import gr.cytech.sendium.util.ApplicationLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -13,6 +14,8 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 public class StandardMessage implements Comparable<StandardMessage>, CoreMessage, Serializable, Cloneable {
     private static final Logger logger = LoggerFactory.getLogger(StandardMessage.class);
@@ -504,7 +507,8 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
         try {
             msg = (StandardMessage) this.clone();
         } catch (CloneNotSupportedException e) {
-            logger.error("clone not supported", e);
+            ApplicationLog.write(logger.atError().setCause(e), "cloneMessage", ApplicationLog.Status.ERROR,
+                    field("reason", "cloneUnsupported"));
             return null;
         }
         msg.extrid = this.extrid;
@@ -646,7 +650,8 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
                 case 44: return (Float) field10;
             }
         } catch (Exception e) {
-            logger.warn("error converting field {} to float", pidx);
+            ApplicationLog.write(logger.atWarn(), "convertMessageField", ApplicationLog.Status.ERROR,
+                    field("fieldIndex", pidx), field("targetType", "float"));
         }
         throw new IllegalArgumentException("Field number: " + pidx + " is not float");
     }
@@ -667,7 +672,8 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
                 case 71: return marginPercentage;
             }
         } catch (Exception e) {
-            logger.warn("error converting field {} to double", pidx);
+            ApplicationLog.write(logger.atWarn(), "convertMessageField", ApplicationLog.Status.ERROR,
+                    field("fieldIndex", pidx), field("targetType", "double"));
         }
         throw new IllegalArgumentException("Field number: " + pidx + " is not double");
     }
@@ -688,7 +694,8 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
                 case 44: return (Character) field10;
             }
         } catch (Exception e) {
-            logger.warn("error converting field {} to char", pidx);
+            ApplicationLog.write(logger.atWarn(), "convertMessageField", ApplicationLog.Status.ERROR,
+                    field("fieldIndex", pidx), field("targetType", "char"));
         }
         throw new IllegalArgumentException("Field number: " + pidx + " is not char");
     }
@@ -709,7 +716,8 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
                 case 44: return (Byte) field10;
             }
         } catch (Exception e) {
-            logger.warn("error converting field {} to byte", pidx);
+            ApplicationLog.write(logger.atWarn(), "convertMessageField", ApplicationLog.Status.ERROR,
+                    field("fieldIndex", pidx), field("targetType", "byte"));
         }
         throw new IllegalArgumentException("Field number: " + pidx + " is not byte");
     }
@@ -729,7 +737,8 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
                 case 44: return (Short) field10;
             }
         } catch (Exception e) {
-            logger.warn("error converting field {} to short", pidx);
+            ApplicationLog.write(logger.atWarn(), "convertMessageField", ApplicationLog.Status.ERROR,
+                    field("fieldIndex", pidx), field("targetType", "short"));
         }
         throw new IllegalArgumentException("Field number: " + pidx + " is not short");
     }
@@ -753,7 +762,8 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
                 case 44: return (Long) field10;
             }
         } catch (Exception e) {
-            logger.warn("error converting field {} to byte", pidx);
+            ApplicationLog.write(logger.atWarn(), "convertMessageField", ApplicationLog.Status.ERROR,
+                    field("fieldIndex", pidx), field("targetType", "long"));
         }
         throw new IllegalArgumentException("Field number: " + pidx + " is not long");
     }
@@ -776,7 +786,8 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
                 case 63: return paid;
             }
         } catch (Exception e) {
-            logger.warn("error converting field {} to boolean", pidx);
+            ApplicationLog.write(logger.atWarn(), "convertMessageField", ApplicationLog.Status.ERROR,
+                    field("fieldIndex", pidx), field("targetType", "boolean"));
         }
         throw new IllegalArgumentException("Field number: " + pidx + " is not boolean");
     }
@@ -809,7 +820,8 @@ public class StandardMessage implements Comparable<StandardMessage>, CoreMessage
                 case 72: return marginStatus.ordinal();
             }
         } catch (Exception e) {
-            logger.warn("error converting field {} to byte", pidx);
+            ApplicationLog.write(logger.atWarn(), "convertMessageField", ApplicationLog.Status.ERROR,
+                    field("fieldIndex", pidx), field("targetType", "int"));
         }
         throw new IllegalArgumentException("Field number: " + pidx + " is not int");
     }

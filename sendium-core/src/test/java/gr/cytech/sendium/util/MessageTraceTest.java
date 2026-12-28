@@ -1,5 +1,7 @@
 package gr.cytech.sendium.util;
 
+import com.cloudhopper.smpp.pdu.SubmitSm;
+import com.cloudhopper.smpp.type.Address;
 import gr.cytech.sendium.core.message.StandardMessage;
 import org.junit.jupiter.api.Test;
 
@@ -29,6 +31,21 @@ class MessageTraceTest {
         assertThat(ApplicationLog.format("submitMessage", MessageTrace.Status.ACCEPTED, fields))
                 .isEqualTo("submitMessage|accepted|ingress:http|" + MessageTrace.identifiers(message))
                 .startsWith("submitMessage|accepted|ingress:http|serial:gateway_id|msgId:42|");
+    }
+
+    @Test
+    void pduFieldsExposeHeaderWithoutAddressesOrContent() {
+        SubmitSm submitSm = new SubmitSm();
+        submitSm.setSequenceNumber(7);
+        submitSm.setSourceAddress(new Address((byte) 1, (byte) 1, "306900000000"));
+        submitSm.setDestAddress(new Address((byte) 1, (byte) 1, "306911111111"));
+
+        String text = ApplicationLog.format("receivePdu", ApplicationLog.Status.SUCCESS,
+                MessageTrace.pduFields(submitSm, field("sessionId", 1)));
+
+        assertThat(text).isEqualTo("receivePdu|success|sessionId:1|pduCommandId:4|pduSequence:7|pduStatus:0");
+        assertThat(ApplicationLog.format("receivePdu", ApplicationLog.Status.SUCCESS, MessageTrace.pduFields(null)))
+                .isEqualTo("receivePdu|success|pduCommandId:-|pduSequence:-|pduStatus:-");
     }
 
     @Test

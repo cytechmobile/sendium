@@ -7,6 +7,7 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.InMemoryQueueProvider;
 import gr.cytech.sendium.core.queue.Queue;
 import jakarta.enterprise.inject.Instance;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,11 +15,17 @@ import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -106,6 +113,47 @@ class KannelResourceTest {
         } finally {
             Thread.interrupted();
         }
+    }
+
+    @Test
+    void logsKannelAuthenticationRejectionsWithoutEchoingCredentials() {
+        var records = new ArrayList<LogRecord>();
+        Logger logger = Logger.getLogger(KannelResource.class.getName());
+        Level previousLevel = logger.getLevel();
+        var handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        String apiKey = "native-only-key";
+        var credential = new CredentialFileWatcher.Credential(CredentialFileWatcher.CredentialType.HTTP,
+                "account", null, null, null, apiKey, Set.of());
+        when(resource.credentialFileWatcher.getValidCredentials()).thenReturn(Map.of(apiKey, credential));
+
+        logger.setLevel(Level.ALL);
+        logger.addHandler(handler);
+        try {
+            assertThatThrownBy(() -> resource.validateKannelAuth("unknown-user", PASSWORD))
+                    .isInstanceOf(WebApplicationException.class);
+            assertThatThrownBy(() -> resource.validateKannelAuth(apiKey, PASSWORD))
+                    .isInstanceOf(WebApplicationException.class);
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+
+        assertThat(records).extracting(LogRecord::getMessage).containsExactly(
+                "authenticateKannel|error|reason:unknownCredential", "authenticateKannel|error|reason:invalidPassword");
+        assertThat(records).allSatisfy(record -> assertThat(record.getLevel().intValue()).isEqualTo(Level.WARNING.intValue()));
     }
 
     private Response submit(String dlrUrl) {

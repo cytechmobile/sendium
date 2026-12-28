@@ -1,6 +1,7 @@
 package gr.cytech.sendium.core.smpp.server.tasks;
 
 import gr.cytech.sendium.core.smpp.server.SmppServerWorker;
+import gr.cytech.sendium.util.ApplicationLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -13,7 +14,7 @@ public class InactivityTimeTask implements Runnable {
     }
 
     public void run() {
-        logger.trace("Checking inactivity time.");
+        ApplicationLog.write(logger.atTrace(), "checkSmppInactivityTime", ApplicationLog.Status.SUCCESS);
         worker.checkInactivityTime();
     }
 }

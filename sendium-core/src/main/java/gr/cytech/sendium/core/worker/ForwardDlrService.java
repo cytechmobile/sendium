@@ -1,6 +1,7 @@
 package gr.cytech.sendium.core.worker;
 
 import gr.cytech.sendium.core.message.DlrReturnMetadata.HttpCallbackFormat;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -30,6 +31,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 @ApplicationScoped
 @IfBuildProperty(name = "sendium.dlr.persistence.enabled", stringValue = "true", enableIfMissing = false)
@@ -115,7 +118,7 @@ public class ForwardDlrService {
         try {
             dueDeliveries = dlrService.claimDueHttpDeliveries(DUE_BATCH_SIZE);
         } catch (RuntimeException e) {
-            logger.error("claimDlrCallbacks|error");
+            ApplicationLog.write(logger.atError(), "claimDlrCallbacks", ApplicationLog.Status.ERROR);
             return;
         }
 
@@ -131,7 +134,8 @@ public class ForwardDlrService {
         try {
             dispatch(state, hostLimits);
         } catch (RuntimeException e) {
-            logger.error("dlrCallback|error|gatewayMsgId:{}|reason:unexpected_dispatch_failure", MessageTrace.value(state.getGatewayMsgId()));
+            ApplicationLog.write(logger.atError(), "dlrCallback", ApplicationLog.Status.ERROR,
+                    field("gatewayMsgId", state.getGatewayMsgId()), field("reason", "unexpected_dispatch_failure"));
         }
     }
 
@@ -239,8 +243,9 @@ public class ForwardDlrService {
     }
 
     private void handleAttemptFailure(String gatewayMsgId, int attempt, String result) {
-        logger.warn("dlrCallback|{}|gatewayMsgId:{}|attempt:{}|reason:{}",
-                attempt < MAX_ATTEMPTS ? "retry" : "error", MessageTrace.value(gatewayMsgId), attempt, MessageTrace.value(result));
+        ApplicationLog.write(logger.atWarn(), "dlrCallback",
+                attempt < MAX_ATTEMPTS ? MessageTrace.Status.RETRY : ApplicationLog.Status.ERROR,
+                field("gatewayMsgId", gatewayMsgId), field("attempt", attempt), field("reason", result));
         try {
             boolean updated;
             if (attempt < MAX_ATTEMPTS) {
@@ -258,7 +263,8 @@ public class ForwardDlrService {
     }
 
     private void failInvalidDelivery(String gatewayMsgId, int attempt) {
-        logger.warn("dlrCallback|error|gatewayMsgId:{}|reason:invalid_uri", MessageTrace.value(gatewayMsgId));
+        ApplicationLog.write(logger.atWarn(), "dlrCallback", ApplicationLog.Status.ERROR,
+                field("gatewayMsgId", gatewayMsgId), field("reason", "invalid_uri"));
         try {
             if (!dlrService.failInvalidDelivery(gatewayMsgId, attempt, "invalid_uri")) {
                 recordStorageError(gatewayMsgId, attempt, "invalid");
@@ -269,8 +275,8 @@ public class ForwardDlrService {
     }
 
     private void recordStorageError(String gatewayMsgId, int attempt, String operation) {
-        logger.error("updateDlrCallback|error|gatewayMsgId:{}|attempt:{}|action:{}",
-                MessageTrace.value(gatewayMsgId), attempt, MessageTrace.value(operation));
+        ApplicationLog.write(logger.atError(), "updateDlrCallback", ApplicationLog.Status.ERROR,
+                field("gatewayMsgId", gatewayMsgId), field("attempt", attempt), field("action", operation));
     }
 
     static int mapToKannelType(MessageState.MessageStatus status) {

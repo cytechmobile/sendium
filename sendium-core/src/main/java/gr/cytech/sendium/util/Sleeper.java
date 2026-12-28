@@ -4,6 +4,8 @@ import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.TimeUnit;
 
+import static gr.cytech.sendium.util.ApplicationLog.field;
+
 public class Sleeper {
     private final String name;
 
@@ -23,7 +25,8 @@ public class Sleeper {
         try {
             timeUnit.sleep(period);
         } catch (Exception e) {
-            LoggerFactory.getLogger(name).warn("exception caught while sleeping for {}{}", period, timeUnit);
+            ApplicationLog.write(LoggerFactory.getLogger(name).atWarn(), "sleep", ApplicationLog.Status.ERROR,
+                    field("period", period), field("timeUnit", timeUnit));
         }
     }
 

@@ -20,11 +20,8 @@ package gr.cytech.sendium.core.smpp.util;
  * #L%
  */
 
-import com.cloudhopper.commons.charset.CharsetUtil;
 import com.cloudhopper.commons.charset.ISO88591Charset;
-import com.cloudhopper.commons.util.HexUtil;
 
-import java.io.UnsupportedEncodingException;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -152,21 +149,5 @@ public class VFGRCharset extends ISO88591Charset {
         StringBuilder sb = new StringBuilder(bytes.length);
         decode(bytes, sb);
         return sb.toString();
-    }
-
-    public static void main(String[] args) throws UnsupportedEncodingException {
-        String gsmFull = "@£$¥èéùìòØøÅå Δ_ΦΓΛΩΠΨΣΘΞÆæßÉ !#¤%&\\'()*+,-./ :;<=>? ¡ABCDEFGHIJKLMNO PQRSTUVWXYZÄÖÑÜ§ ¿abcdefghijklmno pqrstuvwxyzäöñüà ^{}[~]| €";
-        String unmapped = "ΔΦΓΛΩΠΨΣΘΞ~!@#$%^&()_+-=[]{};',.€";
-        for (char c : unmapped.toCharArray()) {
-            byte[] gsmb = CharsetUtil.encode("" + c, CharsetUtil.CHARSET_GSM);
-            String gsmx = HexUtil.toHexString(gsmb);
-            byte[] latb = CharsetUtil.encode("" + c, CharsetUtil.CHARSET_ISO_8859_1);
-            String latx = HexUtil.toHexString(latb);
-            System.out.println(
-                    "char: " + c +
-                            " latx: " + latx +
-                            " gsmx: " + gsmx
-            );
-        }
     }
 }

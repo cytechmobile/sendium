@@ -1,6 +1,7 @@
 package gr.cytech.sendium.routing;
 
 import gr.cytech.sendium.conf.SendiumConfigurationHandler;
+import gr.cytech.sendium.util.ApplicationLog;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
 
+import static gr.cytech.sendium.util.ApplicationLog.field;
 import static java.nio.file.StandardWatchEventKinds.ENTRY_CREATE;
 import static java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY;
 
@@ -43,7 +45,8 @@ public class RoutingFileWatcher {
     void onStart(@Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent ev) {
         String pathStr = configHandler.get(ROUTING_PATH_KEY);
         if (pathStr == null) {
-            logger.warn("Routing watcher disabled: No routing path defined for '{}'", ROUTING_PATH_KEY);
+            ApplicationLog.write(logger.atWarn(), "startRoutingWatcher", ApplicationLog.Status.ERROR,
+                    field("reason", "missingPath"), field("key", ROUTING_PATH_KEY));
             return;
         }
         running = true;
@@ -54,7 +57,7 @@ public class RoutingFileWatcher {
         reloadRoutingConfiguration(file);
 
         this.watcherThread = Thread.ofVirtual().name("sendium-routing-watcher").start(() -> runWatcher(file));
-        logger.info("Started Virtual Thread routing watcher for: {}", file);
+        ApplicationLog.write(logger.atInfo(), "startRoutingWatcher", ApplicationLog.Status.SUCCESS, field("path", file));
     }
 
     void onStop(@Observes ShutdownEvent ev) {
@@ -83,7 +86,8 @@ public class RoutingFileWatcher {
                         try {
                             key = watcher.take();
                         } catch (InterruptedException e) {
-                            logger.info("Routing Watcher thread interrupted, stopping.");
+                            ApplicationLog.write(logger.atInfo(), "stopRoutingWatcher", ApplicationLog.Status.SUCCESS,
+                                    field("reason", "interrupted"));
                             return;
                         }
 
@@ -104,12 +108,13 @@ public class RoutingFileWatcher {
                         }
 
                         if (shouldReload) {
-                            logger.info("Routing configuration file changed. Reloading...");
+                            ApplicationLog.write(logger.atInfo(), "detectRoutingFileChange", ApplicationLog.Status.SUCCESS);
                             reloadRoutingConfiguration(targetFile);
                         }
 
                         if (!key.reset()) {
-                            logger.warn("WatchKey invalid for routing. Restarting watcher service...");
+                            ApplicationLog.write(logger.atWarn(), "watchRouting", ApplicationLog.Status.ERROR,
+                                    field("reason", "invalidWatchKey"), field("action", "restart"));
                             break;
                         }
                     }
@@ -118,7 +123,8 @@ public class RoutingFileWatcher {
                 if (!running) {
                     return;
                 }
-                logger.error("Fatal error in Routing File Watcher. Restarting in {} ms...", RESTART_DELAY_MS, e);
+                ApplicationLog.write(logger.atError().setCause(e), "watchRouting", ApplicationLog.Status.ERROR,
+                        field("action", "restart"), field("restartDelayMs", RESTART_DELAY_MS));
                 try {
                     Thread.sleep(RESTART_DELAY_MS);
                 } catch (InterruptedException ie) {
@@ -136,16 +142,19 @@ public class RoutingFileWatcher {
 
     private synchronized void reloadRoutingConfiguration(File file) {
         if (!file.exists()) {
-            logger.warn("Routing file {} does not exist yet.", file.getAbsolutePath());
+            ApplicationLog.write(logger.atWarn(), "reloadRouting", ApplicationLog.Status.ERROR,
+                    field("reason", "missingFile"), field("path", file.getAbsolutePath()));
             return;
         }
 
         try {
             updatedRoutes = RoutingFileParser.loadAndParse(file.toPath());
-            logger.info("Routing configuration reloaded successfully. Total tables: {}", updatedRoutes.size());
+            ApplicationLog.write(logger.atInfo(), "reloadRouting", ApplicationLog.Status.SUCCESS,
+                    field("tableCount", updatedRoutes.size()));
             notifyListeners(updatedRoutes);
         } catch (Exception e) {
-            logger.error("Failed to parse routing file. Retaining old routing state.", e);
+            ApplicationLog.write(logger.atError().setCause(e), "reloadRouting", ApplicationLog.Status.ERROR,
+                    field("reason", "parseFailed"), field("previousState", "retained"));
         }
     }
 
@@ -173,7 +182,7 @@ public class RoutingFileWatcher {
             try {
                 listener.routingChange(table);
             } catch (Exception e) {
-                logger.error("Error notifying routing change listener", e);
+                ApplicationLog.write(logger.atError().setCause(e), "notifyRoutingChangeListener", ApplicationLog.Status.ERROR);
             }
         }
     }

@@ -2,12 +2,18 @@ package gr.cytech.sendium.core.queue;
 
 import gr.cytech.sendium.core.message.StandardMessage;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.SynchronousQueue;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 class QueueTest {
 
@@ -75,6 +81,33 @@ class QueueTest {
 
         assertThat(queue.size()).isZero();
         assertThat(queue.dequeue(10)).isNull();
+    }
+
+    @Test
+    void enqueueTraceContainsIdentifiersButNotThePayload() throws InterruptedException {
+        var queue = new Queue<StandardMessage>();
+        var message = message("gateway-id", 1);
+        message.from = "private-sender";
+        message.to = "private-recipient";
+        message.body = "private-body";
+
+        var logger = Logger.getLogger(Queue.class.getName());
+        var previousLevel = logger.getLevel();
+        var handler = mock(Handler.class);
+        logger.setLevel(org.jboss.logmanager.Level.TRACE);
+        logger.addHandler(handler);
+        try {
+            queue.enqueue(message);
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+
+        var record = ArgumentCaptor.forClass(LogRecord.class);
+        verify(handler).publish(record.capture());
+        assertThat(record.getValue().getMessage()).startsWith("beginQueueEnqueue|success|serial:gateway-id|")
+                .doesNotContain("private-sender", "private-recipient", "private-body");
+        assertThat(queue.poll()).isSameAs(message);
     }
 
     @Test

@@ -1,9 +1,11 @@
 package gr.cytech.sendium.core.worker;
 
+import gr.cytech.sendium.conf.SendiumConfigurationProvider;
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.external.WorkerResourceProvider;
+import gr.cytech.sendium.util.MessageTrace;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -20,6 +22,10 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -197,6 +203,51 @@ class StandardMessageTrackerTest {
         assertEquals("gw-123", captor.getValue().serial);
         assertEquals("5", captor.getValue().body);
         assertEquals("22", captor.getValue().errcode);
+    }
+
+    @Test
+    void processedReceiptLogRespectsTraceModeAndOmitsThePayload() throws InterruptedException {
+        var configuration = mock(SendiumConfigurationProvider.class);
+        when(configuration.getPrpt(MessageTrace.TRACE_MODE)).thenReturn("off", "necessary");
+        when(outWorker.getConfigurationProvider()).thenReturn(configuration);
+        int deliveryStatus = StandardMessage.DLR_STAT_DELIVRD;
+        var state = new MessageState("gateway-id", "account", "system", "from", "to", null);
+        state.setDeliveryChannel(MessageState.DeliveryChannel.SMPP);
+        when(dlrService.resolveDlr("provider-1", "provider-id", deliveryStatus, "000")).thenReturn(Optional.of(state));
+
+        var records = new ArrayList<LogRecord>();
+        Logger logger = Logger.getLogger(StandardMessageTracker.class.getName());
+        Level previousLevel = logger.getLevel();
+        var handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.setLevel(Level.ALL);
+        logger.addHandler(handler);
+        try {
+            tracker.createAndEnqueueDLR(0, "provider-id", "hash", "from", "to", "private-receipt", deliveryStatus, "000", null);
+            assertTrue(records.isEmpty());
+            tracker.createAndEnqueueDLR(0, "provider-id", "hash", "from", "to", "private-receipt", deliveryStatus, "000", null);
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+
+        assertEquals(1, records.size());
+        String text = records.getFirst().getMessage();
+        assertTrue(text.startsWith("receiveDlr|processed|deliveryStatus:" + deliveryStatus + "|providerMessageId:provider-id|serial:gateway-id|"));
+        assertFalse(text.contains("private-receipt"));
+        verify(outWorker, times(2)).enqueueToRouter(any());
     }
 
     @Test

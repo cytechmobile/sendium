@@ -7,7 +7,7 @@ import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.smpp.client.ProviderRequestMetrics;
 import gr.cytech.sendium.external.filter.FilterException;
 import gr.cytech.sendium.external.filter.FilterStatusCodes;
-import gr.cytech.sendium.util.MessageTrace;
+import gr.cytech.sendium.util.ApplicationLog;
 import jakarta.enterprise.context.Dependent;
 import jakarta.inject.Inject;
 
@@ -18,6 +18,8 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 /** Explicitly configured test destination. Never connects to a provider or transmits an SMS. */
 @Dependent
@@ -40,8 +42,9 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
         prependInstanceName(parameters);
         configuration.loadDefaultParams(parameters);
         configure();
-        logger.warn("simulatorWorker|enabled|worker:{}|outcome:{}|generateDlrs:{}|reason:noRealSmsDelivery",
-                MessageTrace.value(getFullName()), settings.outcome(), settings.generateDlrs());
+        ApplicationLog.write(logger.atWarn(), "enabledSimulatorWorker", ApplicationLog.Status.SUCCESS,
+                field("worker", getFullName()), field("outcome", settings.outcome()),
+                field("generateDlrs", settings.generateDlrs()), field("reason", "noRealSmsDelivery"));
     }
 
     private void configure() {
@@ -105,8 +108,8 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
         try {
             simulate(message, false, false).whenComplete((ignored, failure) -> {
                 if (failure != null) {
-                    logger.warn("simulatorHandoff|error|gatewayMsgId:{}|reason:trackingFailure",
-                            MessageTrace.value(message.serial), failure);
+                    ApplicationLog.write(logger.atWarn().setCause(failure), "simulatorHandoff", ApplicationLog.Status.ERROR,
+                            field("gatewayMsgId", message.serial), field("reason", "trackingFailure"));
                 }
             }).toCompletableFuture().join();
             return null;
@@ -161,11 +164,13 @@ public class SimulatorWorker extends AbstractOutWorker<StandardMessage> implemen
                 return;
             }
         } catch (RuntimeException failure) {
-            logger.warn("simulatorReceipt|error|sourceId:{}|reason:acceptedQueueUnavailable|failureType:{}",
-                    MessageTrace.value(message.serial), failure.getClass().getSimpleName());
+            ApplicationLog.write(logger.atWarn(), "simulatorReceipt", ApplicationLog.Status.ERROR,
+                    field("sourceId", message.serial), field("reason", "acceptedQueueUnavailable"),
+                    field("failureType", failure.getClass().getSimpleName()));
             return;
         }
-        logger.warn("simulatorReceipt|error|sourceId:{}|reason:acceptedQueueRejected", MessageTrace.value(message.serial));
+        ApplicationLog.write(logger.atWarn(), "simulatorReceipt", ApplicationLog.Status.ERROR,
+                field("sourceId", message.serial), field("reason", "acceptedQueueRejected"));
     }
 
     private record Settings(Outcome outcome, boolean generateDlrs) { }

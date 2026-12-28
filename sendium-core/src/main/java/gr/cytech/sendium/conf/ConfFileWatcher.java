@@ -1,5 +1,6 @@
 package gr.cytech.sendium.conf;
 
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.SensitiveLogSanitizer;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
@@ -26,6 +27,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
 
+import static gr.cytech.sendium.util.ApplicationLog.field;
 import static java.nio.file.StandardWatchEventKinds.ENTRY_CREATE;
 import static java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY;
 
@@ -46,19 +48,21 @@ public class ConfFileWatcher {
     void onStart(@Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) StartupEvent ev) {
         String pathStr = configHandler.get(CONFIG_PATH_KEY);
         if (pathStr == null) {
-            logger.warn("Watcher disabled: No config path defined for '{}'", CONFIG_PATH_KEY);
+            ApplicationLog.write(logger.atWarn(), "startConfigWatcher", ApplicationLog.Status.ERROR,
+                    field("reason", "missingPath"), field("key", CONFIG_PATH_KEY));
             return;
         }
 
         File file = new File(pathStr);
         ensureDirectoryExists(file);
 
-        logger.info("Loading initial configuration from: {}", file);
+        ApplicationLog.write(logger.atInfo(), "startConfigWatcher", ApplicationLog.Status.SUCCESS,
+                field("action", "loadInitialConfig"), field("path", file));
         reloadConfiguration(file);
 
         this.watcherThread = Thread.ofVirtual().name("smsg-config-watcher").start(() -> runWatcher(file));
 
-        logger.info("Started Virtual Thread watcher for: {}", file);
+        ApplicationLog.write(logger.atInfo(), "startConfigWatcher", ApplicationLog.Status.SUCCESS, field("path", file));
     }
 
     void onStop(@Observes ShutdownEvent ev) {
@@ -87,7 +91,8 @@ public class ConfFileWatcher {
                         try {
                             key = watcher.take();
                         } catch (InterruptedException e) {
-                            logger.info("Watcher thread interrupted, stopping.");
+                            ApplicationLog.write(logger.atInfo(), "stopConfigWatcher", ApplicationLog.Status.SUCCESS,
+                                    field("reason", "interrupted"));
                         }
 
                         if (key == null) {
@@ -110,12 +115,13 @@ public class ConfFileWatcher {
                         }
 
                         if (shouldReload) {
-                            logger.info("Configuration file changed. Reloading...");
+                            ApplicationLog.write(logger.atInfo(), "detectConfigFileChange", ApplicationLog.Status.SUCCESS);
                             reloadConfiguration(targetFile);
                         }
 
                         if (!key.reset()) {
-                            logger.warn("WatchKey invalid (Directory deleted?). Restarting watcher service...");
+                            ApplicationLog.write(logger.atWarn(), "watchConfig", ApplicationLog.Status.ERROR,
+                                    field("reason", "invalidWatchKey"), field("action", "restart"));
                             break;
                         }
                     }
@@ -124,7 +130,8 @@ public class ConfFileWatcher {
                 if (!running) {
                     return;
                 }
-                logger.error("Fatal error in Config File Watcher. Restarting in {} ms...", RESTART_DELAY_MS, e);
+                ApplicationLog.write(logger.atError().setCause(e), "watchConfig", ApplicationLog.Status.ERROR,
+                        field("action", "restart"), field("restartDelayMs", RESTART_DELAY_MS));
                 try {
                     Thread.sleep(RESTART_DELAY_MS);
                 } catch (InterruptedException ie) {
@@ -160,16 +167,15 @@ public class ConfFileWatcher {
             if (oldVal == null) {
                 configHandler.set(key, newVal);
                 configHandler.firePropertyChangeEvent(key, newVal, null);
-                logger.info("[CONFIG ADDED] {} = {}", key, maskSecret(key, newVal));
+                ApplicationLog.write(logger.atInfo(), "reloadConfigProperty", ApplicationLog.Status.SUCCESS,
+                        field("action", "add"), field("key", key), field("value", maskSecret(key, newVal)));
                 hasChanges = true;
             } else if (!newVal.equals(oldVal)) {
                 configHandler.set(key, newVal);
                 configHandler.firePropertyChangeEvent(key, newVal, oldVal);
-                logger.info(
-                        "[CONFIG CHANGED] {} : '{}' -> '{}'",
-                        key,
-                        maskSecret(key, oldVal),
-                        maskSecret(key, newVal));
+                ApplicationLog.write(logger.atInfo(), "reloadConfigProperty", ApplicationLog.Status.SUCCESS,
+                        field("action", "change"), field("key", key),
+                        field("oldValue", maskSecret(key, oldVal)), field("value", maskSecret(key, newVal)));
                 hasChanges = true;
             }
         }
@@ -179,14 +185,14 @@ public class ConfFileWatcher {
             if (!newFileProps.containsKey(key)) {
                 configHandler.remove(key);
                 configHandler.firePropertyChangeEvent(key, null,  entry.getValue());
-                logger.info(
-                        "[CONFIG REMOVED] {} (was '{}')", key, maskSecret(key, entry.getValue()));
+                ApplicationLog.write(logger.atInfo(), "reloadConfigProperty", ApplicationLog.Status.SUCCESS,
+                        field("action", "remove"), field("key", key), field("oldValue", maskSecret(key, entry.getValue())));
                 hasChanges = true;
             }
         }
 
         if (hasChanges) {
-            logger.info("Configuration reload completed successfully.");
+            ApplicationLog.write(logger.atInfo(), "reloadConfig", ApplicationLog.Status.SUCCESS);
         }
 
         this.lastKnownFileState = newFileProps;
@@ -210,7 +216,8 @@ public class ConfFileWatcher {
             }
             return map;
         } catch (IOException e) {
-            logger.error("Error reading config", e);
+            ApplicationLog.write(logger.atError().setCause(e), "reloadConfig", ApplicationLog.Status.ERROR,
+                    field("reason", "readFailed"));
             return null;
         }
     }

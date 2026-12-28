@@ -1,6 +1,6 @@
 package gr.cytech.sendium.core.worker;
 
-import gr.cytech.sendium.util.MessageTrace;
+import gr.cytech.sendium.util.ApplicationLog;
 import io.quarkus.arc.properties.IfBuildProperty;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -10,6 +10,8 @@ import org.eclipse.microprofile.health.HealthCheckResponseBuilder;
 import org.eclipse.microprofile.health.Readiness;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import static gr.cytech.sendium.util.ApplicationLog.field;
 
 @Readiness
 @ApplicationScoped
@@ -33,7 +35,8 @@ public class DlrStorageReadinessCheck implements HealthCheck {
         } catch (RuntimeException e) {
             // WHY: An unchecked escape would otherwise reach SmallRye, which replaces the whole payload with the raw
             // exception message and drops both the check name and the sanitized reason. Keep details in the log only.
-            logger.warn("dlrStorageReadiness|error|backend:{}|reason:unavailable", MessageTrace.value(backend), e);
+            ApplicationLog.write(logger.atWarn().setCause(e), "dlrStorageReadiness", ApplicationLog.Status.ERROR,
+                    field("backend", backend), field("reason", "unavailable"));
             return down(response);
         }
     }

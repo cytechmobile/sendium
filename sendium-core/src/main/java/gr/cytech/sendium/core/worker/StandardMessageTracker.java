@@ -29,21 +29,20 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
 
     @Override
     public void init() {
-        logger.info("StandardMessageTracker initialized");
+        ApplicationLog.write(logger.atInfo(), "initializeMessageTracker", ApplicationLog.Status.SUCCESS);
     }
 
     @Override
     public boolean stop() {
-        logger.info("StandardMessageTracker stopping");
+        ApplicationLog.write(logger.atInfo(), "stopMessageTracker", ApplicationLog.Status.SUCCESS);
         return true;
     }
 
     @Override
     public void configure(String key, String newValue, String oldValue) {
-        logger.debug("Configure: key={}, newValue={}, oldValue={}",
-                key,
-                SensitiveLogSanitizer.maskValue(key, newValue),
-                SensitiveLogSanitizer.maskValue(key, oldValue));
+        ApplicationLog.write(logger.atDebug(), "configureMessageTracker", ApplicationLog.Status.SUCCESS,
+                field("key", key), field("newValue", SensitiveLogSanitizer.maskValue(key, newValue)),
+                field("oldValue", SensitiveLogSanitizer.maskValue(key, oldValue)));
     }
 
     @Override
@@ -54,8 +53,9 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
         if (gatewayMessageId == null || gatewayMessageId.isBlank() ||
                 providerName == null || providerName.isBlank() ||
                 providerMessageId == null || providerMessageId.isBlank()) {
-            logger.warn("linkProviderMessage|error|reason:invalid_correlation_identifiers|gatewayMsgId:{}|providerMessageId:{}",
-                    MessageTrace.value(gatewayMessageId), MessageTrace.value(providerMessageId));
+            ApplicationLog.write(logger.atWarn(), "linkProviderMessage", ApplicationLog.Status.ERROR,
+                    field("reason", "invalid_correlation_identifiers"), field("gatewayMsgId", gatewayMessageId),
+                    field("providerMessageId", providerMessageId));
             return 0;
         }
         if (!outWorker.getWorkerResources().isDlrPersistenceEnabled()) {
@@ -70,8 +70,8 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
                 .recordProviderAcceptedAsync(state.get(), providerName, providerMessageId)
                 .whenComplete((ignored, failure) -> {
                     if (failure != null) {
-                        logger.error("linkProviderMessage|error|gatewayMsgId:{}|providerMessageId:{}",
-                                MessageTrace.value(gatewayMessageId), MessageTrace.value(providerMessageId), failure);
+                        ApplicationLog.write(logger.atError().setCause(failure), "linkProviderMessage", ApplicationLog.Status.ERROR,
+                                field("gatewayMsgId", gatewayMessageId), field("providerMessageId", providerMessageId));
                     } else if (MessageTrace.shouldLog(outWorker.getConfigurationProvider(), MessageTrace.EVENT_PROVIDER_LINKED)) {
                         ApplicationLog.write(logger.atInfo(), "linkProviderMessage", ApplicationLog.Status.SUCCESS,
                                 field("providerMessageId", providerMessageId), field("gatewayMsgId", gatewayMessageId));
@@ -133,8 +133,7 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
             }
             enqueueDlr(msgState, providerMessageId, body, state, errorCode);
         } else {
-            logger.warn("receiveDlr|unresolved|reason:unknown_or_expired_provider_message|providerMessageId:{}",
-                    MessageTrace.value(providerMessageId));
+            logUnresolvedReceipt(providerMessageId);
         }
     }
 
@@ -154,12 +153,16 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
                 .resolveDlrAsync(outWorker.getDlrProviderName(), providerMessageId, state, errorCode)
                 .thenAccept(resolved -> {
                     if (resolved.isEmpty()) {
-                        logger.warn("receiveDlr|unresolved|reason:unknown_or_expired_provider_message|providerMessageId:{}",
-                                MessageTrace.value(providerMessageId));
+                        logUnresolvedReceipt(providerMessageId);
                     } else if (resolved.get().getDeliveryChannel() == MessageState.DeliveryChannel.SMPP) {
                         enqueueDlr(resolved.get(), providerMessageId, body, state, errorCode);
                     }
                 });
+    }
+
+    private static void logUnresolvedReceipt(String providerMessageId) {
+        ApplicationLog.write(logger.atWarn(), "receiveDlr", MessageTrace.Status.UNRESOLVED,
+                field("reason", "unknown_or_expired_provider_message"), field("providerMessageId", providerMessageId));
     }
 
     @Override
@@ -171,7 +174,8 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
         recordSubmissionFailure(message, providerMessageId, body, state, errorCode, false)
                 .whenComplete((ignored, failure) -> {
                     if (failure != null) {
-                        logger.error("recordProviderRejection|error|gatewayMsgId:{}", MessageTrace.value(gatewayMessageId), failure);
+                        ApplicationLog.write(logger.atError().setCause(failure), "recordProviderRejection",
+                                ApplicationLog.Status.ERROR, field("gatewayMsgId", gatewayMessageId));
                     }
                 });
     }
@@ -241,8 +245,8 @@ public class StandardMessageTracker implements Tracker<StandardMessage> {
             outWorker.handleException(ie);
         }
         if (MessageTrace.shouldLog(outWorker.getConfigurationProvider(), MessageTrace.EVENT_DLR)) {
-            logger.info("receiveDlr|processed|deliveryStatus:{}|providerMessageId:{}|{}", dlrState,
-                    MessageTrace.value(providerMessageId), MessageTrace.identifiers(dlrMsg));
+            ApplicationLog.write(logger.atInfo(), "receiveDlr", MessageTrace.Status.PROCESSED,
+                    MessageTrace.fields(dlrMsg, field("deliveryStatus", dlrState), field("providerMessageId", providerMessageId)));
         }
     }
 

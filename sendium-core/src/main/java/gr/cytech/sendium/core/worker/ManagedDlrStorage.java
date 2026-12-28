@@ -1,6 +1,7 @@
 package gr.cytech.sendium.core.worker;
 
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.MessageTrace;
 import io.agroal.api.AgroalDataSource;
 import io.micrometer.core.instrument.Gauge;
@@ -31,12 +32,15 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
+import static gr.cytech.sendium.util.ApplicationLog.field;
+
 @Startup
 @ApplicationScoped
 @IfBuildProperty(name = "sendium.dlr.persistence.enabled", stringValue = "true", enableIfMissing = false)
 public class ManagedDlrStorage implements DlrStorage {
     private static final Logger logger = LoggerFactory.getLogger(ManagedDlrStorage.class);
     private static final String METRIC_NAME = "sendium.dlr.storage.operation";
+    private static final ApplicationLog.Outcome BACKEND_SELECTED = () -> "selected";
 
     @Inject
     @ConfigProperty(name = "quarkus.flyway.dlr.active", defaultValue = "false")
@@ -143,9 +147,10 @@ public class ManagedDlrStorage implements DlrStorage {
                     .tag("backend", "memory").register(meterRegistry);
             Gauge.builder("sendium.dlr.storage.capacity.maximum", memoryReservations, MemoryDlrReservations::maxCapacity)
                     .description("Maximum tracked DLR ingress submissions").tag("backend", "memory").register(meterRegistry);
-            logger.warn("dlrStorage|selected|backend:memory|durability:processLocal|replicas:singleProcessOnly" +
-                            "|maxTrackedSubmissions:{}|restart:receiptStateLost|recovery:acceptedReservationsFirst",
-                    memoryMaximum);
+            ApplicationLog.write(logger.atWarn(), "dlrStorage", BACKEND_SELECTED,
+                    field("backend", "memory"), field("durability", "processLocal"), field("replicas", "singleProcessOnly"),
+                    field("maxTrackedSubmissions", memoryMaximum), field("restart", "receiptStateLost"),
+                    field("recovery", "acceptedReservationsFirst"));
         }
     }
 
@@ -196,8 +201,8 @@ public class ManagedDlrStorage implements DlrStorage {
         }
         FileDlrStorage file = FileDlrStorage.open(directory, deliveryClaimDuration, fileFailedRetention,
                 Clock.systemUTC());
-        logger.info("dlrStorage|selected|backend:file|path:{}|failedRetention:{}",
-                MessageTrace.value(directory.toString()), fileFailedRetention);
+        ApplicationLog.write(logger.atInfo(), "dlrStorage", BACKEND_SELECTED,
+                field("backend", "file"), field("path", directory), field("failedRetention", fileFailedRetention));
         return file;
     }
 

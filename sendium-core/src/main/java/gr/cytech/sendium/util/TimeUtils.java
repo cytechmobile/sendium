@@ -11,6 +11,8 @@ import java.util.GregorianCalendar;
 import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
 
+import static gr.cytech.sendium.util.ApplicationLog.field;
+
 public class TimeUtils {
     public static final TimeZone UTC_TIMEZONE = TimeZone.getTimeZone("UTC");
     private static final Logger logger = LoggerFactory.getLogger(TimeUtils.class);
@@ -39,7 +41,8 @@ public class TimeUtils {
         try {
             timeUnit.sleep(period);
         } catch (Exception e) {
-            logger.warn("exception caught while sleeping for: {}{}", period, timeUnit);
+            ApplicationLog.write(logger.atWarn(), "sleep", ApplicationLog.Status.ERROR,
+                    field("period", period), field("timeUnit", timeUnit));
         }
     }
 

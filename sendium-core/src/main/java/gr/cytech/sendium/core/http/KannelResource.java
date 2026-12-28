@@ -247,8 +247,8 @@ public class KannelResource {
             }
             if (acceptedQueue != null) {
                 if (!acceptedQueue.enqueue(msg, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
-                    logger.warn("submitMessage|rejected|ingress:http|sourceId:{}|reason:acceptedQueueRejected",
-                            MessageTrace.value(msg.serial));
+                    ApplicationLog.write(logger.atWarn(), "submitMessage", MessageTrace.Status.REJECTED,
+                            field("ingress", "http"), field("sourceId", msg.serial), field("reason", "acceptedQueueRejected"));
                     return Response.status(Response.Status.SERVICE_UNAVAILABLE)
                             .entity("Temporal failure, try again later.").build();
                 }
@@ -266,12 +266,13 @@ public class KannelResource {
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            logger.error("submitMessage|error|ingress:http|reason:enqueue_interrupted", e);
+            ApplicationLog.write(logger.atError().setCause(e), "submitMessage", ApplicationLog.Status.ERROR,
+                    field("ingress", "http"), field("reason", "enqueue_interrupted"));
             return Response.status(Response.Status.SERVICE_UNAVAILABLE)
                     .entity("Temporal failure, try again later.")
                     .build();
         } catch (Exception e) {
-            logger.error("submitMessage|error|ingress:http", e);
+            ApplicationLog.write(logger.atError().setCause(e), "submitMessage", ApplicationLog.Status.ERROR, field("ingress", "http"));
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
                     .entity("Error processing SMS")
                     .build();
@@ -290,14 +291,16 @@ public class KannelResource {
         }
         CredentialFileWatcher.Credential cred = credentialFileWatcher.getValidCredentials().get(username);
         if (cred == null || cred.type() != CredentialFileWatcher.CredentialType.HTTP) {
-            logger.warn("No username found:{}", username);
+            ApplicationLog.write(logger.atWarn(), "authenticateKannel", ApplicationLog.Status.ERROR,
+                    field("reason", "unknownCredential"));
             throw new WebApplicationException(Response.status(Response.Status.UNAUTHORIZED)
                     .entity("Invalid credentials")
                     .build());
         }
 
         if (!password.equals(cred.password())) {
-            logger.warn("Invalid password for username:{}", username);
+            ApplicationLog.write(logger.atWarn(), "authenticateKannel", ApplicationLog.Status.ERROR,
+                    field("reason", "invalidPassword"));
             throw new WebApplicationException(Response.status(Response.Status.UNAUTHORIZED)
                     .entity("Invalid credentials")
                     .build());
@@ -316,7 +319,8 @@ public class KannelResource {
         try {
             return URLDecoder.decode(value, charsetName);
         } catch (UnsupportedEncodingException | IllegalArgumentException e) {
-            logger.warn("Unsupported charset provided: {}. Falling back to UTF-8.", charsetName);
+            ApplicationLog.write(logger.atWarn(), "decodeKannelText", ApplicationLog.Status.ERROR,
+                    field("charset", charsetName), field("fallbackCharset", StandardCharsets.UTF_8.name()));
             return URLDecoder.decode(value, StandardCharsets.UTF_8);
         }
     }

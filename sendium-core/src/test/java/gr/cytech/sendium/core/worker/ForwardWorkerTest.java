@@ -113,8 +113,7 @@ class ForwardWorkerTest {
             logger.setLevel(previousLevel);
         }
         assertThat(events).singleElement().satisfies(event -> {
-            assertThat(event.getMessage()).contains("invalidUri").doesNotContain("callback-secret", "receipt-body");
-            assertThat(event.getParameters()).containsExactly(receipt.serial);
+            assertThat(event.getMessage()).isEqualTo("forwardCallback|error|sourceId:" + receipt.serial + "|reason:invalidUri");
             assertThat(event.getThrown()).isNull();
         });
         verify(http, never()).send(any(HttpRequest.class), any());
