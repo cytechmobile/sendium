@@ -540,13 +540,14 @@ if [ -n "${SENDIUM_TEST_IMAGE-}" ]; then
     [ "$original_container_id" != "$recreated_container_id" ] || fail "forced regeneration did not recreate the container"
     assert_equals "$integration_database_password" "$recreated_database_password" "integration PostgreSQL password"
     assert_contains 'Recreating Sendium' "$test_root/integration-force.out"
+    worker_start_event='beginOutgoingWorkerStart|success|worker:smppclient.upstream'
     attempt=0
-    while ! grep -F 'Starting: (smppclient.upstream)' "$integration_dir/logs/smsg.log" >/dev/null 2>&1 && [ "$attempt" -lt 10 ]; do
+    while ! grep -F "$worker_start_event" "$integration_dir/logs/smsg.log" >/dev/null 2>&1 && [ "$attempt" -lt 10 ]; do
         attempt=$((attempt + 1))
         sleep 1
     done
-    assert_contains 'Starting: (smppclient.upstream)' "$integration_dir/logs/smsg.log"
-    assert_not_contains "Cannot start worker 'upstream': Missing '.type' property" "$integration_dir/logs/smsg.log"
+    assert_contains "$worker_start_event" "$integration_dir/logs/smsg.log"
+    assert_not_contains 'startOutgoingWorker|error|instance:upstream|reason:missingType' "$integration_dir/logs/smsg.log"
     recreated_api_key=$(sed -n "s/^SENDIUM_HTTP_API_KEY='\([^']*\)'$/\1/p" "$integration_dir/.sendium.env")
     native_status=$(curl -sS -o "$test_root/native-rotated.out" -w '%{http_code}' http://127.0.0.1:8080/api/v1/messages \
         -H "Authorization: Bearer $integration_http_api_key" -H 'Content-Type: application/json' \
