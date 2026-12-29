@@ -6,7 +6,6 @@ import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.http.KannelResource;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.queue.InMemoryQueueProvider;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.worker.ClientDlr;
 import gr.cytech.sendium.core.worker.ClientMo;
@@ -46,7 +45,7 @@ import static org.mockito.Mockito.when;
 class AcceptedOutboundPipelineTest {
     @RegisterExtension
     static final QuarkusExtensionTest APP = new QuarkusExtensionTest()
-            .withApplicationRoot(archive -> archive.addClasses(StandaloneOutboundPipeline.class,
+            .withApplicationRoot(archive -> archive.addClasses(StandaloneOutboundPipeline.class, StandaloneQueueProvider.class,
                     KannelResource.class,
                     Beans.class))
             .overrideConfigKey("quarkus.arc.exclude-dependency.core.group-id", "gr.cytech")
@@ -56,7 +55,7 @@ class AcceptedOutboundPipelineTest {
 
     @TestHTTPResource("/sendsms") URI endpoint;
     @Inject Beans beans;
-    @Inject InMemoryQueueProvider legacyQueues;
+    @Inject StandaloneQueueProvider queues;
 
     @Test
     void ingressReturnsServiceUnavailableWhenAcceptedEnqueueTimesOut() throws Exception {
@@ -68,7 +67,7 @@ class AcceptedOutboundPipelineTest {
             var first = client.send(request, HttpResponse.BodyHandlers.ofString());
             assertThat(first.statusCode()).isEqualTo(202);
             assertThat(client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(503);
-            assertThat(legacyQueues.getRouterQueue().isEmpty()).isTrue();
+            assertThat(queues.getRouterQueue().isEmpty()).isTrue();
 
             beans.paused = false;
             var dispatched = beans.workerQueue.dequeue(5_000);
@@ -175,12 +174,6 @@ class AcceptedOutboundPipelineTest {
             var workers = mock(OutgoingWorkerManager.class);
             when(workers.stop()).thenReturn(true);
             return workers;
-        }
-
-        @Produces
-        @Singleton
-        InMemoryQueueProvider legacyQueues() {
-            return new InMemoryQueueProvider();
         }
 
         @Produces

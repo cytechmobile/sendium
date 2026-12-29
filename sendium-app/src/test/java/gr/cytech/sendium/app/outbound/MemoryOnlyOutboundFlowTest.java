@@ -36,7 +36,7 @@ class MemoryOnlyOutboundFlowTest {
     private static QuarkusExtensionTest application() {
         var fixture = new MemoryOnlyProviderFixture();
         var app = new QuarkusExtensionTest()
-                .withApplicationRoot(archive -> archive.addClasses(StandaloneOutboundPipeline.class,
+                .withApplicationRoot(archive -> archive.addClasses(StandaloneOutboundPipeline.class, StandaloneQueueProvider.class,
                         MemoryOnlyProviderFixture.class, MemoryOnlyProviderFixture.Probe.class))
                 .overrideConfigKey("sendium.dlr.persistence.enabled", "false")
                 .overrideConfigKey("quarkus.datasource.dlr.active", "false")

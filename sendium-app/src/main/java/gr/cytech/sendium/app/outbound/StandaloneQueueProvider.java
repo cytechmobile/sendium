@@ -19,6 +19,7 @@ import org.eclipse.microprofile.config.Config;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
 
 @ApplicationScoped
 @Alternative
@@ -29,6 +30,16 @@ public class StandaloneQueueProvider extends InMemoryQueueProvider {
     @Inject @DataSource("outbound") InjectableInstance<AgroalDataSource> dataSources;
 
     private final ConcurrentHashMap<String, Queue<StandardMessage>> persistentWorkers = new ConcurrentHashMap<>();
+
+    static Queue<StandardMessage> createAcceptedQueue(Config config, InjectableInstance<AgroalDataSource> dataSources) {
+        return switch (config.getOptionalValue("sendium.message.accepted.backend", String.class).orElse("memory")) {
+            case "memory" -> new Queue<>(new LinkedBlockingQueue<>(
+                    positiveSetting(config, "sendium.message.accepted.capacity", 10000)));
+            case "file" -> FileQueue.accepted(fileDirectory(config));
+            case "postgresql" -> PostgresqlQueue.accepted(postgresqlDataSource(dataSources));
+            default -> throw new IllegalArgumentException("queueConfiguration|error|reason:unsupportedAcceptedBackend");
+        };
+    }
 
     @Override
     @SuppressWarnings("unchecked")
@@ -76,10 +87,23 @@ public class StandaloneQueueProvider extends InMemoryQueueProvider {
     }
 
     AgroalDataSource postgresqlDataSource() {
+        return postgresqlDataSource(dataSources);
+    }
+
+    private static AgroalDataSource postgresqlDataSource(InjectableInstance<AgroalDataSource> dataSources) {
         if (dataSources.isUnsatisfied() || !dataSources.getHandle().getBean().isActive()) {
             throw new IllegalStateException("queueConfiguration|error|reason:postgresqlDatasourceInactive");
         }
         return dataSources.get();
+    }
+
+    static int positiveSetting(Config config, String setting, int defaultValue) {
+        int value = config.getOptionalValue(setting, Integer.class).orElse(defaultValue);
+        if (value <= 0) {
+            throw new IllegalArgumentException(ApplicationLog.format("messageStorageConfiguration", ApplicationLog.Status.ERROR,
+                    ApplicationLog.field("reason", "nonPositiveValue"), ApplicationLog.field("setting", setting)));
+        }
+        return value;
     }
 
     static Path fileDirectory(Config config) {

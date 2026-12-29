@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
-abstract class JdbcQueue implements OutboundQueue<StandardMessage> {
+abstract class JdbcQueue implements MessageQueue<StandardMessage> {
     private static final long POLL_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
     final DataSource dataSource;
     final String table;

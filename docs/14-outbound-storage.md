@@ -83,7 +83,7 @@ using only memory and file backends needs no PostgreSQL connection.
 
 ## Processing and recovery
 
-The Accepted dispatcher and worker dequeue logic use the storage-neutral `OutboundQueue`
+The Accepted dispatcher and worker dequeue logic use the storage-neutral `MessageQueue`
 contract. It does not expose a Java `BlockingQueue`; embedded queue providers still use the
 existing `Queue` API. That API delegates to an in-memory implementation or a JDBC implementation;
 persistent queues do not use an in-memory backing queue. A successful timed enqueue transfers

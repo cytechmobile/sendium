@@ -14,11 +14,11 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.PriorityBlockingQueue;
 
-public class Queue<T extends StandardMessage> implements OutboundQueue<T> {
+public class Queue<T extends StandardMessage> implements MessageQueue<T> {
     public static final long DEFAULT_ENQUEUE_TIMEOUT_MILLIS = 5_000;
     private static final Logger logger = LoggerFactory.getLogger(Queue.class);
 
-    private OutboundQueue<T> queue;
+    private MessageQueue<T> queue;
 
     public Queue() {
         this(false);
@@ -32,7 +32,7 @@ public class Queue<T extends StandardMessage> implements OutboundQueue<T> {
         this(new InMemoryQueue<>(queue));
     }
 
-    Queue(OutboundQueue<T> queue) {
+    Queue(MessageQueue<T> queue) {
         this.queue = queue;
     }
 

@@ -2,7 +2,7 @@ package gr.cytech.sendium.routing;
 
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.queue.OutboundQueue;
+import gr.cytech.sendium.core.queue.MessageQueue;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.external.filter.FilterException;
 import gr.cytech.sendium.external.filter.FilterStatusCodes;
@@ -29,10 +29,10 @@ public final class StandardOutboundDispatch {
 
     public static int dispatchAcceptedBatch(Queue<StandardMessage> accepted, StandardRoutingManager routing,
                                               Counter rejectedHandoffs, int max) throws IOException {
-        return dispatchAcceptedBatch((OutboundQueue<StandardMessage>) accepted, routing, rejectedHandoffs, max);
+        return dispatchAcceptedBatch((MessageQueue<StandardMessage>) accepted, routing, rejectedHandoffs, max);
     }
 
-    public static int dispatchAcceptedBatch(OutboundQueue<StandardMessage> accepted, StandardRoutingManager routing,
+    public static int dispatchAcceptedBatch(MessageQueue<StandardMessage> accepted, StandardRoutingManager routing,
                                              Counter rejectedHandoffs, int max) throws IOException {
         if (max == 1) {
             StandardMessage message = accepted.poll();
@@ -51,7 +51,7 @@ public final class StandardOutboundDispatch {
         return routed;
     }
 
-    private static boolean routeAccepted(StandardMessage message, OutboundQueue<StandardMessage> accepted,
+    private static boolean routeAccepted(StandardMessage message, MessageQueue<StandardMessage> accepted,
                                           StandardRoutingManager routing, Counter rejectedHandoffs) throws IOException {
         RoutingLookupResult result;
         try {
@@ -88,7 +88,7 @@ public final class StandardOutboundDispatch {
         return true;
     }
 
-    private static void returnToAccepted(OutboundQueue<StandardMessage> accepted, StandardMessage message) {
+    private static void returnToAccepted(MessageQueue<StandardMessage> accepted, StandardMessage message) {
         try {
             if (!accepted.enqueue(message, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 ApplicationLog.write(logger.atWarn(), "outboundDispatch", ApplicationLog.Status.ERROR,

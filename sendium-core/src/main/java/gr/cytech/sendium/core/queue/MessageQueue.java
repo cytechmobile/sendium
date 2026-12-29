@@ -4,7 +4,7 @@ import gr.cytech.sendium.core.message.StandardMessage;
 
 import java.util.Collection;
 
-public interface OutboundQueue<T extends StandardMessage> {
+public interface MessageQueue<T extends StandardMessage> {
     boolean enqueue(T message, long timeoutMillis);
 
     T poll();

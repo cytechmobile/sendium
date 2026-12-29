@@ -2,7 +2,7 @@ package gr.cytech.sendium.routing;
 
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.queue.OutboundQueue;
+import gr.cytech.sendium.core.queue.MessageQueue;
 import gr.cytech.sendium.core.queue.Queue;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -89,8 +89,8 @@ class StandardOutboundDispatchTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void dispatchAcceptsAQueueThatOnlyImplementsTheOutboundContract() throws Exception {
-        var accepted = (OutboundQueue<StandardMessage>) mock(OutboundQueue.class);
+    void dispatchAcceptsAMessageQueueThatDoesNotExtendQueue() throws Exception {
+        var accepted = (MessageQueue<StandardMessage>) mock(MessageQueue.class);
         var routing = mock(StandardRoutingManager.class);
         var message = message("no route");
         when(accepted.poll()).thenReturn(message);

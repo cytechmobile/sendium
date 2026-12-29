@@ -6,7 +6,7 @@ import java.util.Collection;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 
-final class InMemoryQueue<T extends StandardMessage> implements OutboundQueue<T> {
+final class InMemoryQueue<T extends StandardMessage> implements MessageQueue<T> {
     private final BlockingQueue<T> backing;
 
     InMemoryQueue(BlockingQueue<T> backing) {
