@@ -1,7 +1,6 @@
 package gr.cytech.sendium.app.dlr;
 
 import gr.cytech.sendium.auth.CredentialFileWatcher;
-import gr.cytech.sendium.core.worker.DlrMessageStorage;
 import gr.cytech.sendium.core.worker.DlrService;
 import gr.cytech.sendium.core.worker.DlrStorage;
 import gr.cytech.sendium.core.worker.DlrStorageMetrics;
@@ -29,7 +28,7 @@ public final class DlrStartupSupport {
         return new QuarkusExtensionTest()
                 .withApplicationRoot(archive -> {
                     archive.addClasses(
-                        DlrMessageStorage.class, DlrStorage.class, ManagedDlrStorage.class,
+                        DlrStorage.class, ManagedDlrStorage.class,
                         DlrService.class, ProviderDlrProcessor.class, ForwardDlrService.class,
                         DlrStorageReadinessCheck.class, DlrStorageMetrics.class,
                          DlrStartupSupport.class);
