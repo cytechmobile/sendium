@@ -1,16 +1,16 @@
 package gr.cytech.sendium.core.queue;
 
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.util.ApplicationLog;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.concurrent.BlockingQueue;
+import java.util.Objects;
 
 abstract class PersistentQueue extends Queue<StandardMessage> {
     final JdbcQueue storage;
 
     PersistentQueue(JdbcQueue storage) {
+        super(storage);
         this.storage = storage;
     }
 
@@ -25,33 +25,13 @@ abstract class PersistentQueue extends Queue<StandardMessage> {
     }
 
     @Override
-    public boolean enqueue(StandardMessage message, long timeoutMillis) {
-        return storage.enqueue(message, timeoutMillis);
-    }
-
-    @Override
-    public StandardMessage poll() {
-        return storage.poll();
-    }
-
-    @Override
     public StandardMessage dequeue() throws InterruptedException {
         return storage.dequeue();
     }
 
     @Override
-    public StandardMessage dequeue(long timeoutMillis) throws InterruptedException {
-        return storage.dequeue(timeoutMillis);
-    }
-
-    @Override
     public boolean isEmpty() {
         return storage.isEmpty();
-    }
-
-    @Override
-    public int size() {
-        return storage.size();
     }
 
     @Override
@@ -65,8 +45,10 @@ abstract class PersistentQueue extends Queue<StandardMessage> {
     }
 
     @Override
-    public int drainTo(Collection<StandardMessage> destination, int max) {
-        return storage.drainTo(destination, max);
+    public int drainTo(Collection<StandardMessage> destination) {
+        Objects.requireNonNull(destination);
+        // WHY: The legacy unbounded overload has never removed persistent items.
+        return 0;
     }
 
     @Override
@@ -78,12 +60,6 @@ abstract class PersistentQueue extends Queue<StandardMessage> {
         storage.drainTo(messages, max);
         destination.addAll(messages);
         return messages.size();
-    }
-
-    @Override
-    public BlockingQueue<StandardMessage> getInternalQueue() {
-        throw new UnsupportedOperationException(ApplicationLog.format("inspectQueue", ApplicationLog.Status.ERROR,
-                ApplicationLog.field("reason", "noInMemoryBacking")));
     }
 
     @Override

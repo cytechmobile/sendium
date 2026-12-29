@@ -13,23 +13,26 @@ import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.PriorityBlockingQueue;
-import java.util.concurrent.TimeUnit;
 
 public class Queue<T extends StandardMessage> implements OutboundQueue<T> {
     public static final long DEFAULT_ENQUEUE_TIMEOUT_MILLIS = 5_000;
     private static final Logger logger = LoggerFactory.getLogger(Queue.class);
 
-    private BlockingQueue<T> queue;
+    private OutboundQueue<T> queue;
 
     public Queue() {
         this(false);
     }
 
     public Queue(boolean honourPris) {
-        this.queue = create(honourPris);
+        this.queue = new InMemoryQueue<>(create(honourPris));
     }
 
     public Queue(BlockingQueue<T> queue) {
+        this(new InMemoryQueue<>(queue));
+    }
+
+    Queue(OutboundQueue<T> queue) {
         this.queue = queue;
     }
 
@@ -40,27 +43,28 @@ public class Queue<T extends StandardMessage> implements OutboundQueue<T> {
     }
 
     public boolean setHonourPriorities(boolean honourPris) {
-        if (!(this.queue instanceof PriorityBlockingQueue) && !(this.queue instanceof LinkedBlockingQueue)) {
+        var backing = backingQueue();
+        if (!(backing instanceof PriorityBlockingQueue) && !(backing instanceof LinkedBlockingQueue)) {
             return false;
         }
-        boolean curr = this.queue instanceof PriorityBlockingQueue;
+        boolean curr = backing instanceof PriorityBlockingQueue;
         if (curr == honourPris) {
             return false;
         }
 
         BlockingQueue<T> newq = create(honourPris);
-        newq.addAll(this.queue);
-        this.queue = newq;
+        newq.addAll(backing);
+        this.queue = new InMemoryQueue<>(newq);
 
         return true;
     }
 
     public boolean isEmpty() {
-        return queue.isEmpty();
+        return backingQueue().isEmpty();
     }
 
     public boolean offer(T message) {
-        return queue.offer(message);
+        return backingQueue().offer(message);
     }
 
     @Override
@@ -75,26 +79,21 @@ public class Queue<T extends StandardMessage> implements OutboundQueue<T> {
         if (msg == null) {
             return;
         }
-        queue.put(msg);
+        backingQueue().put(msg);
     }
 
     @Override
     public boolean enqueue(T message, long timeoutMillis) {
-        try {
-            return queue.offer(message, timeoutMillis, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
+        return queue.enqueue(message, timeoutMillis);
     }
 
     public T dequeue() throws InterruptedException {
-        return queue.take();
+        return backingQueue().take();
     }
 
     @Override
     public T dequeue(long timeoutInMillis) throws InterruptedException {
-        return queue.poll(timeoutInMillis, TimeUnit.MILLISECONDS);
+        return queue.dequeue(timeoutInMillis);
     }
 
     @Override
@@ -103,11 +102,11 @@ public class Queue<T extends StandardMessage> implements OutboundQueue<T> {
     }
 
     public boolean addAll(Collection<T> col) {
-        return queue.addAll(col);
+        return backingQueue().addAll(col);
     }
 
     public int drainTo(Collection<T> col) {
-        return queue.drainTo(col);
+        return backingQueue().drainTo(col);
     }
 
     @Override
@@ -121,17 +120,25 @@ public class Queue<T extends StandardMessage> implements OutboundQueue<T> {
 
     public int drainTo(Queue<T> other, int max) {
         List<T> messages = new ArrayList<>();
-        queue.drainTo(messages, max);
+        backingQueue().drainTo(messages, max);
         other.addAll(messages);
         return messages.size();
     }
 
     public BlockingQueue<T> getInternalQueue() {
-        return queue;
+        return backingQueue();
+    }
+
+    private BlockingQueue<T> backingQueue() {
+        if (queue instanceof InMemoryQueue<T> memory) {
+            return memory.backing();
+        }
+        throw new UnsupportedOperationException(ApplicationLog.format("inspectQueue", ApplicationLog.Status.ERROR,
+                ApplicationLog.field("reason", "noInMemoryBacking")));
     }
 
     @Override
     public String toString() {
-        return queue.toString();
+        return backingQueue().toString();
     }
 }

@@ -79,4 +79,15 @@ class FileQueueContractTest {
         assertThat(sameStore.poll().serial).isEqualTo("first");
         assertThat(sameStore.poll().serial).isEqualTo("second");
     }
+
+    @Test
+    void legacyUnboundedCollectionDrainLeavesPersistentItemsInPlace() {
+        Queue<StandardMessage> queue = FileQueue.accepted(directory);
+        var message = new StandardMessage();
+        message.serial = "source";
+        queue.offer(message);
+
+        assertThat(queue.drainTo(new ArrayList<StandardMessage>())).isZero();
+        assertThat(queue.poll().serial).isEqualTo("source");
+    }
 }
