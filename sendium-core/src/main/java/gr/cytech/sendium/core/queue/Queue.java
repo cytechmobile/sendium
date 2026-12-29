@@ -15,7 +15,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
-public class Queue<T extends StandardMessage> {
+public class Queue<T extends StandardMessage> implements OutboundQueue<T> {
     public static final long DEFAULT_ENQUEUE_TIMEOUT_MILLIS = 5_000;
     private static final Logger logger = LoggerFactory.getLogger(Queue.class);
 
@@ -63,6 +63,7 @@ public class Queue<T extends StandardMessage> {
         return queue.offer(message);
     }
 
+    @Override
     public T poll() {
         return queue.poll();
     }
@@ -77,6 +78,7 @@ public class Queue<T extends StandardMessage> {
         queue.put(msg);
     }
 
+    @Override
     public boolean enqueue(T message, long timeoutMillis) {
         try {
             return queue.offer(message, timeoutMillis, TimeUnit.MILLISECONDS);
@@ -90,10 +92,12 @@ public class Queue<T extends StandardMessage> {
         return queue.take();
     }
 
+    @Override
     public T dequeue(long timeoutInMillis) throws InterruptedException {
         return queue.poll(timeoutInMillis, TimeUnit.MILLISECONDS);
     }
 
+    @Override
     public int size() {
         return queue.size();
     }
@@ -106,6 +110,7 @@ public class Queue<T extends StandardMessage> {
         return queue.drainTo(col);
     }
 
+    @Override
     public int drainTo(Collection<T> col, int max) {
         return queue.drainTo(col, max);
     }

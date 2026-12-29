@@ -3,6 +3,7 @@ package gr.cytech.sendium.app.outbound;
 import gr.cytech.sendium.conf.SendiumConfigurationHandler;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.FileQueue;
+import gr.cytech.sendium.core.queue.OutboundQueue;
 import gr.cytech.sendium.core.queue.PostgresqlQueue;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.routing.AbstractRoutingManager;
@@ -49,7 +50,7 @@ public class StandaloneOutboundPipeline implements HealthCheck {
     @Inject OutgoingWorkerManager workers;
     @Inject Config config;
     @Inject SendiumConfigurationHandler configuration;
-    @Inject @Named("accepted") Queue<StandardMessage> acceptedQueue;
+    @Inject @Named("accepted") OutboundQueue<StandardMessage> acceptedQueue;
     @Inject MeterRegistry metrics;
     private Counter rejectedHandoffs;
     private ScheduledExecutorService processors;

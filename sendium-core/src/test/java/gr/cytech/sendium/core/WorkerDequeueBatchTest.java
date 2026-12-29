@@ -41,7 +41,8 @@ class WorkerDequeueBatchTest {
         start("3", true);
         var thread = worker.new Worker(0);
 
-        assertThat(Stream.of(thread.nextMessage(), thread.nextMessage(), thread.nextMessage())).containsExactlyElementsOf(items.subList(0, 3));
+        assertThat(Stream.of(thread.nextMessage(queue), thread.nextMessage(queue), thread.nextMessage(queue)))
+                .containsExactlyElementsOf(items.subList(0, 3));
         verify(queue).drainTo(any(Collection.class), eq(3));
         assertThat(queue.size()).isEqualTo(2);
     }
@@ -51,7 +52,7 @@ class WorkerDequeueBatchTest {
         start("3", true);
         var thread = worker.new Worker(0);
 
-        assertThat(thread.nextMessage()).isSameAs(items.getFirst());
+        assertThat(thread.nextMessage(queue)).isSameAs(items.getFirst());
         thread.returnPrefetched();
 
         assertThat(Stream.generate(queue::poll).limit(5)).containsExactly(items.get(3), items.get(4), items.get(1), items.get(2), null);
@@ -61,7 +62,7 @@ class WorkerDequeueBatchTest {
     void embeddedWorkerKeepsSingleItemDequeue() throws Exception {
         start("3", false);
 
-        assertThat(worker.new Worker(0).nextMessage()).isSameAs(items.getFirst());
+        assertThat(worker.new Worker(0).nextMessage(queue)).isSameAs(items.getFirst());
         verify(queue, never()).drainTo(any(Collection.class), anyInt());
         assertThat(queue.size()).isEqualTo(4);
     }
@@ -71,7 +72,7 @@ class WorkerDequeueBatchTest {
     void invalidValueAtStartFallsBackToSingleItemDequeue(String configured) throws Exception {
         start(configured, true);
 
-        assertThat(worker.new Worker(0).nextMessage()).isSameAs(items.getFirst());
+        assertThat(worker.new Worker(0).nextMessage(queue)).isSameAs(items.getFirst());
         verify(queue, never()).drainTo(any(Collection.class), anyInt());
         assertThat(queue.size()).isEqualTo(4);
     }
@@ -98,12 +99,12 @@ class WorkerDequeueBatchTest {
         var listener = start("3", true);
 
         reload(listener, "500");
-        worker.new Worker(0).nextMessage();
+        worker.new Worker(0).nextMessage(queue);
         verify(queue).drainTo(any(Collection.class), eq(3));
 
         clearInvocations(queue);
         reload(listener, "2");
-        worker.new Worker(1).nextMessage();
+        worker.new Worker(1).nextMessage(queue);
         verify(queue).drainTo(any(Collection.class), eq(2));
     }
 
