@@ -53,7 +53,6 @@ class FileDlrFaultRecoveryIT {
         assertThat(result.exitCode()).as(result.output()).isZero();
     }
 
-    /** Runs inside the container; a non-zero exit or missing success line fails the case. */
     public static final class FaultProbe {
         public static void main(String[] args) throws Exception {
             Path data = Path.of("/data");

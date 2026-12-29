@@ -86,7 +86,6 @@ final class QueueMessageData {
         return restoreInto(new StandardMessage());
     }
 
-    /** Restores the base fields into a new message of the caller's known subtype. */
     <M extends StandardMessage> M restoreInto(M message) {
         message.from = text("from");
         message.to = text("to");

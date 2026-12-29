@@ -84,7 +84,6 @@ final class FileDlrTestSupport {
         return state;
     }
 
-    /** Accepts and terminally resolves a receipt at the clock's current time, leaving it pending delivery. */
     static MessageState pending(FileDlrStorage storage, MessageState state) {
         String providerId = UUID.randomUUID().toString();
         storage.recordProviderAccepted(state, "P", providerId);

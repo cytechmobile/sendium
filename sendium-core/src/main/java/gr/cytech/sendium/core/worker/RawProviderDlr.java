@@ -7,7 +7,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
-/** Parsed provider receipt before the original submission has been found. */
 public final class RawProviderDlr extends StandardMessage {
     private final Key providerKey;
 

@@ -11,7 +11,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-/** Explicit, versioned JSON format for standalone queue work. */
 final class QueueMessageCodec {
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 

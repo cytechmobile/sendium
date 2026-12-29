@@ -89,7 +89,7 @@ public final class CommentCheck {
 
         List<Comment> stagedComments = comments(newPath, git("show", staged + ":" + newPath));
         List<Comment> invalid = stagedComments.stream()
-                .filter(comment -> !hasReason(comment.text()) && !isException(newPath, comment))
+                .filter(comment -> comment.javadocStyle() || (!hasReason(comment.text()) && !isException(newPath, comment)))
                 .filter(comment -> hunks.stream().anyMatch(hunk -> hunk.after().touches(comment)))
                 .toList();
         if (invalid.isEmpty()) {
@@ -102,14 +102,17 @@ public final class CommentCheck {
         for (Comment comment : invalid) {
             Comment same = previous.stream()
                     .filter(candidate -> !matched.contains(candidate) && candidate.text().equals(comment.text()))
+                    .filter(candidate -> candidate.javadocStyle() == comment.javadocStyle())
                     .filter(candidate -> hunks.stream()
                             .anyMatch(hunk -> hunk.before().touches(candidate) && hunk.after().touches(comment)))
                     .findFirst().orElse(null);
             if (same != null) {
                 matched.add(same);
             } else {
-                System.err.printf("%s:%d: Remove this comment or add WHY: followed by a concrete explanation.%n",
-                        newPath, comment.start());
+                String diagnostic = comment.javadocStyle()
+                        ? "Remove this Javadoc-style comment or use // WHY: followed by a concrete explanation."
+                        : "Remove this comment or add WHY: followed by a concrete explanation.";
+                System.err.printf("%s:%d: %s%n", newPath, comment.start(), diagnostic);
                 failures++;
             }
         }
@@ -145,12 +148,13 @@ public final class CommentCheck {
         while (node != null) {
             boolean block = node.getType() == TokenTypes.BLOCK_COMMENT_BEGIN;
             boolean line = node.getType() == TokenTypes.SINGLE_LINE_COMMENT;
-            boolean markdownJavadoc = line && lines.get(node.getLineNo() - 1).stripLeading().startsWith("///");
-            if ((line || block) && !markdownJavadoc && !(block && JavadocUtil.isJavadocComment(node))) {
+            if (line || block) {
                 int start = node.getLineNo();
                 int end = block ? node.getLastChild().getLineNo() : start;
                 String text = node.getFirstChild().getText().strip();
-                result.add(new Comment(start, end, text));
+                boolean javadocStyle = line ? lines.get(start - 1).startsWith("///", node.getColumnNo())
+                        : JavadocUtil.isJavadocComment(node);
+                result.add(new Comment(start, end, text, javadocStyle));
             }
             if (node.getFirstChild() != null) {
                 node = node.getFirstChild();
@@ -189,7 +193,7 @@ public final class CommentCheck {
         return output;
     }
 
-    private record Comment(int start, int end, String text) {
+    private record Comment(int start, int end, String text, boolean javadocStyle) {
     }
 
     record Change(String status, String oldPath, String newPath) {

@@ -533,7 +533,6 @@ final class FileDlrStorage implements DlrStorageBackend {
         return read("read DLR state", c -> stateIn(c, gatewayId));
     }
 
-    /** Current gateway owner of a provider correlation. */
     synchronized Optional<String> correlationOwner(String providerName, String providerMessageId) {
         return read("read provider correlation", c -> {
             try (PreparedStatement statement = c.prepareStatement(CORRELATION_OWNER_SQL)) {
