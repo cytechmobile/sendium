@@ -15,7 +15,7 @@ These instructions apply to all work in this repository.
 
 ## Code Comments
 
-- Default to no implementation comments. Start necessary ones with `WHY:` and state the business decision, compatibility constraint, or invariant the code cannot express. Use standard Javadoc for necessary caller contracts. Keep required license headers and tool directives in their prescribed formats.
+- Default to no implementation comments. Use `// WHY:` when a business decision, compatibility constraint, or invariant cannot be expressed in code. Do not add or rewrite `/** ... */` or `///` Javadoc comments. Existing Javadoc can remain when editing nearby code. Keep required license headers and tool directives in their prescribed formats.
 - Run the staged comment check from the repository root using the Maven Wrapper for your shell.
   - macOS, Linux, or Git Bash — `./mvnw -q -N -Plocal-comment-check exec:exec`
   - Windows PowerShell or Command Prompt — `.\mvnw.cmd -q -N -Plocal-comment-check exec:exec`
