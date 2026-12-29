@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.1.0](https://github.com/cytechmobile/sendium/compare/v1.0.0...v1.1.0) (2026-12-29)
+
+
+### Features
+
+* batch PostgreSQL worker queue writes ([3a2d35f](https://github.com/cytechmobile/sendium/commit/3a2d35fe9bdbbc5b967b4272b28c95aa6b0fa5e7))
+* batch receipt correlator dequeues across two threads ([a668875](https://github.com/cytechmobile/sendium/commit/a668875776b780c08683beafc693d42d1825358b))
+
+
+### Bug Fixes
+
+* batch and retry PostgreSQL provider correlation writes ([a5a72fd](https://github.com/cytechmobile/sendium/commit/a5a72fd9fc03c6874ffc78c57ffae3c3389c0ba1))
+* limit PostgreSQL queue dequeues to the requested rows ([404ce51](https://github.com/cytechmobile/sendium/commit/404ce51d98190d06f49beefa84af05f7c6e2ca63))
+* make receipt correlator tuning opt-in ([11b0f62](https://github.com/cytechmobile/sendium/commit/11b0f6219fdd617304052c5f11b65b88a4702366))
+* offload PostgreSQL provider correlation writes ([34ff888](https://github.com/cytechmobile/sendium/commit/34ff888b48a11e869c5b20e8a28f58a9bbf40510))
+
+
+### Documentation
+
+* clarify test cleanup expectations ([057e6f1](https://github.com/cytechmobile/sendium/commit/057e6f1e8ad0c272f79e019decda7b5ee2e356ce))
+
 ## [1.0.0](https://github.com/cytechmobile/sendium/compare/v0.13.0...v1.0.0) (2026-12-21)
 
 
