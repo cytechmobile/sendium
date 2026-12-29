@@ -1,6 +1,5 @@
 package gr.cytech.sendium.core.worker;
 
-/** Rejection by the managed DLR capacity or admission policy. */
 public class DlrAdmissionException extends DlrStorageException {
     private final Reason reason;
 

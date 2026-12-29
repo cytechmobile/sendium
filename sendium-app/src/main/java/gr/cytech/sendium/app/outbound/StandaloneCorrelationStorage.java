@@ -11,7 +11,6 @@ import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Singleton;
 import org.eclipse.microprofile.config.Config;
 
-/** Selects correlation storage independently of standalone queue backends. */
 @ApplicationScoped
 class StandaloneCorrelationStorage {
     @Produces

@@ -30,7 +30,6 @@ public final class FileDlrRestartSupport {
     public record Result(int exitCode, String output) {
     }
 
-    /** Copies compiled classes and adapter libraries into a fresh directory for a read-only container mount. */
     public static Path stageClasspath(Path staging) throws IOException {
         Files.createDirectories(staging);
         int index = 0;
@@ -65,7 +64,6 @@ public final class FileDlrRestartSupport {
         return entries;
     }
 
-    /** Runs a main class in a disposable container; options can add users, volumes and tmpfs mounts. */
     public static Result runJava(Path staging, List<String> dockerOptions, String mainClass, String... args)
             throws IOException, InterruptedException {
         List<String> command = new ArrayList<>(List.of("docker", "run", "--rm",
