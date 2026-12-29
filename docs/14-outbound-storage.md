@@ -85,8 +85,10 @@ using only memory and file backends needs no PostgreSQL connection.
 
 The Accepted dispatcher and worker dequeue logic use the storage-neutral `OutboundQueue`
 contract. It does not expose a Java `BlockingQueue`; embedded queue providers still use the
-existing `Queue` API. A successful timed enqueue transfers ownership to the queue. Whether the
-item is already durable depends on the backend and whether it buffers writes.
+existing `Queue` API. The SQLite and PostgreSQL queue classes delegate database operations to a
+JDBC implementation and still support callers using the existing `Queue` API. A successful timed
+enqueue transfers ownership to the queue. Whether the item is already durable depends on the
+backend and whether it buffers writes.
 
 - Each accepted SMPP part has its own gateway message ID and keeps its wire headers.
 - `sendium.message.accepted.capacity` bounds the memory Accepted queue (default `10000`).

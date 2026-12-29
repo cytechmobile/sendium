@@ -36,7 +36,7 @@ class FileQueueContractTest {
         var sms = new StandardMessage();
         sms.serial = "blocked";
 
-        try (var connection = queue.dataSource.getConnection()) {
+        try (var connection = queue.storage.dataSource.getConnection()) {
             connection.setAutoCommit(false);
             assertThat(queue.enqueue(sms, 50)).isFalse();
             connection.rollback();
@@ -62,5 +62,21 @@ class FileQueueContractTest {
         assertThat(worker.drainTo(batch, 2)).isEqualTo(2);
         assertThat(batch).extracting(item -> item.serial).containsExactly("high", "low");
         assertThat(worker.poll()).isNull();
+    }
+
+    @Test
+    void transferBetweenTwoHandlesToTheSameFileLeavesTheQueueUnchanged() {
+        Queue<StandardMessage> source = FileQueue.accepted(directory);
+        Queue<StandardMessage> sameStore = FileQueue.accepted(directory);
+        var first = new StandardMessage();
+        first.serial = "first";
+        var second = new StandardMessage();
+        second.serial = "second";
+        source.offer(first);
+        source.offer(second);
+
+        assertThat(source.drainTo(sameStore, 1)).isZero();
+        assertThat(sameStore.poll().serial).isEqualTo("first");
+        assertThat(sameStore.poll().serial).isEqualTo("second");
     }
 }
