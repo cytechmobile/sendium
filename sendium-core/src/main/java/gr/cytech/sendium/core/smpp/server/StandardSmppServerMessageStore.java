@@ -1,8 +1,8 @@
 package gr.cytech.sendium.core.smpp.server;
 
+import gr.cytech.sendium.core.dlr.DlrService;
+import gr.cytech.sendium.core.dlr.MessageState;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.worker.DlrService;
-import gr.cytech.sendium.core.worker.MessageState;
 import gr.cytech.sendium.util.ApplicationLog;
 import gr.cytech.sendium.util.SensitiveLogSanitizer;
 import jakarta.inject.Inject;

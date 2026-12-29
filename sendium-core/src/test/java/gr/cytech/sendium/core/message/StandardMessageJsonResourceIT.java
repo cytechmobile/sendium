@@ -1,6 +1,6 @@
 package gr.cytech.sendium.core.message;
 
-import gr.cytech.sendium.core.worker.PostgresqlDlrQuarkusTestResource;
+import gr.cytech.sendium.core.dlr.PostgresqlDlrQuarkusTestResource;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;

@@ -18,7 +18,7 @@ import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.queue.QueueProvider;
 import gr.cytech.sendium.core.worker.ClientDlr;
 import gr.cytech.sendium.core.worker.ClientMo;
-import gr.cytech.sendium.core.worker.DlrStorageException;
+import gr.cytech.sendium.core.dlr.DlrStorageException;
 import gr.cytech.sendium.core.worker.ForwardMoService;
 import gr.cytech.sendium.core.worker.MemoryProviderCorrelationMap;
 import gr.cytech.sendium.core.worker.PostgresqlProviderCorrelationMap;

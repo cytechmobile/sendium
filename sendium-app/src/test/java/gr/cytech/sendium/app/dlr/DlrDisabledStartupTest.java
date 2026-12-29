@@ -1,11 +1,11 @@
 package gr.cytech.sendium.app.dlr;
 
-import gr.cytech.sendium.core.worker.DlrService;
-import gr.cytech.sendium.core.worker.DlrStorage;
-import gr.cytech.sendium.core.worker.DlrStorageMetrics;
-import gr.cytech.sendium.core.worker.DlrStorageReadinessCheck;
-import gr.cytech.sendium.core.worker.ForwardDlrService;
-import gr.cytech.sendium.core.worker.ProviderDlrProcessor;
+import gr.cytech.sendium.core.dlr.DlrService;
+import gr.cytech.sendium.core.dlr.DlrStorage;
+import gr.cytech.sendium.core.dlr.DlrStorageMetrics;
+import gr.cytech.sendium.core.dlr.DlrStorageReadinessCheck;
+import gr.cytech.sendium.core.dlr.ForwardDlrService;
+import gr.cytech.sendium.core.dlr.ProviderDlrProcessor;
 import io.agroal.api.AgroalDataSource;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.agroal.DataSource;

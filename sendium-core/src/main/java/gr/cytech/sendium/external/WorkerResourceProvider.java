@@ -1,10 +1,10 @@
 package gr.cytech.sendium.external;
 
 import gr.cytech.sendium.auth.CredentialFileWatcher;
+import gr.cytech.sendium.core.dlr.DlrService;
 import gr.cytech.sendium.core.queue.InMemoryQueueProvider;
 import gr.cytech.sendium.core.queue.QueueProvider;
 import gr.cytech.sendium.core.smpp.client.SmppClientHolder;
-import gr.cytech.sendium.core.worker.DlrService;
 import gr.cytech.sendium.core.worker.ForwardMoService;
 import gr.cytech.sendium.util.ApplicationLog;
 import io.quarkus.arc.DefaultBean;
