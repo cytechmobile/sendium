@@ -14,7 +14,7 @@
 
 ### Logging
 
-* **First-party application logs** use a consistent text format for operations, outcomes, and named fields. Update parsers that match older message text. JSON output is not included in this release ([#482](https://github.com/cytechmobile/sendium/pull/482)).
+* **First-party application logs** use a consistent text format for operations, outcomes, and named fields. Update parsers that match older message text ([#482](https://github.com/cytechmobile/sendium/pull/482)).
 
 ## [1.0.0](https://github.com/cytechmobile/sendium/compare/v0.13.0...v1.0.0) (2026-12-21)
 
