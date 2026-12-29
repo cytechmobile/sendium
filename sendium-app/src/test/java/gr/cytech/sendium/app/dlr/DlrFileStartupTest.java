@@ -1,7 +1,7 @@
 package gr.cytech.sendium.app.dlr;
 
-import gr.cytech.sendium.core.worker.DlrStorage;
-import gr.cytech.sendium.core.worker.MessageState;
+import gr.cytech.sendium.core.dlr.DlrStorage;
+import gr.cytech.sendium.core.dlr.MessageState;
 import io.agroal.api.AgroalDataSource;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;

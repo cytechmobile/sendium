@@ -3,7 +3,7 @@ package gr.cytech.sendium.core.http;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
-import gr.cytech.sendium.core.worker.PostgresqlDlrQuarkusTestResource;
+import gr.cytech.sendium.core.dlr.PostgresqlDlrQuarkusTestResource;
 import gr.cytech.sendium.routing.OutgoingWorkerManager;
 import gr.cytech.sendium.routing.StandardOutgoingWorkerHandler;
 import io.quarkus.test.common.QuarkusTestResource;

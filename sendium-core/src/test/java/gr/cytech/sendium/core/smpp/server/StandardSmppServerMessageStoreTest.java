@@ -2,8 +2,8 @@ package gr.cytech.sendium.core.smpp.server;
 
 import com.cloudhopper.smpp.pdu.SubmitSm;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.worker.DlrService;
-import gr.cytech.sendium.core.worker.MessageState;
+import gr.cytech.sendium.core.dlr.DlrService;
+import gr.cytech.sendium.core.dlr.MessageState;
 import gr.cytech.sendium.external.WorkerResourceProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

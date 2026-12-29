@@ -31,6 +31,26 @@ The `sendium.dlr.persistence.enabled` build-time property controls this boundary
 
 Message paths degrade rather than fail when the subsystem is absent. HTTP and downstream SMPP submissions are accepted and routed without gateway DLR state, undelivered downstream receipts fall back to the worker's in-memory retry, and provider receipts are not correlated, so Sendium emits no delivery receipts of its own. An application that embeds `sendium-core` without this subsystem is expected to supply its own `Tracker` and message store if it needs delivery receipts.
 
+### Java package migration
+
+The legacy subsystem lives in `gr.cytech.sendium.core.dlr`. Use `DlrService` or `DlrStorage` as
+the entry point; `ManagedDlrStorage` selects the backend. The backend contract stays internal to
+that package, and the subsystem does not depend on HTTP or SMPP handlers.
+
+The following public types moved from `gr.cytech.sendium.core.worker` to
+`gr.cytech.sendium.core.dlr`. Update imports or fully qualified names, including those of nested
+types, and recompile embedding code that uses them.
+
+| Area | Moved types |
+|---|---|
+| Storage and state | `DlrStorage`, `ManagedDlrStorage`, `PostgresqlDlrStorage`, `MessageState` |
+| Provider and receipt processing | `DlrService`, `ProviderDlrProcessor`, `ProviderDlrEvent`, `ForwardDlrService` |
+| Admission and capacity | `OutboundDlrPolicy`, `MemoryDlrReservations`, `DlrAdmissionException`, `DlrStorageException` |
+| Operational checks | `DlrStorageMetrics`, `DlrStorageReadinessCheck` |
+
+Existing SQLite and PostgreSQL stores need no migration. The standalone Accepted flow's
+correlation maps and worker types remain in their existing packages.
+
 ## Storage Model
 
 The SQL rows below describe the durable backends. The memory backend uses bounded process-local ownership and requires the host to reserve and associate source capacity before handing off provider results.

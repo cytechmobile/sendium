@@ -1,13 +1,13 @@
 package gr.cytech.sendium.app.dlr;
 
 import gr.cytech.sendium.auth.CredentialFileWatcher;
-import gr.cytech.sendium.core.worker.DlrService;
-import gr.cytech.sendium.core.worker.DlrStorage;
-import gr.cytech.sendium.core.worker.DlrStorageMetrics;
-import gr.cytech.sendium.core.worker.DlrStorageReadinessCheck;
-import gr.cytech.sendium.core.worker.ForwardDlrService;
-import gr.cytech.sendium.core.worker.ManagedDlrStorage;
-import gr.cytech.sendium.core.worker.ProviderDlrProcessor;
+import gr.cytech.sendium.core.dlr.DlrService;
+import gr.cytech.sendium.core.dlr.DlrStorage;
+import gr.cytech.sendium.core.dlr.DlrStorageMetrics;
+import gr.cytech.sendium.core.dlr.DlrStorageReadinessCheck;
+import gr.cytech.sendium.core.dlr.ForwardDlrService;
+import gr.cytech.sendium.core.dlr.ManagedDlrStorage;
+import gr.cytech.sendium.core.dlr.ProviderDlrProcessor;
 import io.quarkus.arc.DefaultBean;
 import io.quarkus.test.QuarkusExtensionTest;
 import jakarta.enterprise.inject.Produces;

@@ -1,7 +1,7 @@
 package gr.cytech.sendium.app.outbound;
 
 import gr.cytech.sendium.core.smpp.client.SmppClientWorker;
-import gr.cytech.sendium.core.worker.ManagedDlrStorage;
+import gr.cytech.sendium.core.dlr.ManagedDlrStorage;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap;
 import gr.cytech.sendium.routing.OutgoingWorkerManager;
 import io.quarkus.test.QuarkusExtensionTest;

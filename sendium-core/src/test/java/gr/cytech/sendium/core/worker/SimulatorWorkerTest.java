@@ -1,6 +1,9 @@
 package gr.cytech.sendium.core.worker;
 
 import gr.cytech.sendium.conf.SendiumConfigurationProvider;
+import gr.cytech.sendium.core.dlr.DlrService;
+import gr.cytech.sendium.core.dlr.FileDlrHandoffFixture;
+import gr.cytech.sendium.core.dlr.MessageState;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
@@ -179,7 +182,8 @@ class SimulatorWorkerTest {
 
     @Test
     void standardTrackerPersistsHttpAndQueuesSmppReceipts(@TempDir Path root) throws Exception {
-        try (var storage = FileDlrStorage.open(root)) {
+        try (var fixture = FileDlrHandoffFixture.open(root)) {
+            var storage = fixture.storage();
             var service = mock(DlrService.class);
             when(service.recordProviderAcceptedAsync(any(), anyString(), anyString())).thenAnswer(call -> {
                 storage.recordProviderAccepted(call.getArgument(0), call.getArgument(1), call.getArgument(2));
