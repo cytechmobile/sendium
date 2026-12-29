@@ -73,6 +73,7 @@ Before merging a Release Please PR, the agent performing the merge must verify t
 
 ## Commits
 
+- Fold small corrections into your own commit before pushing. Once a PR is published, prefer squash merging cohesive changes. Rewrite the PR branch only when it materially helps review or a maintainer requests it. Preserve required DCO trailers and signatures.
 - Every commit must include a Developer Certificate of Origin `Signed-off-by:` trailer. Create commits with `git commit -s` and use the contributor's configured name and email.
 - Cryptographic signing does not replace the DCO trailer. When a cryptographic signature is required, use both options: `git commit -S -s`.
 - Before pushing, verify the commit message contains the expected `Signed-off-by:` trailer.
