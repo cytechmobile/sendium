@@ -41,7 +41,15 @@ These instructions apply to all work in this repository.
 - Write application release notes around delivered capabilities and meaningful user or operator impact, not individual implementation tasks. Use one entry per cohesive application feature, consolidating its implementation steps, supporting documentation, and fixes made before its first release. Preserve distinct fixes to previously released behavior, breaking changes, and migration instructions.
 - Include standalone documentation release notes only when they communicate a significant change for application users or operators; routine CI and benchmark documentation belongs with its tooling change.
 - Before merging, review all commit messages that will land on `main`, including their bodies. Release Please can interpret additional conventional-commit messages in a body as separate changelog entries. Prefer a squash merge with one capability-level summary for a cohesive feature, and preserve the required DCO trailer.
-- Before a release, review the generated changelog and consolidate redundant entries. Keep `CHANGELOG.md` and the release PR description consistent. Release Please may regenerate both, so verify the curated entries after its final run; do not assume a manual PR-description edit is persistent.
+
+### Release-note verification
+
+Before merging a Release Please PR, the agent performing the merge must verify the generated notes against the exact release candidate and the diff from the previous release tag.
+
+- Check stated defaults, limits, and opt-in behavior against the candidate's code, configuration, or tests. Label benchmark settings and results as such.
+- Combine changes and pre-release corrections into one entry that describes the behavior users will get. Preserve distinct fixes to previously released behavior.
+- Check merged PRs for operator-visible changes omitted by the generator. Add meaningful omissions without changing commit types to force inclusion.
+- Correct `CHANGELOG.md` and the release PR description directly and keep their release notes consistent. Release Please can regenerate both, so recheck them after its final run. Do not merge if a material claim cannot be verified.
 
 ## Scope Ownership and Downstream Consumers
 
@@ -65,6 +73,7 @@ These instructions apply to all work in this repository.
 
 ## Commits
 
+- Fold small corrections into your own commit before pushing. Once a PR is published, prefer squash merging cohesive changes. Rewrite the PR branch only when it materially helps review or a maintainer requests it. Preserve required DCO trailers and signatures.
 - Every commit must include a Developer Certificate of Origin `Signed-off-by:` trailer. Create commits with `git commit -s` and use the contributor's configured name and email.
 - Cryptographic signing does not replace the DCO trailer. When a cryptographic signature is required, use both options: `git commit -S -s`.
 - Before pushing, verify the commit message contains the expected `Signed-off-by:` trailer.
