@@ -1463,11 +1463,24 @@ public class SmppServerWorker<M extends StandardMessage> extends AbstractOutWork
         }
     }
 
+    private M assembleParts(List<M> parts) {
+        if (parts.isEmpty()) {
+            throw new IllegalArgumentException("Assembly requires received parts");
+        }
+        M message = parts.getFirst();
+        String body = parts.stream().map(part -> part.body).collect(Collectors.joining(""));
+        var sourceIds = parts.stream().map(part -> part.serial).collect(Collectors.toCollection(ArrayList::new));
+        message.binheader = null;
+        message.body = body;
+        message.reassembledParts = sourceIds;
+        return message;
+    }
+
     public class CcatMessagePartsEventsListener implements MessagePartsEventsListener<M> {
         @Override
         public void onMessagePartsHandlingEvent(MessagePartsHandler.MessagePartsEventType type, List<M> parts) {
             if (type == MessagePartsHandler.MessagePartsEventType.COMPLETE) {
-                M message = MultipartMessageAssembly.assemble(parts);
+                M message = assembleParts(parts);
                 InEvent<M> event = new InEvent<>(message, null, message.onetwork, new Timestamp(message.ctstamp));
                 reEnqueueIn(List.of(event));
             } else {
