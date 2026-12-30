@@ -2,6 +2,7 @@ package gr.cytech.sendium.routing;
 
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.queue.MessageQueue;
 import gr.cytech.sendium.core.queue.Queue;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -84,6 +85,20 @@ class StandardOutboundDispatchTest {
         assertThat(StandardOutboundDispatch.dispatchAccepted(accepted, routing, rejected)).isFalse();
         assertThat(accepted.poll()).isSameAs(message);
         assertThat(rejected.count()).isZero();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void dispatchAcceptsAMessageQueueThatDoesNotExtendQueue() throws Exception {
+        var accepted = (MessageQueue<StandardMessage>) mock(MessageQueue.class);
+        var routing = mock(StandardRoutingManager.class);
+        var message = message("no route");
+        when(accepted.poll()).thenReturn(message);
+        when(accepted.enqueue(message, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)).thenReturn(true);
+        when(routing.lookupForLifecycle(message)).thenReturn(RoutingLookupResult.EMPTY_RESULT);
+
+        assertThat(StandardOutboundDispatch.dispatchAcceptedBatch(accepted, routing, metrics.counter("rejected"), 1)).isZero();
+        verify(accepted).enqueue(message, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS);
     }
 
     @ParameterizedTest

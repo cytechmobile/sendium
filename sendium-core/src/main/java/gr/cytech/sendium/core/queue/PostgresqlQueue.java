@@ -17,7 +17,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
-public final class PostgresqlQueue extends JdbcQueue implements AutoCloseable {
+public final class PostgresqlQueue extends PersistentQueue implements AutoCloseable {
     private static final Logger logger = LoggerFactory.getLogger(PostgresqlQueue.class);
     private static final String SCHEMA = "sendium_outbound.";
     private static final String ACCEPTED = "accepted_queue";
@@ -25,21 +25,21 @@ public final class PostgresqlQueue extends JdbcQueue implements AutoCloseable {
     private static final Pattern WORKER_TABLE_PREFIX = Pattern.compile("[a-z_][a-z0-9_]{0,56}");
     private BatchWriter batchWriter;
 
-    private PostgresqlQueue(DataSource dataSource, String table, boolean priorities) {
-        super(dataSource, SCHEMA + table, priorities, dataSource, "?::jsonb");
+    private PostgresqlQueue(PostgresqlStorage storage) {
+        super(storage);
     }
 
     public static PostgresqlQueue accepted(DataSource dataSource) {
-        return new PostgresqlQueue(dataSource, ACCEPTED, false);
+        return new PostgresqlQueue(new PostgresqlStorage(dataSource, ACCEPTED, false));
     }
 
     public static PostgresqlQueue worker(DataSource dataSource, String instance, boolean priorities) {
         if (!WORKER_TABLE_PREFIX.matcher(instance).matches() || "accepted".equals(instance)) {
             throw new IllegalArgumentException("queueConfiguration|error|reason:invalidWorkerTableName");
         }
-        var queue = new PostgresqlQueue(dataSource, instance + "_queue", priorities);
-        queue.prepareWorkerTable();
-        return queue;
+        var storage = new PostgresqlStorage(dataSource, instance + "_queue", priorities);
+        storage.prepareWorkerTable();
+        return new PostgresqlQueue(storage);
     }
 
     public static PostgresqlQueue worker(DataSource dataSource, String instance, boolean priorities,
@@ -62,42 +62,48 @@ public final class PostgresqlQueue extends JdbcQueue implements AutoCloseable {
         }
     }
 
-    @Override
-    String dequeueSql(String order) {
-        // WHY: Re-scanning a locking subquery can select different rows and exceed the dequeue limit.
-        return """
-                WITH selected AS MATERIALIZED (
-                    SELECT id FROM %s ORDER BY %s LIMIT ? FOR UPDATE SKIP LOCKED
-                )
-                DELETE FROM %s WHERE id IN (SELECT id FROM selected)
-                RETURNING id, priority, payload
-                """.formatted(table, order, table);
-    }
-
-    private void prepareWorkerTable() {
-        try (var connection = dataSource.getConnection();
-             var statement = connection.createStatement()) {
-            // WHY: Check first so a runtime role can open an existing, pre-provisioned table.
-            boolean exists;
-            try (var result = statement.executeQuery("SELECT to_regclass('" + table + "') IS NOT NULL")) {
-                exists = result.next() && result.getBoolean(1);
-            }
-            if (!exists) {
-                statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + table +
-                        " (LIKE " + SCHEMA + ACCEPTED + " INCLUDING ALL)");
-            }
-            statement.executeQuery("SELECT id, priority, payload FROM " + table + " LIMIT 0").close();
-        } catch (SQLException failure) {
-            throw storageFailure("prepareWorkerQueue", failure);
-        }
-    }
-
     public record EnqueueBatchSettings(int size, int maxWaitMillis) {
         public EnqueueBatchSettings {
             if (size < 1 || size > MAX_PENDING_ENQUEUES || maxWaitMillis < 1) {
                 throw new IllegalArgumentException(ApplicationLog.format("queueConfiguration", ApplicationLog.Status.ERROR,
                         ApplicationLog.field("reason", "invalidEnqueueBatchSettings"),
                         ApplicationLog.field("size", size), ApplicationLog.field("maxWaitMillis", maxWaitMillis)));
+            }
+        }
+    }
+
+    private static final class PostgresqlStorage extends JdbcQueue {
+        private PostgresqlStorage(DataSource dataSource, String table, boolean priorities) {
+            super(dataSource, SCHEMA + table, priorities, dataSource, "?::jsonb");
+        }
+
+        @Override
+        String dequeueSql(String order) {
+            // WHY: Re-scanning a locking subquery can select different rows and exceed the dequeue limit.
+            return """
+                    WITH selected AS MATERIALIZED (
+                        SELECT id FROM %s ORDER BY %s LIMIT ? FOR UPDATE SKIP LOCKED
+                    )
+                    DELETE FROM %s WHERE id IN (SELECT id FROM selected)
+                    RETURNING id, priority, payload
+                    """.formatted(table, order, table);
+        }
+
+        private void prepareWorkerTable() {
+            try (var connection = dataSource.getConnection();
+                 var statement = connection.createStatement()) {
+                // WHY: Check first so a runtime role can open an existing, pre-provisioned table.
+                boolean exists;
+                try (var result = statement.executeQuery("SELECT to_regclass('" + table + "') IS NOT NULL")) {
+                    exists = result.next() && result.getBoolean(1);
+                }
+                if (!exists) {
+                    statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + table +
+                            " (LIKE " + SCHEMA + ACCEPTED + " INCLUDING ALL)");
+                }
+                statement.executeQuery("SELECT id, priority, payload FROM " + table + " LIMIT 0").close();
+            } catch (SQLException failure) {
+                throw storageFailure("prepareWorkerQueue", failure);
             }
         }
     }
@@ -117,7 +123,7 @@ public final class PostgresqlQueue extends JdbcQueue implements AutoCloseable {
         BatchWriter(Supplier<EnqueueBatchSettings> settings, EnqueueBatchSettings initial) {
             this.settings = settings;
             lastValid = initial;
-            thread = Thread.ofVirtual().name("outbound-enqueue-" + table).start(this::run);
+            thread = Thread.ofVirtual().name("outbound-enqueue-" + storage.table).start(this::run);
         }
 
         boolean enqueue(StandardMessage message, long timeoutMillis) {
@@ -189,7 +195,7 @@ public final class PostgresqlQueue extends JdbcQueue implements AutoCloseable {
             } catch (IllegalArgumentException failure) {
                 if (!invalidSettings) {
                     ApplicationLog.write(logger.atWarn(), "queueConfiguration", ApplicationLog.Status.ERROR,
-                            ApplicationLog.field("reason", "invalidEnqueueBatchSettings"), ApplicationLog.field("queue", table));
+                            ApplicationLog.field("reason", "invalidEnqueueBatchSettings"), ApplicationLog.field("queue", storage.table));
                     invalidSettings = true;
                 }
             }
@@ -198,7 +204,7 @@ public final class PostgresqlQueue extends JdbcQueue implements AutoCloseable {
 
         private void flush(List<PendingEnqueue> batch) {
             try {
-                if (!insertBatch(batch.stream().map(PendingEnqueue::message).toList(), DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
+                if (!storage.insertBatch(batch.stream().map(PendingEnqueue::message).toList(), DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                     reportBatchFailure(batch.size(), "writeRejected");
                 }
             } catch (RuntimeException failure) {
@@ -208,7 +214,7 @@ public final class PostgresqlQueue extends JdbcQueue implements AutoCloseable {
 
         private void reportBatchFailure(int items, String reason) {
             ApplicationLog.write(logger.atWarn(), "flushQueueBatch", ApplicationLog.Status.ERROR,
-                    ApplicationLog.field("queue", table), ApplicationLog.field("items", items), ApplicationLog.field("reason", reason));
+                    ApplicationLog.field("queue", storage.table), ApplicationLog.field("items", items), ApplicationLog.field("reason", reason));
         }
 
         void close() {
@@ -225,12 +231,12 @@ public final class PostgresqlQueue extends JdbcQueue implements AutoCloseable {
             try {
                 if (!thread.join(Duration.ofMillis(DEFAULT_ENQUEUE_TIMEOUT_MILLIS))) {
                     throw new IllegalStateException(ApplicationLog.format("closeQueue", ApplicationLog.Status.ERROR,
-                            ApplicationLog.field("reason", "pendingEnqueues"), ApplicationLog.field("queue", table)));
+                            ApplicationLog.field("reason", "pendingEnqueues"), ApplicationLog.field("queue", storage.table)));
                 }
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException(ApplicationLog.format("closeQueue", ApplicationLog.Status.ERROR,
-                        ApplicationLog.field("reason", "interrupted"), ApplicationLog.field("queue", table)), stopped);
+                        ApplicationLog.field("reason", "interrupted"), ApplicationLog.field("queue", storage.table)), stopped);
             }
         }
     }

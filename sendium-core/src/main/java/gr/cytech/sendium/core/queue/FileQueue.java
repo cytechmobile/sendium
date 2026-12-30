@@ -10,7 +10,7 @@ import java.sql.SQLException;
 import java.util.regex.Pattern;
 
 /** A destructive queue persisted in one local SQLite file. */
-public final class FileQueue extends JdbcQueue {
+public final class FileQueue extends PersistentQueue {
     private static final int APPLICATION_ID = 0x534F5551;
     private static final Pattern WORKER_NAME = Pattern.compile("[a-z_][a-z0-9_]{0,56}");
     private static final String SCHEMA = """
@@ -22,8 +22,7 @@ public final class FileQueue extends JdbcQueue {
             """;
 
     private FileQueue(Path database, boolean priorities) {
-        super(OutboundDatabaseFile.open(database, APPLICATION_ID, SCHEMA), "queue_work", priorities,
-                database.toAbsolutePath().normalize(), "?");
+        super(new FileStorage(database, priorities));
     }
 
     public static FileQueue accepted(Path directory) {
@@ -37,23 +36,30 @@ public final class FileQueue extends JdbcQueue {
         return new FileQueue(directory.resolve("worker_" + instance + ".db"), priorities);
     }
 
-    @Override
-    String dequeueSql(String order) {
-        // WHY: SQLite's IMMEDIATE transaction serializes writers before selecting rows.
-        return """
-                DELETE FROM %s WHERE id IN (
-                    SELECT id FROM %s ORDER BY %s LIMIT ?
-                ) RETURNING id, priority, payload
-                """.formatted(table, table, order);
-    }
+    private static final class FileStorage extends JdbcQueue {
+        private FileStorage(Path database, boolean priorities) {
+            super(OutboundDatabaseFile.open(database, APPLICATION_ID, SCHEMA), "queue_work", priorities,
+                    database.toAbsolutePath().normalize(), "?");
+        }
 
-    @Override
-    void configureEnqueueTimeout(PreparedStatement statement, int millis) throws SQLException {
-        statement.getConnection().unwrap(SQLiteConnection.class).setBusyTimeout(millis);
-    }
+        @Override
+        String dequeueSql(String order) {
+            // WHY: SQLite's IMMEDIATE transaction serializes writers before selecting rows.
+            return """
+                    DELETE FROM %s WHERE id IN (
+                        SELECT id FROM %s ORDER BY %s LIMIT ?
+                    ) RETURNING id, priority, payload
+                    """.formatted(table, table, order);
+        }
 
-    @Override
-    boolean enqueueTimedOut(SQLException failure) {
-        return (failure.getErrorCode() & 0xff) == SQLiteErrorCode.SQLITE_BUSY.code || super.enqueueTimedOut(failure);
+        @Override
+        void configureEnqueueTimeout(PreparedStatement statement, int millis) throws SQLException {
+            statement.getConnection().unwrap(SQLiteConnection.class).setBusyTimeout(millis);
+        }
+
+        @Override
+        boolean enqueueTimedOut(SQLException failure) {
+            return (failure.getErrorCode() & 0xff) == SQLiteErrorCode.SQLITE_BUSY.code || super.enqueueTimedOut(failure);
+        }
     }
 }

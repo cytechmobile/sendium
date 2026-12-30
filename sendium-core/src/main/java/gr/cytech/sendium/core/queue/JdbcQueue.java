@@ -13,10 +13,9 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 
-abstract class JdbcQueue extends Queue<StandardMessage> {
+abstract class JdbcQueue implements MessageQueue<StandardMessage> {
     private static final long POLL_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
     final DataSource dataSource;
     final String table;
@@ -35,12 +34,10 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
 
     abstract String dequeueSql(String order);
 
-    @Override
     public boolean offer(StandardMessage message) {
         return insert(message, 0);
     }
 
-    @Override
     public void enqueue(StandardMessage message) {
         if (message != null) {
             offer(message);
@@ -185,7 +182,6 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
         }
     }
 
-    @Override
     public StandardMessage dequeue() throws InterruptedException {
         while (true) {
             StandardMessage message = dequeue(200);
@@ -216,7 +212,6 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
         return null;
     }
 
-    @Override
     public boolean isEmpty() {
         return count("SELECT CASE WHEN EXISTS (SELECT 1 FROM " + table + ") THEN 1 ELSE 0 END") == 0;
     }
@@ -237,14 +232,12 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
         }
     }
 
-    @Override
     public boolean setHonourPriorities(boolean value) {
         boolean changed = priorities != value;
         priorities = value;
         return changed;
     }
 
-    @Override
     public boolean addAll(Collection<StandardMessage> messages) {
         boolean changed = false;
         for (StandardMessage message : messages) {
@@ -264,20 +257,8 @@ abstract class JdbcQueue extends Queue<StandardMessage> {
         return messages.size();
     }
 
-    @Override
-    public int drainTo(Queue<StandardMessage> destination, int max) {
-        if (destination instanceof JdbcQueue queue && storageIdentity.equals(queue.storageIdentity) && queue.table.equals(table)) {
-            return 0;
-        }
-        var messages = new ArrayList<StandardMessage>();
-        drainTo(messages, max);
-        destination.addAll(messages);
-        return messages.size();
-    }
-
-    @Override
-    public BlockingQueue<StandardMessage> getInternalQueue() {
-        throw new UnsupportedOperationException("inspectQueue|error|reason:noInMemoryBacking");
+    boolean sharesStorageWith(JdbcQueue other) {
+        return storageIdentity.equals(other.storageIdentity) && table.equals(other.table);
     }
 
     @Override

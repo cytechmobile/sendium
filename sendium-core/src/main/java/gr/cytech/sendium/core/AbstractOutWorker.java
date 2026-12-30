@@ -6,6 +6,7 @@ import gr.cytech.sendium.conf.PropertyChangeEvent;
 import gr.cytech.sendium.conf.PropertyChangeListener;
 import gr.cytech.sendium.conf.SendiumConfigurationProvider;
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.queue.MessageQueue;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.core.worker.DefaultFailDelayPolicy;
 import gr.cytech.sendium.core.worker.FailDelayPolicy;
@@ -1536,15 +1537,15 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
             }
         }
 
-        M nextMessage() throws InterruptedException {
+        M nextMessage(MessageQueue<M> queue) throws InterruptedException {
             if (prefetched.isEmpty() && acceptedQueue != null) {
                 int limit = dequeueBatchSize;
                 if (limit > 1) {
-                    msgQ.drainTo(prefetched, limit);
+                    queue.drainTo(prefetched, limit);
                 }
             }
             M next = prefetched.pollFirst();
-            return next != null ? next : msgQ.dequeue(200);
+            return next != null ? next : queue.dequeue(200);
         }
 
         void returnPrefetched() {
@@ -1565,7 +1566,7 @@ public abstract class AbstractOutWorker<M extends StandardMessage> implements He
                         continue;
                     }
                     if (msg == null) {
-                        msg = nextMessage();
+                        msg = nextMessage(msgQ);
                     }
                     if (msg == null) {
                         continue;

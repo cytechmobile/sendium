@@ -145,12 +145,14 @@ class QueueTest {
     }
 
     @Test
-    void setHonourPrioritiesReturnsFalseForCustomQueueImplementation() {
-        Queue<StandardMessage> queue = new Queue<>(new SynchronousQueue<>());
+    void setHonourPrioritiesPreservesTheCustomBackingQueue() {
+        var backing = new SynchronousQueue<StandardMessage>();
+        Queue<StandardMessage> queue = new Queue<>(backing);
 
         boolean changed = queue.setHonourPriorities(true);
 
         assertThat(changed).isFalse();
+        assertThat(queue.getInternalQueue()).isSameAs(backing);
     }
 
     private StandardMessage message(String serial, int priority) {

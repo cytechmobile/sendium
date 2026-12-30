@@ -2,6 +2,7 @@ package gr.cytech.sendium.routing;
 
 import gr.cytech.sendium.core.AbstractOutWorker;
 import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.queue.MessageQueue;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.external.filter.FilterException;
 import gr.cytech.sendium.external.filter.FilterStatusCodes;
@@ -23,14 +24,19 @@ public final class StandardOutboundDispatch {
 
     public static boolean dispatchAccepted(Queue<StandardMessage> accepted, StandardRoutingManager routing,
                                             Counter rejectedHandoffs) throws IOException {
-        StandardMessage message = accepted.poll();
-        return message != null && routeAccepted(message, accepted, routing, rejectedHandoffs);
+        return dispatchAcceptedBatch(accepted, routing, rejectedHandoffs, 1) != 0;
     }
 
     public static int dispatchAcceptedBatch(Queue<StandardMessage> accepted, StandardRoutingManager routing,
+                                              Counter rejectedHandoffs, int max) throws IOException {
+        return dispatchAcceptedBatch((MessageQueue<StandardMessage>) accepted, routing, rejectedHandoffs, max);
+    }
+
+    public static int dispatchAcceptedBatch(MessageQueue<StandardMessage> accepted, StandardRoutingManager routing,
                                              Counter rejectedHandoffs, int max) throws IOException {
         if (max == 1) {
-            return dispatchAccepted(accepted, routing, rejectedHandoffs) ? 1 : 0;
+            StandardMessage message = accepted.poll();
+            return message != null && routeAccepted(message, accepted, routing, rejectedHandoffs) ? 1 : 0;
         }
         var batch = new ArrayDeque<StandardMessage>();
         int routed = 0;
@@ -45,7 +51,7 @@ public final class StandardOutboundDispatch {
         return routed;
     }
 
-    private static boolean routeAccepted(StandardMessage message, Queue<StandardMessage> accepted,
+    private static boolean routeAccepted(StandardMessage message, MessageQueue<StandardMessage> accepted,
                                           StandardRoutingManager routing, Counter rejectedHandoffs) throws IOException {
         RoutingLookupResult result;
         try {
@@ -82,7 +88,7 @@ public final class StandardOutboundDispatch {
         return true;
     }
 
-    private static void returnToAccepted(Queue<StandardMessage> accepted, StandardMessage message) {
+    private static void returnToAccepted(MessageQueue<StandardMessage> accepted, StandardMessage message) {
         try {
             if (!accepted.enqueue(message, Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)) {
                 ApplicationLog.write(logger.atWarn(), "outboundDispatch", ApplicationLog.Status.ERROR,

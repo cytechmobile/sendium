@@ -2,8 +2,7 @@ package gr.cytech.sendium.app.outbound;
 
 import gr.cytech.sendium.conf.SendiumConfigurationHandler;
 import gr.cytech.sendium.core.message.StandardMessage;
-import gr.cytech.sendium.core.queue.FileQueue;
-import gr.cytech.sendium.core.queue.PostgresqlQueue;
+import gr.cytech.sendium.core.queue.MessageQueue;
 import gr.cytech.sendium.core.queue.Queue;
 import gr.cytech.sendium.routing.AbstractRoutingManager;
 import gr.cytech.sendium.routing.OutgoingWorkerManager;
@@ -34,7 +33,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.Executors;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -49,7 +47,7 @@ public class StandaloneOutboundPipeline implements HealthCheck {
     @Inject OutgoingWorkerManager workers;
     @Inject Config config;
     @Inject SendiumConfigurationHandler configuration;
-    @Inject @Named("accepted") Queue<StandardMessage> acceptedQueue;
+    @Inject @Named("accepted") MessageQueue<StandardMessage> acceptedQueue;
     @Inject MeterRegistry metrics;
     private Counter rejectedHandoffs;
     private ScheduledExecutorService processors;
@@ -64,21 +62,11 @@ public class StandaloneOutboundPipeline implements HealthCheck {
     @DefaultBean
     @Named("accepted")
     static Queue<StandardMessage> acceptedQueue(Config config, @DataSource("outbound") InjectableInstance<AgroalDataSource> dataSources) {
-        return switch (config.getOptionalValue("sendium.message.accepted.backend", String.class).orElse("memory")) {
-            case "memory" -> new Queue<>(new LinkedBlockingQueue<>(positive(config, "accepted.capacity", 10000)));
-            case "file" -> FileQueue.accepted(StandaloneQueueProvider.fileDirectory(config));
-            case "postgresql" -> {
-                if (dataSources.isUnsatisfied() || !dataSources.getHandle().getBean().isActive()) {
-                    throw new IllegalStateException("queueConfiguration|error|reason:postgresqlDatasourceInactive");
-                }
-                yield PostgresqlQueue.accepted(dataSources.get());
-            }
-            default -> throw new IllegalArgumentException("queueConfiguration|error|reason:unsupportedAcceptedBackend");
-        };
+        return StandaloneQueueProvider.createAcceptedQueue(config, dataSources);
     }
 
     void start(@Observes @Priority(Interceptor.Priority.APPLICATION + 100) StartupEvent event) {
-        acceptedPollBatchSize = positive(config, "accepted.poll-batch-size", 500);
+        acceptedPollBatchSize = StandaloneQueueProvider.positiveSetting(config, "sendium.message.accepted.poll-batch-size", 500);
         correlationBackend = config.getOptionalValue("sendium.message.provider-correlation.backend", String.class).orElse("memory");
         rejectedHandoffs = metrics.counter("sendium.outbound.worker.handoff.rejected");
         processors = Executors.newSingleThreadScheduledExecutor(task -> {
@@ -160,14 +148,5 @@ public class StandaloneOutboundPipeline implements HealthCheck {
         if (!workers.stop()) {
             throw new IllegalStateException("outboundPipeline|error|reason:workerShutdownIncomplete");
         }
-    }
-
-    private static int positive(Config config, String suffix, int defaultValue) {
-        String key = "sendium.message." + suffix;
-        int value = config.getOptionalValue(key, Integer.class).orElse(defaultValue);
-        if (value <= 0) {
-            throw new IllegalArgumentException("messageStorageConfiguration|error|reason:nonPositiveValue|setting:" + key);
-        }
-        return value;
     }
 }

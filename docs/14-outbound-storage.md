@@ -83,6 +83,13 @@ using only memory and file backends needs no PostgreSQL connection.
 
 ## Processing and recovery
 
+The Accepted dispatcher and worker dequeue logic use the storage-neutral `MessageQueue`
+contract. It does not expose a Java `BlockingQueue`; embedded queue providers still use the
+existing `Queue` API. That API delegates to an in-memory implementation or a JDBC implementation;
+persistent queues do not use an in-memory backing queue. A successful timed enqueue transfers
+ownership to the queue. Whether the item is already durable depends on the backend and whether
+it buffers writes.
+
 - Each accepted SMPP part has its own gateway message ID and keeps its wire headers.
 - `sendium.message.accepted.capacity` bounds the memory Accepted queue (default `10000`).
   `sendium.message.accepted.poll-batch-size` limits the items removed and routed in one cycle (default `500`).
