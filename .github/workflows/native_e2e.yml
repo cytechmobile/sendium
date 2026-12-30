@@ -11,6 +11,7 @@ on:
       - "mvnw.cmd"
       - ".github/workflows/run_tests.yml"
       - ".github/workflows/native_e2e.yml"
+      - ".github/scripts/run_packaged_smoke.py"
   workflow_dispatch:
 
 concurrency:
@@ -90,14 +91,11 @@ jobs:
           SENDIUM_DLR_POSTGRESQL_USERNAME: sendium
           SENDIUM_DLR_POSTGRESQL_PASSWORD: sendium-test
         run: |
-          # Isolate the harness so Maven does not wait on dependency-owned daemon threads after main returns.
-          for backend in memory file postgresql; do
-            SENDIUM_E2E_ACCEPTED_STORAGE="$backend" ./mvnw -B -pl sendium-core -DskipTests test-compile \
-              org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
-              -Dexec.classpathScope=test \
-              "-Dexec.executable=$JAVA_HOME/bin/java" \
-              "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
-          done
+          ./mvnw -B -pl sendium-core -DskipTests test-compile \
+            org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
+            -Dexec.classpathScope=test \
+            -Dexec.executable=python3 \
+            "-Dexec.args=../.github/scripts/run_packaged_smoke.py %classpath"
 
       - name: Test native timing integration
         env:

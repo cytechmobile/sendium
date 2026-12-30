@@ -42,11 +42,11 @@ class JvmWorkflowTests(unittest.TestCase):
 
     def check_smoke_scripts(self, failed_backend):
         workflows = (
-            (WORKFLOW, "Test packaged Accepted storage on JVM", 3),
-            (ROOT / ".github/workflows/native_e2e.yml", "Run native E2E smoke tests", 3),
+            (WORKFLOW, "Test packaged Accepted storage on JVM"),
+            (ROOT / ".github/workflows/native_e2e.yml", "Run native E2E smoke tests"),
         )
         modes = ["memory", "file", "postgresql"]
-        for workflow, name, compile_count in workflows:
+        for workflow, name in workflows:
             with self.subTest(workflow=workflow.name, failed_backend=failed_backend), tempfile.TemporaryDirectory() as work:
                 root = Path(work)
                 match = re.search(r"(?ms)^      - name: " + re.escape(name) + r"\n(.*?)(?=^      - |\Z)",
@@ -55,30 +55,49 @@ class JvmWorkflowTests(unittest.TestCase):
                 executable = root / "mvnw"
                 executable.write_text(
                     "#!/usr/bin/env python3\n"
-                    "import json, os, sys\n"
-                     "backend = os.environ['SENDIUM_E2E_ACCEPTED_STORAGE']\n"
-                    "with open(os.environ['COMMAND_LOG'], 'a') as stream:\n"
-                    "    stream.write(json.dumps({'backend': backend, 'args': sys.argv[1:]}) + '\\n')\n"
-                    "raise SystemExit(37 if backend == os.environ.get('FAIL_BACKEND') else 0)\n")
+                    "import json, os, shlex, sys\n"
+                    "with open(os.environ['MAVEN_LOG'], 'a') as stream:\n"
+                    "    stream.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                    "args = next(arg.split('=', 1)[1] for arg in sys.argv if arg.startswith('-Dexec.args='))\n"
+                    "runner, placeholder = shlex.split(args)\n"
+                    "assert placeholder == '%classpath'\n"
+                    "os.chdir('sendium-core')\n"
+                    "os.execv(sys.executable, [sys.executable, runner, '/test classpath'])\n")
                 executable.chmod(0o755)
+                (root / "sendium-core").mkdir()
+                scripts = root / ".github/scripts"
+                scripts.mkdir(parents=True)
+                shutil.copyfile(ROOT / ".github/scripts/run_packaged_smoke.py", scripts / "run_packaged_smoke.py")
+                java_home = root / "selected java 25"
+                (java_home / "bin").mkdir(parents=True)
+                java = java_home / "bin/java"
+                java.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import json, os, sys\n"
+                    "backend = os.environ['SENDIUM_E2E_ACCEPTED_STORAGE']\n"
+                    "with open(os.environ['COMMAND_LOG'], 'a') as stream:\n"
+                    "    stream.write(json.dumps({'backend': backend, 'args': sys.argv[1:], 'pid': os.getpid()}) + '\\n')\n"
+                    "raise SystemExit(37 if backend == os.environ.get('FAIL_BACKEND') else 0)\n")
+                java.chmod(0o755)
                 log = root / "commands.jsonl"
+                maven_log = root / "maven.jsonl"
+                env = {**os.environ, "JAVA_HOME": str(java_home), "COMMAND_LOG": str(log),
+                       "MAVEN_LOG": str(maven_log), "FAIL_BACKEND": failed_backend or ""}
+                env.pop("SENDIUM_E2E_ACCEPTED_STORAGE", None)
                 result = subprocess.run(["bash", "-e", "-c", script], cwd=root,
-                                        env={**os.environ, "JAVA_HOME": "/selected java 25",
-                                              "COMMAND_LOG": str(log), "FAIL_BACKEND": failed_backend or ""},
-                                        capture_output=True, text=True)
+                                        env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 37 if failed_backend else 0, result.stdout + result.stderr)
                 commands = [json.loads(line) for line in log.read_text().splitlines()]
+                [arguments] = [json.loads(line) for line in maven_log.read_text().splitlines()]
+                self.assertIn("test-compile", arguments)
+                self.assertIn("org.codehaus.mojo:exec-maven-plugin:3.5.1:exec", arguments)
+                self.assertIn("-Dexec.classpathScope=test", arguments)
+                self.assertIn("-Dexec.executable=python3", arguments)
                 expected = modes[:modes.index(failed_backend) + 1] if failed_backend else modes
                 self.assertEqual([entry["backend"] for entry in commands], expected)
+                self.assertEqual(len({entry["pid"] for entry in commands}), len(expected))
                 for entry in commands:
-                    arguments = entry["args"]
-                    self.assertIn("org.codehaus.mojo:exec-maven-plugin:3.5.1:exec", arguments)
-                    self.assertIn("-Dexec.executable=/selected java 25/bin/java", arguments)
-                    self.assertIn("-Dexec.args=-classpath %classpath utils.NativeE2eSmoke", arguments)
-                    self.assertIn("-Dexec.classpathScope=test", arguments)
-                    self.assertNotIn("-Dexec.cleanupDaemonThreads=false", arguments)
-                if not failed_backend:
-                    self.assertEqual(sum("test-compile" in entry["args"] for entry in commands), compile_count)
+                    self.assertEqual(entry["args"], ["-classpath", "/test classpath", "utils.NativeE2eSmoke"])
 
     def test_reporting_failure_preserves_verification_and_diagnostics(self):
         for name in ("Publish JVM timing summary", "Upload JVM timing artifacts"):
@@ -131,8 +150,7 @@ class JvmWorkflowTests(unittest.TestCase):
         self.assertIn("SENDIUM_TEST_IMAGE: sendium:quick-start-test", startup)
         self.assertIn("run: sh tests/quick-start-test.sh", startup)
         smoke = step("Test packaged Accepted storage on JVM")
-        self.assertIn("for backend in memory file postgresql; do", smoke)
-        self.assertIn('SENDIUM_E2E_ACCEPTED_STORAGE="$backend"', smoke)
+        self.assertIn("run_packaged_smoke.py %classpath", smoke)
 
     def test_quick_start_jobs_keep_linux_and_gate_macos(self):
         classify = job("classify")

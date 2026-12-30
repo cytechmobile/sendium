@@ -195,14 +195,11 @@ jobs:
           SENDIUM_E2E_TIMING_FILE: ${{ runner.temp }}/jvm-scenarios.tsv
           SENDIUM_E2E_TIMING_RUNTIME: jvm
         run: |
-          # Isolate the harness so Maven does not wait on dependency-owned daemon threads after main returns.
-          for backend in memory file postgresql; do
-            SENDIUM_E2E_ACCEPTED_STORAGE="$backend" ./mvnw -B -pl sendium-core -DskipTests test-compile \
-              org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
-              -Dexec.classpathScope=test \
-              "-Dexec.executable=$JAVA_HOME/bin/java" \
-              "-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"
-          done
+          ./mvnw -B -pl sendium-core -DskipTests test-compile \
+            org.codehaus.mojo:exec-maven-plugin:3.5.1:exec \
+            -Dexec.classpathScope=test \
+            -Dexec.executable=python3 \
+            "-Dexec.args=../.github/scripts/run_packaged_smoke.py %classpath"
       - name: Test JVM timing collectors
         env:
           PYTHONDONTWRITEBYTECODE: '1'
