@@ -217,6 +217,7 @@ jobs:
             --reports sendium-core/target/surefire-reports \
             --reports sendium-core/target/failsafe-reports \
             --reports sendium-app/target/surefire-reports \
+            --reports sendium-app/target/failsafe-reports \
             --output "$RUNNER_TEMP/jvm-timing" \
             --build-seconds "$TIMING_BUILD_SECONDS" \
             --build-outcome "$TIMING_BUILD_OUTCOME"

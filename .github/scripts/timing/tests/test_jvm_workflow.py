@@ -112,6 +112,14 @@ class JvmWorkflowTests(unittest.TestCase):
                         WORKFLOW.read_text().index("Publish JVM timing summary"))
         self.assertIn("./mvnw -B -ntp -V -e verify", step("Build Backend"))
 
+    def test_timing_includes_both_maven_test_phases_once_per_module(self):
+        inputs = re.findall(r"--reports\s+(\S+)", step("Publish JVM timing summary"))
+        self.assertCountEqual(inputs, [
+            f"{module}/target/{phase}-reports"
+            for module in ("sendium-core", "sendium-app")
+            for phase in ("surefire", "failsafe")
+        ])
+
     def test_identity_and_retention(self):
         artifact = step("Upload JVM timing artifacts")
         self.assertIn("retention-days: 30", artifact)
