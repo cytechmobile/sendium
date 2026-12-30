@@ -16,10 +16,10 @@ import gr.cytech.sendium.external.filter.FilterStatusCodes;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import utils.ImmediateOfferQueue;
 
 import java.sql.Timestamp;
 import java.util.List;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 
@@ -92,7 +92,7 @@ class SmppSubmissionMetricsTest {
 
     @Test
     void countsAcceptedAndCapacityRejectedSubmissionsWithoutCountingCleanup() throws Exception {
-        var accepted = new Queue<>(new ArrayBlockingQueue<StandardMessage>(1));
+        var accepted = new ImmediateOfferQueue();
         worker.setAcceptedQueue(accepted);
         worker.enqueueIn(event(null));
         worker.enqueueIn(event(null));

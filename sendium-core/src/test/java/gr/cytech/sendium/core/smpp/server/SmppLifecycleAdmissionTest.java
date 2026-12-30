@@ -9,11 +9,11 @@ import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import utils.ImmediateOfferQueue;
 
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ArrayBlockingQueue;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -22,7 +22,7 @@ class SmppLifecycleAdmissionTest {
     @Test
     void rejectedAcceptedOfferDoesNotAcknowledgeSmppSubmission() {
         try (var worker = new TestWorker()) {
-            var accepted = new Queue<>(new ArrayBlockingQueue<StandardMessage>(1));
+            var accepted = new ImmediateOfferQueue();
             worker.setAcceptedQueue(accepted);
             var first = submission("0500037F0201", "first", 1);
             var rejected = submission("0500037F0202", "rejected", 2);

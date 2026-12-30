@@ -3,17 +3,17 @@ package gr.cytech.sendium.core.http;
 import gr.cytech.sendium.core.message.DlrReturnMetadata;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.Queue;
-import gr.cytech.sendium.core.dlr.PostgresqlDlrQuarkusTestResource;
 import gr.cytech.sendium.routing.OutgoingWorkerManager;
 import gr.cytech.sendium.routing.StandardOutgoingWorkerHandler;
-import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
 import jakarta.enterprise.inject.spi.CDI;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import utils.CaptorWorker;
+import utils.WithoutDlrPersistence;
 
 import java.util.concurrent.TimeUnit;
 
@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 @QuarkusTest
-@QuarkusTestResource(value = PostgresqlDlrQuarkusTestResource.class, restrictToAnnotatedClass = true)
+@TestProfile(WithoutDlrPersistence.class)
 class KannelResourceIT {
     static StandardOutgoingWorkerHandler outgoingWorkerHandler;
 
@@ -227,8 +227,8 @@ class KannelResourceIT {
     }
 
     @Test
-    @DisplayName("Should map optional Kannel fields and create initial DLR state")
-    void testOptionalFieldsAndDlrStateCreation() throws InterruptedException {
+    @DisplayName("Maps optional Kannel fields and receipt metadata onto the routed message")
+    void mapsOptionalFieldsAndReceiptMetadataOntoTheRoutedMessage() throws InterruptedException {
         String serial = given()
                 .queryParam("to", "987654321")
                 .queryParam("from", "Sender")
