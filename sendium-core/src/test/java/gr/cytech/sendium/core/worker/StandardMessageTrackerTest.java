@@ -419,13 +419,14 @@ class StandardMessageTrackerTest {
     }
 
     @Test
-    void createAndEnqueueDLR_UnknownMessage_DoesNotEnqueue() {
+    void createAndEnqueueDLR_UnknownMessage_DoesNotEnqueue() throws InterruptedException {
         when(dlrService.resolveDlr("provider-1", "unknown", 0, "0"))
                 .thenReturn(java.util.Optional.empty());
 
         tracker.createAndEnqueueDLR(1, "unknown", "gw-123", "from", "to", "test body", 0, "0", new HashMap<>());
 
         verify(dlrService).resolveDlr("provider-1", "unknown", 0, "0");
+        verify(outWorker, never()).enqueueToRouter(any());
     }
 
 }
