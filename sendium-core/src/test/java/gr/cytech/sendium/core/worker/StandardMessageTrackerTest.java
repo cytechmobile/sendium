@@ -13,6 +13,8 @@ import gr.cytech.sendium.util.MessageTrace;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -401,30 +403,18 @@ class StandardMessageTrackerTest {
         assertEquals(List.of("part-1", "part-2"), captor.getValue().reassembledParts);
     }
 
-    @Test
-    void createAndEnqueueDLR_HttpMessage_DoesNotEnqueue() throws InterruptedException {
-        MessageState state = new MessageState("gw-http", "accountId", "systemId", "from", "to",
-                "https://example.test/dlr");
-        state.setDeliveryChannel(MessageState.DeliveryChannel.HTTP);
-        when(dlrService.resolveDlr("provider-1", "provider-http", 1, "0"))
-                .thenReturn(java.util.Optional.of(state));
+    @ParameterizedTest(name = "Resolved {0} receipt bypasses the router")
+    @EnumSource(value = MessageState.DeliveryChannel.class, names = {"HTTP", "NONE"})
+    void doesNotRouteNonSmppReceipts(MessageState.DeliveryChannel channel) throws InterruptedException {
+        String callback = channel == MessageState.DeliveryChannel.HTTP ? "https://example.test/dlr" : null;
+        var state = new MessageState("gw-id", "accountId", "systemId", "from", "to", callback);
+        state.setDeliveryChannel(channel);
+        when(dlrService.resolveDlr("provider-1", "provider-id", 1, "0")).thenReturn(Optional.of(state));
 
         tracker.createAndEnqueueDLR(
-                1, "provider-http", "gw-http", "from", "to", "test body", 1, "0", new HashMap<>());
+                1, "provider-id", "gw-id", "from", "to", "test body", 1, "0", new HashMap<>());
 
-        verify(outWorker, never()).enqueueToRouter(any());
-    }
-
-    @Test
-    void createAndEnqueueDLR_NoneMessage_DoesNotEnqueue() throws InterruptedException {
-        MessageState state = new MessageState("gw-none", "accountId", "systemId", "from", "to", null);
-        state.setDeliveryChannel(MessageState.DeliveryChannel.NONE);
-        when(dlrService.resolveDlr("provider-1", "provider-none", 1, "0"))
-                .thenReturn(java.util.Optional.of(state));
-
-        tracker.createAndEnqueueDLR(
-                1, "provider-none", "gw-none", "from", "to", "test body", 1, "0", new HashMap<>());
-
+        verify(dlrService).resolveDlr("provider-1", "provider-id", 1, "0");
         verify(outWorker, never()).enqueueToRouter(any());
     }
 

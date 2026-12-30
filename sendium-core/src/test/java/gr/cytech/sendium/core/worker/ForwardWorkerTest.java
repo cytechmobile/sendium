@@ -47,23 +47,27 @@ class ForwardWorkerTest {
 
     @Test
     void reoffersHttpReceiptUntilTenthAttempt() throws Exception {
-        forwarder.setAcceptedQueue(accepted);
         var receipt = receipt(DlrReturnMetadata.http("account", "from", "to", "https://example.test/?id=%I"));
+        verifyRetryLimitOnServiceUnavailable(receipt);
+        verify(http, times(10)).send(any(HttpRequest.class), any());
+    }
+
+    private void verifyRetryLimitOnServiceUnavailable(ForwardWork work) throws Exception {
+        forwarder.setAcceptedQueue(accepted);
         @SuppressWarnings("unchecked")
         HttpResponse<Void> response = mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(503);
         when(http.<Void>send(any(), any())).thenReturn(response);
 
         for (int attempt = 1; attempt <= 10; attempt++) {
-            forwarder.doMessage(0, receipt);
-            assertThat(receipt.forwardingAttempts).isEqualTo(attempt);
+            forwarder.doMessage(0, work);
+            assertThat(work.forwardingAttempts()).isEqualTo(attempt);
             if (attempt < 10) {
-                assertThat(accepted.poll()).isSameAs(receipt);
+                assertThat(accepted.poll()).isSameAs(work);
             }
         }
 
         assertThat(accepted.poll()).isNull();
-        verify(http, times(10)).send(any(HttpRequest.class), any());
     }
 
     @Test
@@ -137,22 +141,7 @@ class ForwardWorkerTest {
 
     @Test
     void reoffersHttpMoUntilTenthAttempt() throws Exception {
-        forwarder.setAcceptedQueue(accepted);
-        var mo = mo("https://example.test/mo");
-        @SuppressWarnings("unchecked")
-        HttpResponse<Void> response = mock(HttpResponse.class);
-        when(response.statusCode()).thenReturn(503);
-        when(http.<Void>send(any(), any())).thenReturn(response);
-
-        for (int attempt = 1; attempt <= 10; attempt++) {
-            forwarder.doMessage(0, mo);
-            assertThat(mo.forwardingAttempts).isEqualTo(attempt);
-            if (attempt < 10) {
-                assertThat(accepted.poll()).isSameAs(mo);
-            }
-        }
-
-        assertThat(accepted.poll()).isNull();
+        verifyRetryLimitOnServiceUnavailable(mo("https://example.test/mo"));
         verify(http, times(10)).send(org.mockito.ArgumentMatchers.argThat(request -> request.method().equals("POST")), any());
     }
 

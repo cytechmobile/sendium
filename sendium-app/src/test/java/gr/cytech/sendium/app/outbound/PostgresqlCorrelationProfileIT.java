@@ -3,7 +3,6 @@ package gr.cytech.sendium.app.outbound;
 import gr.cytech.sendium.core.message.StandardMessage;
 import gr.cytech.sendium.core.queue.PostgresqlQueue;
 import gr.cytech.sendium.core.queue.Queue;
-import gr.cytech.sendium.core.smpp.client.SmppClientWorker;
 import gr.cytech.sendium.core.worker.PostgresqlProviderCorrelationMap;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap;
 import gr.cytech.sendium.routing.OutgoingWorkerManager;
@@ -17,12 +16,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,7 +38,8 @@ class PostgresqlCorrelationProfileIT {
         var app = new QuarkusExtensionTest()
                 .withApplicationRoot(archive -> archive.addClasses(StandaloneOutboundPipeline.class,
                         StandaloneQueueProvider.class,
-                        StandaloneCorrelationStorage.class, MemoryOnlyProviderFixture.class, MemoryOnlyProviderFixture.Probe.class))
+                        StandaloneCorrelationStorage.class, MemoryOnlyProviderFixture.class, MemoryOnlyProviderFixture.Probe.class,
+                        OutboundDelivery.class))
                 .overrideConfigKey("sendium.message.provider-correlation.backend", "postgresql")
                 .overrideConfigKey("sendium.dlr.persistence.enabled", "false")
                 .overrideConfigKey("quarkus.datasource.dlr.active", "false")
@@ -74,35 +69,13 @@ class PostgresqlCorrelationProfileIT {
         assertThat(workers.getWorkersCopy()).isNotEmpty()
                 .allSatisfy(worker -> assertThat(worker.getMsgQueue()).isNotInstanceOf(PostgresqlQueue.class));
         try (var client = HttpClient.newHttpClient()) {
-            assertThat(get(client, provider.resolve("/ready")).statusCode()).isEqualTo(200);
-            String callback = URLEncoder.encode(provider.resolve("/dlr") + "?id=%I&provider=%F&status=%d",
-                    StandardCharsets.UTF_8);
-            var response = get(client, URI.create(sendsms +
-                    "?username=test&password=secret&from=Sender&to=306900000001&text=memory-sms&dlr-mask=3&dlr-url=" + callback));
-            assertThat(response.statusCode()).isEqualTo(202);
-            assertThat(get(client, provider.resolve("/submitted")).body()).isEqualTo("memory-sms");
-
-            var worker = workers.getWorkersCopy().stream().filter(SmppClientWorker.class::isInstance)
-                    .map(SmppClientWorker.class::cast).findFirst().orElseThrow();
-            var key = new ProviderCorrelationMap.Key(worker.getDlrProviderName(), "memory-sms-id");
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (correlations.find(key).isEmpty() && System.nanoTime() < deadline) {
-                Thread.sleep(10);
-            }
-            assertThat(correlations.find(key)).hasValueSatisfying(value -> assertThat(value.sourceId()).isEqualTo(response.body()));
-            assertThat(get(client, provider.resolve("/send-dlr")).statusCode()).isEqualTo(200);
-            assertThat(get(client, provider.resolve("/observed-dlr")).body())
-                    .isEqualTo("id=" + response.body() + "&provider=memory-sms-id&status=1");
+            var delivery = OutboundDelivery.submitAndSendReceipt(client, sendsms, provider, workers, correlations);
+            delivery.verifyReceipt(client, provider);
             long removalDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (correlations.find(key).isPresent() && System.nanoTime() < removalDeadline) {
+            while (correlations.find(delivery.key()).isPresent() && System.nanoTime() < removalDeadline) {
                 Thread.sleep(10);
             }
-            assertThat(correlations.find(key)).isEmpty();
+            assertThat(correlations.find(delivery.key())).isEmpty();
         }
-    }
-
-    private static HttpResponse<String> get(HttpClient client, URI uri) throws Exception {
-        return client.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(15)).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
     }
 }

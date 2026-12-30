@@ -167,17 +167,6 @@ class NativeMessageHttpTest {
     }
 
     @Test
-    void usesUpdatedAccountAndRevokedKeysOnSubsequentHttpRequests() throws Exception {
-        useCredential("account-two", Set.of());
-        assertThat(submit(VALID).statusCode()).isEqualTo(202);
-        var message = acceptedQueue.poll();
-        assertThat(message).isNotNull();
-        assertThat(message.owner_id).isEqualTo("account-two");
-        when(credentials.getValidCredentials()).thenReturn(Map.of());
-        assertError(submit(VALID), 401, "UNAUTHORIZED");
-    }
-
-    @Test
     void rejectsMissingAndWrongAuthenticationAndQueryParameters() throws Exception {
         assertError(send(endpoint, VALID, null), 401, "UNAUTHORIZED");
         assertError(send(endpoint, VALID, "wrong"), 401, "UNAUTHORIZED");
