@@ -27,6 +27,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
+import java.util.Comparator;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -36,7 +37,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class DlrFileStartupTest {
-    private static final Path ROOT = temporaryRoot();
+    private static final String ROOT_KEY = DlrFileStartupTest.class.getName() + ".root";
+    private static final String EXISTING_ROOT = System.getProperty(ROOT_KEY);
+    private static final Path ROOT = EXISTING_ROOT == null ? temporaryRoot() : Path.of(EXISTING_ROOT);
     private static final Path DLR = ROOT.resolve("dlr");
     private static final Path SMS = ROOT.resolve("sms");
 
@@ -45,7 +48,8 @@ class DlrFileStartupTest {
             .overrideConfigKey("sendium.dlr.persistence.enabled", "true")
             .overrideConfigKey("sendium.dlr.storage.backend", "file")
             .overrideConfigKey("sendium.dlr.storage.file.path", DLR.toString())
-            .overrideConfigKey("sendium.message.file.path", SMS.toString());
+            .overrideConfigKey("sendium.message.file.path", SMS.toString())
+            .setAfterUndeployListener(DlrFileStartupTest::cleanupRoot);
 
     @Inject DlrStorage storage;
     @Inject MeterRegistry metrics;
@@ -134,16 +138,25 @@ class DlrFileStartupTest {
     }
 
     // WHY: The class is loaded by JUnit and again by Quarkus; a system property keeps one root for both.
-    private static synchronized Path temporaryRoot() {
-        String key = DlrFileStartupTest.class.getName() + ".root";
-        String existing = System.getProperty(key);
-        if (existing != null) {
-            return Path.of(existing);
-        }
+    private static Path temporaryRoot() {
         try {
             Path created = Files.createTempDirectory("sendium-dlr-file-");
-            System.setProperty(key, created.toString());
+            System.setProperty(ROOT_KEY, created.toString());
             return created;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void cleanupRoot() {
+        if (EXISTING_ROOT != null) {
+            return;
+        }
+        System.getProperties().remove(ROOT_KEY, ROOT.toString());
+        try (var paths = Files.walk(ROOT)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
