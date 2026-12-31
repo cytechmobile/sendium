@@ -106,6 +106,22 @@ class DlrCorrelatorTest {
     }
 
     @Test
+    void staleRemovalPreservesReplacementAndOtherProviderMapping() {
+        var original = putMapping();
+        var observed = correlations.find(PROVIDER_KEY).orElseThrow();
+        var other = new Key("beta", PROVIDER_KEY.providerMessageId());
+        correlations.put(other, original);
+        var replacement = new Correlation("replacement", original.returnMetadata(), ACCEPTED_AT);
+        correlations.put(PROVIDER_KEY, replacement);
+
+        correlations.remove(PROVIDER_KEY, observed);
+        assertThat(correlations.find(PROVIDER_KEY)).contains(replacement);
+        correlations.remove(PROVIDER_KEY, replacement);
+        assertThat(correlations.find(PROVIDER_KEY)).isEmpty();
+        assertThat(correlations.find(other)).contains(original);
+    }
+
+    @Test
     void dropsExpiredMappingWithoutRequeue() {
         Correlation original = putMapping();
         var accepted = new Queue<StandardMessage>();

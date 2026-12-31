@@ -106,15 +106,16 @@ class NativeMessageResourceIT {
     @Test
     void actualCredentialFileReloadAndRemovalAffectSubsequentHttpRequests() throws Exception {
         String original = key;
+        String valid = "{\"from\":\"Brand\",\"to\":\"123\",\"text\":\"Hello\"}";
         given().auth().oauth2(original).contentType("application/json")
-                .body("{\"from\":\"Brand\",\"to\":\"123\",\"text\":\"Hello\"}")
+                .body(valid)
                 .post("/api/v1/messages").then().statusCode(202);
         key = UUID.randomUUID().toString();
         replaceCredential(key, "account-two");
         given().auth().oauth2(original).contentType("application/json").body("{}")
                 .post("/api/v1/messages").then().statusCode(401);
         given().auth().oauth2(key).contentType("application/json")
-                .body("{\"from\":\"Brand\",\"to\":\"123\",\"text\":\"Hello\"}")
+                .body(valid)
                 .post("/api/v1/messages").then().statusCode(202);
         assertThat(acceptedQueue.poll()).isNotNull().extracting(message -> message.owner_id).isEqualTo("account-one");
         assertThat(acceptedQueue.poll()).isNotNull().extracting(message -> message.owner_id).isEqualTo("account-two");
@@ -122,8 +123,9 @@ class NativeMessageResourceIT {
         TimeUnit.MILLISECONDS.sleep(250); // WHY: Space file updates beyond the watcher's existing debounce interval.
         Files.writeString(Path.of(credentialsPath), "credentials: []\n");
         await(() -> credentials.getValidCredentials().isEmpty());
-        given().auth().oauth2(key).contentType("application/json").body("{}")
+        given().auth().oauth2(key).contentType("application/json").body(valid)
                 .post("/api/v1/messages").then().statusCode(401);
+        assertThat(acceptedQueue.poll()).isNull();
     }
 
     @Test

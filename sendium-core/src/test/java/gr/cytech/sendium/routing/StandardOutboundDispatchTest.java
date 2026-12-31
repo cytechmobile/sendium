@@ -74,6 +74,32 @@ class StandardOutboundDispatchTest {
     }
 
     @Test
+    void workerExceptionCountsOneRejectionAndDispatchesRestOfBatch() throws Exception {
+        var accepted = new Queue<StandardMessage>();
+        var workerQueue = new Queue<StandardMessage>();
+        var provider = worker();
+        var routing = mock(StandardRoutingManager.class);
+        when(routing.lookupForLifecycle(any())).thenReturn(new RoutingLookupResult(List.of(provider), true));
+        var first = message("failed");
+        var second = message("offered");
+        when(provider.enqueue(same(first), eq(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)))
+                .thenThrow(new IllegalStateException("worker unavailable"));
+        when(provider.enqueue(same(second), eq(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS)))
+                .thenAnswer(call -> workerQueue.enqueue(call.getArgument(0), call.getArgument(1)));
+        accepted.offer(first);
+        accepted.offer(second);
+
+        var rejected = metrics.counter("rejected");
+        assertThat(StandardOutboundDispatch.dispatchAcceptedBatch(accepted, routing, rejected, 2)).isEqualTo(2);
+        verify(provider).enqueue(same(first), eq(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS));
+        verify(provider).enqueue(same(second), eq(Queue.DEFAULT_ENQUEUE_TIMEOUT_MILLIS));
+        assertThat(accepted.isEmpty()).isTrue();
+        assertThat(workerQueue.poll()).isSameAs(second);
+        assertThat(workerQueue.poll()).isNull();
+        assertThat(rejected.count()).isEqualTo(1);
+    }
+
+    @Test
     void routingMissReturnsMessageToAcceptedWithoutCountingWorkerRejection() throws Exception {
         var accepted = new Queue<StandardMessage>();
         var routing = mock(StandardRoutingManager.class);

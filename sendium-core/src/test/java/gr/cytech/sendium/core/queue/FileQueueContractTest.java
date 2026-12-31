@@ -21,11 +21,15 @@ class FileQueueContractTest {
         sms.serial = "source";
         sms.binheader = "0500037F0201";
         accepted.offer(sms);
-        worker.offer(sms);
+        var outbound = new StandardMessage();
+        outbound.serial = "outbound";
+        worker.offer(outbound);
 
-        assertThat(FileQueue.accepted(directory).poll().binheader).isEqualTo(sms.binheader);
+        var recovered = FileQueue.accepted(directory).poll();
+        assertThat(recovered.serial).isEqualTo(sms.serial);
+        assertThat(recovered.binheader).isEqualTo(sms.binheader);
         assertThat(FileQueue.accepted(directory).poll()).isNull();
-        assertThat(FileQueue.worker(directory, "carrier_a", false).poll().serial).isEqualTo(sms.serial);
+        assertThat(FileQueue.worker(directory, "carrier_a", false).poll().serial).isEqualTo(outbound.serial);
         assertThat(FileQueue.worker(directory, "carrier_a", false).poll()).isNull();
     }
 
@@ -52,15 +56,21 @@ class FileQueueContractTest {
         var worker = FileQueue.worker(directory, "carrier_a", true);
         var low = new StandardMessage();
         low.serial = "low";
+        low.priority = 1;
+        var medium = new StandardMessage();
+        medium.serial = "medium";
+        medium.priority = 5;
         var high = new StandardMessage();
         high.serial = "high";
         high.priority = 9;
         worker.offer(low);
         worker.offer(high);
+        worker.offer(medium);
 
         var batch = new ArrayList<StandardMessage>();
         assertThat(worker.drainTo(batch, 2)).isEqualTo(2);
-        assertThat(batch).extracting(item -> item.serial).containsExactly("high", "low");
+        assertThat(batch).extracting(item -> item.serial).containsExactly("high", "medium");
+        assertThat(worker.poll().serial).isEqualTo("low");
         assertThat(worker.poll()).isNull();
     }
 
