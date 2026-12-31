@@ -694,6 +694,12 @@ class PostgresqlDlrStorageIT {
         assertThat(storage.completeDelivery(state.getGatewayMsgId(), first.getDeliveryAttemptCount())).isFalse();
         assertThat(storage.failDelivery(state.getGatewayMsgId(), first.getDeliveryAttemptCount(), "stale"))
                 .isFalse();
+        assertThat(storage.failInvalidDelivery(state.getGatewayMsgId(), first.getDeliveryAttemptCount(), "stale"))
+                .isFalse();
+        assertThat(storage.getState(state.getGatewayMsgId())).get().satisfies(actual -> {
+            assertThat(actual.getDeliveryStatus()).isEqualTo(MessageState.DeliveryStatus.PENDING);
+            assertThat(actual.getDeliveryAttemptCount()).isEqualTo(2);
+        });
         assertThat(storage.startDeliveryAttempt(
                 state.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP)).isEmpty();
         assertThat(storage.failDelivery(state.getGatewayMsgId(), second.getDeliveryAttemptCount(), " final "))
