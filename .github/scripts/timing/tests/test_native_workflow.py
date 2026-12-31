@@ -62,9 +62,8 @@ class NativeWorkflowTests(unittest.TestCase):
         self.assertIn("./mvnw -B package -pl sendium-app -am -Pnative -DskipTests -Dmaven.test.skip=true",
                       step("Build native application"))
         smoke = step("Run native E2E smoke tests")
-        self.assertIn("for backend in memory file postgresql; do", smoke)
-        self.assertIn('SENDIUM_E2E_ACCEPTED_STORAGE="$backend"', smoke)
-        self.assertEqual(smoke.count("-Dexec.args=-classpath %classpath utils.NativeE2eSmoke"), 1)
+        self.assertIn("run_packaged_smoke.py %classpath", smoke)
+        self.assertIn('      - ".github/scripts/run_packaged_smoke.py"', workflow)
         self.assertNotIn("max-parallel", workflow)
 
     @unittest.skipUnless(os.name == "posix", "Execute Actions bash on POSIX")

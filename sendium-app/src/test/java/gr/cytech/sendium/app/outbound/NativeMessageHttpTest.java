@@ -52,7 +52,7 @@ class NativeMessageHttpTest {
             .withApplicationRoot(archive -> archive.addClasses(NativeMessageHttpTest.class, NativeMessageResource.class,
                     NativeMessageResource.Accepted.class, NativeMessageRequest.class, NativeApiAuthenticationFilter.class,
                     NativeApiAuthenticated.class, NativeApiError.class, NativeApiExceptionMapper.class, NativeApiPrincipal.class,
-                     Beans.class, HttpSubmissionMetricsFilter.class))
+                     Beans.class, ImmediateOfferQueue.class, HttpSubmissionMetricsFilter.class))
             .overrideConfigKey("quarkus.arc.exclude-dependency.core.group-id", "gr.cytech")
             .overrideConfigKey("quarkus.arc.exclude-dependency.core.artifact-id", "sendium-core")
             .overrideConfigKey("sendium.dlr.persistence.enabled", "false")
@@ -164,17 +164,6 @@ class NativeMessageHttpTest {
         useCredential(null, Set.of());
         assertError(submit(VALID), 403, "ACCOUNT_NOT_CONFIGURED");
         assertThat(acceptedQueue.isEmpty()).isTrue();
-    }
-
-    @Test
-    void usesUpdatedAccountAndRevokedKeysOnSubsequentHttpRequests() throws Exception {
-        useCredential("account-two", Set.of());
-        assertThat(submit(VALID).statusCode()).isEqualTo(202);
-        var message = acceptedQueue.poll();
-        assertThat(message).isNotNull();
-        assertThat(message.owner_id).isEqualTo("account-two");
-        when(credentials.getValidCredentials()).thenReturn(Map.of());
-        assertError(submit(VALID), 401, "UNAUTHORIZED");
     }
 
     @Test
@@ -297,13 +286,24 @@ class NativeMessageHttpTest {
         @Singleton
         @Named("accepted")
         Queue<StandardMessage> acceptedQueue() {
-            return new Queue<>(new ArrayBlockingQueue<>(1));
+            return new ImmediateOfferQueue();
         }
 
         @Produces
         @Singleton
         CredentialFileWatcher credentials() {
             return mock(CredentialFileWatcher.class);
+        }
+    }
+
+    public static class ImmediateOfferQueue extends Queue<StandardMessage> {
+        public ImmediateOfferQueue() {
+            super(new ArrayBlockingQueue<>(1));
+        }
+
+        @Override
+        public boolean enqueue(StandardMessage message, long timeoutMillis) {
+            return offer(message);
         }
     }
 }

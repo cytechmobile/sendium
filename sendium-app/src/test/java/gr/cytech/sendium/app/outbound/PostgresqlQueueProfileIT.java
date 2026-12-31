@@ -57,8 +57,9 @@ class PostgresqlQueueProfileIT {
             app.overrideRuntimeConfigKey("quarkus.datasource.outbound.password", POSTGRESQL.getPassword());
             fixture.start().forEach(app::overrideRuntimeConfigKey);
         }).setAfterUndeployListener(() -> {
-            fixture.stop();
-            POSTGRESQL.stop();
+            try (POSTGRESQL) {
+                fixture.stop();
+            }
         });
     }
 

@@ -44,6 +44,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -136,6 +137,26 @@ public class NativeE2eSmoke {
         require(List.of("memory", "file", "postgresql").contains(backend), "Invalid Accepted smoke backend");
         String name = "sendium-e2e-accepted-" + UUID.randomUUID().toString().substring(0, 8);
         Path work = Files.createTempDirectory("sendium-e2e-accepted-");
+        try (HTTP; AutoCloseable container = () -> removeAcceptedContainer(work)) {
+            runAcceptedScenario(backend, name, work);
+        } catch (Throwable failure) {
+            System.err.println("Smoke diagnostics retained in " + work);
+            throw failure;
+        }
+        try (var paths = Files.walk(work)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+    }
+
+    private static void removeAcceptedContainer(Path work) throws IOException {
+        String id = Files.readString(work.resolve("container.id")).strip();
+        require(id.matches("[0-9a-f]{64}"), "Invalid smoke container ID");
+        require(stopContainer(id), "Failed to remove smoke container " + id);
+    }
+
+    private static void runAcceptedScenario(String backend, String name, Path work) throws Exception {
         try (var upstream = new UpstreamSmppServer(UPSTREAM_SMPP_PORT);
              var callbacks = new CallbackServer(1)) {
             upstream.start();
@@ -173,9 +194,6 @@ public class NativeE2eSmoke {
         } catch (Throwable failure) {
             printDockerLogs(name);
             throw failure;
-        } finally {
-            stopContainer(name);
-            HTTP.close();
         }
     }
 
@@ -959,6 +977,7 @@ public class NativeE2eSmoke {
         ));
         String acceptedBackend = settings.get("SENDIUM_E2E_ACCEPTED_STORAGE");
         if (acceptedBackend != null) {
+            command.addAll(List.of("--cidfile", workDir.resolve("container.id").toAbsolutePath().toString()));
             command.addAll(List.of("-e", "SENDIUM_MESSAGE_ACCEPTED_BACKEND=" + acceptedBackend,
                     "-e", "SENDIUM_MESSAGE_PROVIDER_CORRELATION_BACKEND=" + acceptedBackend));
             if ("file".equals(acceptedBackend)) {

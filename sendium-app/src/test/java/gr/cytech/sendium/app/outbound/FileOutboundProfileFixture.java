@@ -1,6 +1,5 @@
 package gr.cytech.sendium.app.outbound;
 
-import gr.cytech.sendium.core.smpp.client.SmppClientWorker;
 import gr.cytech.sendium.core.worker.ProviderCorrelationMap;
 import gr.cytech.sendium.routing.OutgoingWorkerManager;
 import io.quarkus.test.QuarkusExtensionTest;
@@ -9,17 +8,12 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.time.Duration;
-import java.util.concurrent.TimeUnit;
 
+import static gr.cytech.sendium.app.outbound.OutboundDelivery.get;
 import static org.assertj.core.api.Assertions.assertThat;
 
 final class FileOutboundProfileFixture {
@@ -31,7 +25,7 @@ final class FileOutboundProfileFixture {
                 .withApplicationRoot(archive -> archive.addClasses(StandaloneOutboundPipeline.class,
                         StandaloneQueueProvider.class,
                         StandaloneCorrelationStorage.class, MemoryOnlyProviderFixture.class, MemoryOnlyProviderFixture.Probe.class,
-                        FileOutboundProfileFixture.class))
+                        FileOutboundProfileFixture.class, OutboundDelivery.class))
                 .overrideConfigKey("sendium.message.accepted.backend", "file")
                 .overrideConfigKey("sendium.message.accepted.poll-batch-size", "4")
                 .overrideConfigKey("sendium.message.provider-correlation.backend", postgres == null ? "file" : "postgresql")
@@ -98,32 +92,10 @@ final class FileOutboundProfileFixture {
     static void verifyDelivery(URI sendsms, URI provider, OutgoingWorkerManager workers,
                                ProviderCorrelationMap correlations) throws Exception {
         try (var client = HttpClient.newHttpClient()) {
-            assertThat(get(client, provider.resolve("/ready")).statusCode()).isEqualTo(200);
-            String callback = URLEncoder.encode(provider.resolve("/dlr") + "?id=%I&provider=%F&status=%d",
-                    StandardCharsets.UTF_8);
-            var response = get(client, URI.create(sendsms +
-                    "?username=test&password=secret&from=Sender&to=306900000001&text=memory-sms&dlr-mask=3&dlr-url=" + callback));
-            assertThat(response.statusCode()).isEqualTo(202);
-            assertThat(get(client, provider.resolve("/submitted")).body()).isEqualTo("memory-sms");
-
-            var worker = workers.getWorkersCopy().stream().filter(SmppClientWorker.class::isInstance)
-                    .map(SmppClientWorker.class::cast).findFirst().orElseThrow();
-            var key = new ProviderCorrelationMap.Key(worker.getDlrProviderName(), "memory-sms-id");
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (correlations.find(key).isEmpty() && System.nanoTime() < deadline) {
-                Thread.sleep(10);
-            }
-            assertThat(correlations.find(key)).hasValueSatisfying(value -> assertThat(value.sourceId()).isEqualTo(response.body()));
-            assertThat(get(client, provider.resolve("/send-dlr")).statusCode()).isEqualTo(200);
-            assertThat(get(client, provider.resolve("/observed-dlr")).body())
-                    .isEqualTo("id=" + response.body() + "&provider=memory-sms-id&status=1");
+            var delivery = OutboundDelivery.submitAndSendReceipt(client, sendsms, provider, workers, correlations);
+            delivery.verifyReceipt(client, provider);
             assertThat(get(client, provider.resolve("/send-mo")).statusCode()).isEqualTo(200);
             assertThat(get(client, provider.resolve("/observed-mo")).body()).contains("\"text\":\"memory-mo\"");
         }
-    }
-
-    private static HttpResponse<String> get(HttpClient client, URI uri) throws Exception {
-        return client.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(15)).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
     }
 }

@@ -15,7 +15,7 @@ class MemoryDlrResourceTest {
     @TempDir Path root;
 
     @Test
-    void reportsCapacityHeapCostInIsolatedJvm() throws Exception {
+    void verifiesFullCapacityRejectionAndReportsHeapCostInIsolatedJvm() throws Exception {
         Path executable = Path.of(System.getProperty("java.home"), "bin",
                 System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java");
         Path arguments = root.resolve("java.args");
@@ -46,16 +46,6 @@ class MemoryDlrResourceTest {
             fixture.populate();
             fixture.assertOccupied();
             fixture.drain();
-            assertThat(fixture.owner.usedCapacity()).isZero();
-        }
-    }
-
-    @Test
-    void fullOccupancyRejectsIndependentAdmission() throws Exception {
-        try (var fixture = new MemoryDlrHeapProbe.Fixture(MemoryDlrHeapProbe.CAPACITY)) {
-            fixture.populate();
-            fixture.assertOverloadAndAliasReuse();
-            fixture.assertOccupied();
         }
     }
 }

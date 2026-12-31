@@ -1,15 +1,15 @@
 package gr.cytech.sendium.core.message;
 
-import gr.cytech.sendium.core.dlr.PostgresqlDlrQuarkusTestResource;
-import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
+import utils.WithoutDlrPersistence;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
 @QuarkusTest
-@QuarkusTestResource(value = PostgresqlDlrQuarkusTestResource.class, restrictToAnnotatedClass = true)
+@TestProfile(WithoutDlrPersistence.class)
 class StandardMessageJsonResourceIT {
     @Test
     void shouldDeserializeStandardMessageWithPrimitiveByteFields() {

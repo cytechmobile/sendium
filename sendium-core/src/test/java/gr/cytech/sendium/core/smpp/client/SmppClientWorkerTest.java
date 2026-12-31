@@ -33,6 +33,7 @@ import io.quarkus.arc.ManagedContext;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import utils.ImmediateOfferQueue;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -551,7 +552,7 @@ class SmppClientWorkerTest {
 
     @Test
     void moAcknowledgementRequiresAnAcceptedOffer() throws Exception {
-        var accepted = new Queue<>(new java.util.concurrent.ArrayBlockingQueue<StandardMessage>(1));
+        var accepted = new ImmediateOfferQueue();
         var worker = new TestSmppClientWorker(new TestConfigurationProvider(), new Queue<>(), new CapturingTracker());
         worker.setAcceptedQueue(accepted);
         var deliver = new DeliverSm();
@@ -685,7 +686,7 @@ class SmppClientWorkerTest {
         var tracker = new CapturingTracker();
         var config = new TestConfigurationProvider(Map.of("registered.tlvs.dlr", "carrier_1400"));
         var worker = new TestSmppClientWorker(config, new Queue<>(), tracker);
-        var accepted = new Queue<>(new java.util.concurrent.ArrayBlockingQueue<StandardMessage>(1));
+        var accepted = new ImmediateOfferQueue();
         worker.setAcceptedQueue(accepted);
         var receipt = new DeliverSm();
         receipt.setSourceAddress(new Address((byte) 1, (byte) 1, "smsc"));

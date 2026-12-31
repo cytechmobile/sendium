@@ -8,7 +8,9 @@ import java.nio.file.Path;
 import java.sql.Statement;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static gr.cytech.sendium.core.dlr.FileDlrTestSupport.httpState;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -85,10 +87,12 @@ class FileDlrPublicationTest {
             };
             var writer = executor.submit(() -> storage.recordProviderAccepted(accepted, "P", "X"));
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-            var reader = executor.submit(() -> storage.getState(accepted.getGatewayMsgId()));
-            Thread.sleep(200);
-            assertThat(reader.isDone()).isFalse();
-            release.countDown();
+            var started = new CountDownLatch(1);
+            var reader = executor.submit(() -> {
+                started.countDown();
+                return storage.getState(accepted.getGatewayMsgId());
+            });
+            assertWaitsForPublication(reader, started, release);
             writer.get(5, TimeUnit.SECONDS);
             assertThat(reader.get(5, TimeUnit.SECONDS)).get()
                     .satisfies(state -> assertThat(state.getProviderMessageId()).isEqualTo("X"));
@@ -101,23 +105,35 @@ class FileDlrPublicationTest {
         MessageState accepted = httpState();
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var storage = FileDlrStorage.open(root);
+        try (var storage = FileDlrStorage.open(root);
+             var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             storage.beforeCommit = c -> {
                 entered.countDown();
                 await(release);
             };
             var writer = executor.submit(() -> storage.recordProviderAccepted(accepted, "P", "X"));
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-            var closer = executor.submit(storage::close);
-            Thread.sleep(200);
-            assertThat(closer.isDone()).isFalse();
-            release.countDown();
+            var started = new CountDownLatch(1);
+            var closer = executor.submit(() -> {
+                started.countDown();
+                storage.close();
+            });
+            assertWaitsForPublication(closer, started, release);
             writer.get(5, TimeUnit.SECONDS);
             closer.get(5, TimeUnit.SECONDS);
         }
         try (var reopened = FileDlrStorage.open(root)) {
             assertThat(reopened.correlationOwner("P", "X")).contains(accepted.getGatewayMsgId());
+        }
+    }
+
+    private static void assertWaitsForPublication(Future<?> operation, CountDownLatch started,
+                                                  CountDownLatch release) throws InterruptedException {
+        try {
+            assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> operation.get(200, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+        } finally {
+            release.countDown();
         }
     }
 

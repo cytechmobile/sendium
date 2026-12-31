@@ -13,6 +13,30 @@ These instructions apply to all work in this repository.
 - Keep changes focused. Include tests and documentation proportionate to the behavior changed; avoid scaffolding that only supports unnecessary complexity.
 - When changing code, review the tests affected by the change. Remove obsolete or redundant tests, update tests for intentional behavior changes, and preserve coverage for behavior the system still promises.
 
+## Testing
+
+### Where to find and run tests
+
+Run Maven from the repository root. On Windows, use `.\mvnw.cmd` in place of `./mvnw`.
+
+| What to run | Where and how |
+|---|---|
+| Focused test | Look under `sendium-core/src/test/java` or `sendium-app/src/test/java`. Surefire runs `*Test` classes, including some that boot Quarkus. Example: `./mvnw -pl sendium-core -am "-Dtest=QueueTest" test`. Use `ClassName#methodName` to select one method. |
+| Contract checks | Look alongside the component's tests; there is no separate contract runner. For example, run `FileQueueContractTest` through Surefire. When changing a shared guarantee, run the cases that prove it for each affected implementation through Surefire or Failsafe as appropriate. |
+| Focused integration test | Failsafe runs `*IT` classes during `verify`. Example: `./mvnw -pl sendium-app -am "-Dit.test=PostgresqlQueueProfileIT" "-Dfailsafe.failIfNoSpecifiedTests=false" verify`. The filter selects integration tests; Surefire still runs its normal tests. This example needs Docker for Testcontainers. Confirm the named test ran in `sendium-app/target/failsafe-reports/`. |
+| Full Maven suite | `./mvnw verify`. This does not run the packaged container smoke checks. |
+| Packaged JVM or native smoke | Both run [`utils.NativeE2eSmoke`](sendium-core/src/test/java/utils/NativeE2eSmoke.java) against a built Docker image. Use the build and smoke steps in [Run Tests](.github/workflows/run_tests.yml) for JVM and [Native E2E Tests](.github/workflows/native_e2e.yml) for native. For a focused local run, use the workflow's smoke command once with `SENDIUM_E2E_IMAGE` set to the built image and `SENDIUM_E2E_ACCEPTED_STORAGE` set to `memory`, `file`, or `postgresql`. The PostgreSQL scenario needs a database reachable from the container. A focused run does not replace the CI matrix. |
+
+### How to choose and verify coverage
+
+- **Search before adding a test.** Check existing unit, contract, integration, and packaged coverage for the behavior. Extend or parameterize an existing case when it proves the same guarantee. Add a separate case for a distinct requirement, failure mode, or runtime boundary. Name the observable behavior, for example `leavesRemainingMessagesWhenDrainLimitIsReached`. Label parameterized cases so a failure identifies the input or condition.
+- **Use the simplest test that can detect the failure.** An in-memory test can prove the dispatcher respects a batch limit; real PostgreSQL is needed to prove concurrent dequeues cannot return the same row. Explain in the PR description what distinct risk any intentional overlap or added matrix entry covers.
+- **Prove regression tests fail for the intended reason.** Derive expected results from the requirement, protocol, or a worked example. Run the new assertion against the buggy revision or a targeted fault, then against the fix. If neither failing run is possible, state what blocked it and what you verified instead. A compile error or unrelated setup failure is not regression proof.
+- **Run focused tests during development and Maven `verify` for affected modules before handoff.** Run the checks below when the change affects the packaged runtime. Run both when both boundaries are affected. If CI owns a required check, link the run at handoff and state whether it passed, is pending, or is blocked.
+  - **Packaged JVM:** Image or distribution contents, container startup, CLI or configuration wiring, or resources loaded from the packaged application.
+  - **Packaged native:** Reflection or reachability metadata, runtime serialization of new or changed types, resource inclusion, JNI/FFI, or native startup and packaging.
+- **Audit your test diff before handoff.** Look for missing failure cases, assertions coupled to implementation details, nondeterminism, and guarantees already covered elsewhere. Reuse expensive fixtures only when tests keep mutable state isolated. Clean up owned resources on failure and use job-level cleanup where cancellation can bypass normal teardown.
+
 ## Code Comments
 
 - Default to no implementation comments. Use `// WHY:` when a business decision, compatibility constraint, or invariant cannot be expressed in code. Do not add or rewrite `/** ... */` or `///` Javadoc comments. Existing Javadoc can remain when editing nearby code. Keep required license headers and tool directives in their prescribed formats.

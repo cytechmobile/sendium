@@ -14,11 +14,11 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import utils.ImmediateOfferQueue;
 
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -210,7 +210,7 @@ class KannelResourceTest {
     @Test
     @SuppressWarnings("unchecked")
     void acceptedQueueOwnsSuccessfulSubmissionAndRejectsWhenFull() {
-        var accepted = new Queue<>(new ArrayBlockingQueue<StandardMessage>(1));
+        var accepted = new ImmediateOfferQueue();
         Instance<Queue<StandardMessage>> queues = mock(Instance.class);
         when(queues.get()).thenReturn(accepted);
         resource.bindAcceptedQueue(queues);

@@ -31,7 +31,7 @@ class BasicSubmitSmProcessorTest {
 
         when(worker.getPtrnValidReceiver()).thenReturn("[+]?[0-9]{10,20}");
         when(worker.isForwardDlrs()).thenReturn(true);
-        when(context.getAccountId()).thenReturn("testSystemId");
+        when(context.getAccountId()).thenReturn("testAccountId");
         when(context.getSystemId()).thenReturn("testSystemId");
     }
 
@@ -59,10 +59,11 @@ class BasicSubmitSmProcessorTest {
         assertEquals("test message", msg.body);
         assertEquals(StandardMessage.MSG_UCS2, msg.type);
         assertEquals("050003010201", msg.binheader);
+        assertEquals("testAccountId", msg.owner_id);
         assertEquals("testSystemId", msg.systemId);
         assertTrue(msg.acked);
         assertEquals(DlrReturnMetadata.DeliveryChannel.SMPP, msg.dlrReturnMetadata.channel());
-        assertEquals("testSystemId", msg.dlrReturnMetadata.accountId());
+        assertEquals("testAccountId", msg.dlrReturnMetadata.accountId());
         assertEquals("testSystemId", msg.dlrReturnMetadata.systemId());
         assertEquals("sender", msg.dlrReturnMetadata.sourceAddress());
         assertEquals("306984443255", msg.dlrReturnMetadata.destinationAddress());
