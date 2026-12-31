@@ -66,7 +66,7 @@
         <quarkus.platform.version>4.0.2.1</quarkus.platform.version>
 
         <checkstyle-plugin.version>3.6.0</checkstyle-plugin.version>
-        <checkstyle-tools.version>14.5.0</checkstyle-tools.version>
+        <checkstyle-tools.version>14.6.0</checkstyle-tools.version>
         <surefire-plugin.version>3.7.0</surefire-plugin.version>
         <jacoco-plugin.version>0.8.16</jacoco-plugin.version>
 
