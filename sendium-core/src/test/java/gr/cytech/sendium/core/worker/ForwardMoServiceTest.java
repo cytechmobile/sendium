@@ -3,6 +3,7 @@ package gr.cytech.sendium.core.worker;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ForwardMoServiceTest {
@@ -60,10 +61,7 @@ class ForwardMoServiceTest {
     void buildFormBody_NullFields_Skipped() {
         var ctx = new ForwardMoService.MoContext("12345", null, "hello", "ts", null, null, (byte) 0);
         String body = forwardMoService.buildFormBody(ctx);
-        assertTrue(body.contains("from=12345"));
-        assertTrue(body.contains("text=hello"));
-        assertTrue(body.contains("timestamp=ts"));
-        assertTrue(body.contains("coding=0"));
+        assertThat(body.split("&", -1)).containsExactlyInAnyOrder("from=12345", "text=hello", "timestamp=ts", "coding=0");
     }
 
     @Test
