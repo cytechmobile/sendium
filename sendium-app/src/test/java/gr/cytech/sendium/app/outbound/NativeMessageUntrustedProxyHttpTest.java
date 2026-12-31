@@ -1,9 +1,12 @@
 package gr.cytech.sendium.app.outbound;
 
 import gr.cytech.sendium.auth.CredentialFileWatcher;
+import gr.cytech.sendium.core.message.StandardMessage;
+import gr.cytech.sendium.core.queue.Queue;
 import io.quarkus.test.QuarkusExtensionTest;
 import io.quarkus.test.common.http.TestHTTPResource;
 import jakarta.inject.Inject;
+import jakarta.inject.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -27,6 +30,7 @@ class NativeMessageUntrustedProxyHttpTest {
 
     @TestHTTPResource("/api/v1/messages") URI endpoint;
     @Inject CredentialFileWatcher credentials;
+    @Inject @Named("accepted") Queue<StandardMessage> acceptedQueue;
 
     @Test
     void ignoresForwardingHeadersWhenTheSocketPeerIsNotTrusted() throws Exception {
@@ -38,6 +42,7 @@ class NativeMessageUntrustedProxyHttpTest {
                     .header("Forwarded", "for=203.0.113.9;proto=https")
                     .POST(HttpRequest.BodyPublishers.ofString("{\"from\":\"Brand\",\"to\":\"123\",\"text\":\"Hello\"}"));
             assertThat(client.send(request.build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(403);
+            assertThat(acceptedQueue.isEmpty()).isTrue();
         }
     }
 }

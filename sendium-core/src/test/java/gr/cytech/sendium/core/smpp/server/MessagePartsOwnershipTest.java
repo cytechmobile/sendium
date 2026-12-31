@@ -11,10 +11,40 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class MessagePartsOwnershipTest {
+    @Test
+    void interleavedPartsWithTheSameReferenceStayWithTheirAccount() {
+        try (var scheduler = new CapturingScheduler()) {
+            var listener = new Listener();
+            var handler = new MessagePartsHandler<>(listener, 1000, scheduler);
+            try {
+                for (int ordinal : List.of(1, 2)) {
+                    for (String account : List.of("A", "B")) {
+                        var message = part(ordinal, account + ordinal);
+                        message.owner_id = account;
+                        message.serial = "id-" + account + ordinal;
+                        message.from = "sender";
+                        message.to = "recipient";
+                        handler.addMessagePart(message);
+                    }
+                }
+
+                assertThat(listener.events).containsExactly(MessagePartsHandler.MessagePartsEventType.COMPLETE,
+                        MessagePartsHandler.MessagePartsEventType.COMPLETE);
+                assertThat(listener.groups.getFirst()).extracting(m -> m.owner_id, m -> m.serial, m -> m.body)
+                        .containsExactly(tuple("A", "id-A1", "A1"), tuple("A", "id-A2", "A2"));
+                assertThat(listener.groups.getLast()).extracting(m -> m.owner_id, m -> m.serial, m -> m.body)
+                        .containsExactly(tuple("B", "id-B1", "B1"), tuple("B", "id-B2", "B2"));
+            } finally {
+                handler.stop();
+            }
+        }
+    }
+
     @Test
     void lateCancelledTimerCannotExpireAReusedReference() throws Exception {
         try (var scheduler = new CapturingScheduler()) {
