@@ -22,9 +22,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -398,15 +399,30 @@ class SmppServerWorkerReassemblyTest {
     void shutdownWaitsForActiveSubmissionBeforeFencingIngress() throws Exception {
         TestSmppServerWorker worker = new TestSmppServerWorker(new TestConfigurationProvider(), new Queue<>());
         worker.setKeepOnRunning(true);
+        var stopAccepting = new FutureTask<>(worker::stopAcceptingSubmitSm, null);
+        var shutdown = Thread.ofPlatform().daemon().unstarted(stopAccepting);
+        boolean waitedForSubmission;
         assertThat(worker.beginSubmitSm()).isTrue();
-
-        CompletableFuture<Void> stopAccepting = CompletableFuture.runAsync(worker::stopAcceptingSubmitSm);
-        Thread.sleep(50);
-        assertThat(stopAccepting).isNotDone();
-
-        worker.endSubmitSm();
+        try {
+            shutdown.start();
+            waitedForSubmission = awaitShutdownBlocked(shutdown);
+        } finally {
+            worker.endSubmitSm();
+        }
         stopAccepting.get(1, TimeUnit.SECONDS);
+        assertThat(waitedForSubmission).as("shutdown blocked while a submission was active").isTrue();
         assertThat(worker.beginSubmitSm()).isFalse();
+    }
+
+    private static boolean awaitShutdownBlocked(Thread shutdown) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (shutdown.isAlive() && System.nanoTime() < deadline) {
+            if (LockSupport.getBlocker(shutdown) != null) {
+                return true;
+            }
+            shutdown.join(1);
+        }
+        return false;
     }
 
     private static StandardMessage messagePart(String udh, String body, String serial) {
