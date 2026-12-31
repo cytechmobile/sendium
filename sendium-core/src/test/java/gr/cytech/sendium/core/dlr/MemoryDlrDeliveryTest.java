@@ -63,6 +63,8 @@ class MemoryDlrDeliveryTest {
             assertThat(storage.failDelivery(id, 1, "old")).isFalse();
             assertThat(storage.failInvalidDelivery(id, 1, "old")).isFalse();
             assertThat(storage.getState(id).orElseThrow().getDeliveryAttemptCount()).isEqualTo(2);
+            assertThat(storage.startDeliveryAttempt(id, channel)).isEmpty();
+            assertThat(storage.completeDelivery(id, 2)).isTrue();
         }
     }
 

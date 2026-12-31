@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { strFromU8, unzipSync } from 'fflate';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -211,11 +212,18 @@ test('toggles and persists light appearance', async ({ page }) => {
 test('downloads the active generated file and bundle', async ({ page }) => {
   const fileDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download' }).click();
-  expect((await fileDownload).suggestedFilename()).toBe('smsg.properties');
+  const file = await fileDownload;
+  expect(file.suggestedFilename()).toBe('smsg.properties');
+  const properties = readFileSync(await file.path(), 'utf8');
+  expect(properties).toContain('outSms.instance.upstreamA.host = smpp.provider.example');
 
   const bundleDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Bundle' }).click();
-  expect((await bundleDownload).suggestedFilename()).toBe('conf.zip');
+  const bundle = await bundleDownload;
+  expect(bundle.suggestedFilename()).toBe('conf.zip');
+  const entries = unzipSync(readFileSync(await bundle.path()));
+  expect(entries['smsg.properties']).toBeDefined();
+  expect(strFromU8(entries['smsg.properties'])).toBe(properties);
 });
 
 test('copies the active generated file to the clipboard', async ({ browserName, context, page }) => {
