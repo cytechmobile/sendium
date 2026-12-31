@@ -13,6 +13,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -109,7 +110,7 @@ class DlrCorrelatorTest {
         Correlation original = putMapping();
         var accepted = new Queue<StandardMessage>();
         correlator.setAcceptedQueue(accepted);
-        Instant expiry = ACCEPTED_AT.plus(ProviderCorrelationMap.RETENTION);
+        Instant expiry = ACCEPTED_AT.plus(Duration.ofDays(7));
         when(clock.instant()).thenReturn(expiry.minusSeconds(1));
         assertThat(correlations.find(PROVIDER_KEY)).contains(original);
         when(clock.instant()).thenReturn(expiry);
