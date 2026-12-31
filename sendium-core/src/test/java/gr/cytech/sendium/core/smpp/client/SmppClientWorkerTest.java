@@ -45,6 +45,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -224,7 +225,7 @@ class SmppClientWorkerTest {
         assertThat(CharsetUtil.decode(worker.coordinatedRequests.getFirst().getShortMessage(), CharsetUtil.NAME_GSM))
                 .isEqualTo("bbb");
         respond(handler(worker), worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
-        completion.toCompletableFuture().join();
+        awaitCompletion(completion, "prepared provider response");
     }
 
     @Test
@@ -235,7 +236,7 @@ class SmppClientWorkerTest {
         var completion = worker.submitPrepared(messageWithNetwork(), (payload, router) -> {
             throw new AssertionError("Dropped message must not retry");
         }, false);
-        completion.toCompletableFuture().join();
+        awaitCompletion(completion, "preparation drop");
         assertThat(worker.coordinatedRequests).isEmpty();
         assertThat(worker.coordinatedHandoffs).isZero();
         assertThat(metricRegistry.getMeters()).isEmpty();
@@ -257,7 +258,7 @@ class SmppClientWorkerTest {
         assertThat(worker.coordinatedRequests).isEmpty();
         assertThat(completion.toCompletableFuture()).isNotDone();
         replacement.complete(null);
-        completion.toCompletableFuture().join();
+        awaitCompletion(completion, "preparation requeue");
     }
 
     @Test
@@ -280,7 +281,7 @@ class SmppClientWorkerTest {
         assertThat(retries).containsExactly(message);
         assertThat(submission.completion().toCompletableFuture()).isNotDone();
         replacement.complete(null);
-        submission.completion().toCompletableFuture().join();
+        awaitCompletion(submission.completion(), "first send failure");
     }
 
     @Test
@@ -305,7 +306,7 @@ class SmppClientWorkerTest {
         assertThat(inFlight(worker)).isZero();
         assertThat(responses(worker, "accepted")).isEqualTo(1);
         accepted.complete(null);
-        submission.completion().toCompletableFuture().join();
+        awaitCompletion(submission.completion(), "provider acceptance tracker handoff");
     }
 
     @Test
@@ -367,7 +368,15 @@ class SmppClientWorkerTest {
         assertThat(routerQueue.isEmpty()).isTrue();
         assertThat(submission.completion().toCompletableFuture()).isNotDone();
         replacement.complete(null);
-        submission.completion().toCompletableFuture().join();
+        awaitCompletion(submission.completion(), "submission expiry");
+    }
+
+    private static <T> T awaitCompletion(CompletionStage<T> stage, String operation) throws Exception {
+        try {
+            return stage.toCompletableFuture().get(5, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            throw new AssertionError("Timed out waiting for " + operation, timeout);
+        }
     }
 
     private static void respond(SmppClientSessionHandler handler, SubmitSm request, int status) {
@@ -399,7 +408,7 @@ class SmppClientWorkerTest {
         assertThat(inFlight(worker)).isEqualTo(1);
         assertThat(responses(worker, "accepted")).isEqualTo(1);
         worker.handleCoordinatedResponse(first, SmppConstants.STATUS_OK, "first", ProviderRequestMetrics.Result.ACCEPTED);
-        submission.completion().toCompletableFuture().join();
+        awaitCompletion(submission.completion(), "multipart responses");
         assertThat(worker.coordinatedHandoffs).isEqualTo(2);
         assertThat(worker.success).isEmpty();
         assertThat(worker.failures).isEmpty();
@@ -431,7 +440,7 @@ class SmppClientWorkerTest {
         assertThat(submission.completion().toCompletableFuture()).isNotDone();
         assertThat(worker.failures).isEmpty();
         replacement.complete(null);
-        submission.completion().toCompletableFuture().join();
+        awaitCompletion(submission.completion(), "multipart router retry");
     }
 
     @Test
@@ -446,7 +455,7 @@ class SmppClientWorkerTest {
         var reference = worker.coordinatedRequests.getFirst().getReferenceObject();
         worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "provider-id", ProviderRequestMetrics.Result.ACCEPTED);
         worker.handleCoordinatedResponse(reference, SmppConstants.STATUS_OK, "duplicate", ProviderRequestMetrics.Result.ACCEPTED);
-        submission.completion().toCompletableFuture().join();
+        awaitCompletion(submission.completion(), "provider correlation");
 
         assertThat(correlations.find(new Key("carrier-a", "provider-id"))).hasValueSatisfying(correlation -> {
             assertThat(correlation.sourceId()).isEqualTo(message.serial);
@@ -502,8 +511,8 @@ class SmppClientWorkerTest {
 
         respond(handler(firstWorker), firstWorker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
         respond(handler(secondWorker), secondWorker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
-        firstSubmission.completion().toCompletableFuture().join();
-        secondSubmission.completion().toCompletableFuture().join();
+        awaitCompletion(firstSubmission.completion(), "first provider correlation");
+        awaitCompletion(secondSubmission.completion(), "second provider correlation");
 
         assertThat(correlations.find(new Key("carrier-a", "provider-id"))).hasValueSatisfying(correlation -> {
             assertThat(correlation.sourceId()).isEqualTo(firstMessage.serial);
@@ -524,7 +533,7 @@ class SmppClientWorkerTest {
         var submission = submitWithoutRetry(worker, messageWithDlrMetadata("account-a"));
 
         respond(handler(worker), worker.coordinatedRequests.getFirst(), SmppConstants.STATUS_OK);
-        submission.completion().toCompletableFuture().join();
+        awaitCompletion(submission.completion(), "failed correlation write");
 
         verify(correlations).put(any(), any());
         assertThat(worker.coordinatedRequests).hasSize(1);
@@ -539,7 +548,8 @@ class SmppClientWorkerTest {
         var worker = correlationWorker("carrier-a", correlations, accepted);
         var message = messageWithDlrMetadata("account-a");
 
-        worker.coordinatedProviderHandoff(message, SmppConstants.STATUS_INVDSTADR, null).toCompletableFuture().join();
+        awaitCompletion(worker.coordinatedProviderHandoff(message, SmppConstants.STATUS_INVDSTADR, null),
+                "provider rejection handoff");
 
         assertThat(accepted.poll()).isInstanceOfSatisfying(ClientDlr.class, receipt -> {
             assertThat(receipt.type).isEqualTo(StandardMessage.MSG_DLR);
@@ -634,7 +644,7 @@ class SmppClientWorkerTest {
         assertThat(submission.completion().toCompletableFuture()).isNotDone();
         worker.failCoordinatedHandoff = false;
         submission.retryPendingHandoffs();
-        submission.completion().toCompletableFuture().join();
+        awaitCompletion(submission.completion(), "tracking retry");
         assertThat(worker.coordinatedRequests).hasSize(1);
         assertThat(worker.coordinatedHandoffs).isEqualTo(2);
         assertThat(attempts(worker, "initial")).isEqualTo(1);
@@ -801,7 +811,8 @@ class SmppClientWorkerTest {
         var response = worker.parseDlrAndCreateResponseAsync(receipt).toCompletableFuture();
         assertThat(response).isNotDone();
         commit.completeExceptionally(new DlrStorageException("batch rolled back"));
-        assertThat(response.join().getCommandStatus()).isEqualTo(SmppConstants.STATUS_SYSERR);
+        assertThat(awaitCompletion(response, "receipt persistence rollback").getCommandStatus())
+                .isEqualTo(SmppConstants.STATUS_SYSERR);
     }
 
     @Test

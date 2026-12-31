@@ -138,9 +138,16 @@ class NativeMessageHttpTest {
 
     @Test
     void returnsBackpressureWithoutAdmittingASecondSource() throws Exception {
-        assertThat(submit(VALID).statusCode()).isEqualTo(202);
-        assertError(submit(VALID), 503, "ADMISSION_UNAVAILABLE");
-        assertThat(acceptedQueue.poll()).isNotNull();
+        var first = submit(VALID);
+        assertThat(first.statusCode()).isEqualTo(202);
+        String messageId = mapper.readTree(first.body()).get("messageId").asText();
+
+        assertError(submit(VALID.replace("Hello + 10%", "Second message")), 503, "ADMISSION_UNAVAILABLE");
+
+        var retained = acceptedQueue.poll();
+        assertThat(retained).isNotNull();
+        assertThat(retained.serial).isEqualTo(messageId);
+        assertThat(retained.body).isEqualTo("Hello + 10%");
         assertThat(acceptedQueue.isEmpty()).isTrue();
     }
 

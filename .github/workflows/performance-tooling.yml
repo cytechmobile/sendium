@@ -52,14 +52,16 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install verification dependencies
-        run: python -m pip install -r performance/workflow/requirements-dev.txt boto3==1.42.97
+        run: >-
+          python -m pip install -r performance/workflow/requirements-dev.txt
+          -r performance/infrastructure/requirements-dev.txt boto3==1.42.97
       - name: Verify harness and generate report fixtures
         run: bash ./mvnw -B -ntp -f performance/harness/pom.xml verify
       - name: Verify performance tooling against packaged harness
         run: |
           SENDIUM_PUBLISH_JAR="$(python -c 'from pathlib import Path; jars = [p for p in Path("performance/harness/target").glob("sendium-performance-harness-*.jar") if not p.name.endswith(("-shaded.jar", "-sources.jar", "-javadoc.jar", "-tests.jar"))]; assert len(jars) == 1; print(jars[0].resolve())')"
           export SENDIUM_PUBLISH_JAR
-          for suite in contracts resources deployment workflow kannel; do
+          for suite in contracts resources deployment workflow kannel infrastructure; do
             python -m unittest discover -s "performance/$suite" -p 'test_*.py'
           done
 

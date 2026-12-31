@@ -7,9 +7,6 @@ import org.junit.jupiter.api.Timeout;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 import static gr.cytech.sendium.core.dlr.MemoryDlrTestSupport.associate;
 import static gr.cytech.sendium.core.dlr.MemoryDlrTestSupport.pending;
@@ -141,24 +138,8 @@ class MemoryDlrLifecycleTest {
     void concurrentTerminalReceiptsChooseExactlyOneResult() throws Exception {
         var state = state(MessageState.DeliveryChannel.HTTP);
         associate(owner, state);
-        try (var storage = storage(owner, clock); var threads = Executors.newFixedThreadPool(2)) {
-            storage.recordProviderAccepted(state, "P", "one");
-            storage.recordProviderAccepted(state, "P", "two");
-            var start = new CountDownLatch(1);
-            var first = threads.submit(() -> {
-                assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
-                return storage.resolveDlr("P", "one", MessageState.MessageStatus.DELIVERED, 1, "0");
-            });
-            var second = threads.submit(() -> {
-                assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
-                return storage.resolveDlr("P", "two", MessageState.MessageStatus.FAILED, 2, "1");
-            });
-            start.countDown();
-            var a = first.get(5, TimeUnit.SECONDS);
-            var b = second.get(5, TimeUnit.SECONDS);
-            assertThat((a.isPresent() ? 1 : 0) + (b.isPresent() ? 1 : 0)).isEqualTo(1);
-            var winner = a.orElseGet(b::orElseThrow);
-            assertThat(storage.getState(state.getGatewayMsgId()).orElseThrow().getStatus()).isEqualTo(winner.getStatus());
+        try (var storage = storage(owner, clock)) {
+            TerminalReceiptRace.assertSingleWinner(storage, state, "P");
         }
     }
 

@@ -128,20 +128,50 @@ class QueueTest {
         assertThat(target.size()).isEqualTo(2);
         assertThat(target.dequeue(100)).isSameAs(first);
         assertThat(target.dequeue(100)).isSameAs(second);
+        assertThat(source.poll()).isSameAs(third);
+        assertThat(source.poll()).isNull();
     }
 
     @Test
     void drainToCollectionReturnsTransferredCount() throws Exception {
         Queue<StandardMessage> queue = new Queue<>();
-        queue.enqueue(message("first", 1));
-        queue.enqueue(message("second", 1));
+        var first = message("first", 1);
+        var second = message("second", 1);
+        queue.enqueue(first);
+        queue.enqueue(second);
         ArrayList<StandardMessage> messages = new ArrayList<>();
 
         int drained = queue.drainTo(messages);
 
         assertThat(drained).isEqualTo(2);
         assertThat(messages).hasSize(2);
+        assertThat(messages.get(0)).isSameAs(first);
+        assertThat(messages.get(1)).isSameAs(second);
         assertThat(queue.isEmpty()).isTrue();
+    }
+
+    @Test
+    void limitedDrainAppendsInOrderAndCountsOnlyTransferredMessages() throws Exception {
+        Queue<StandardMessage> queue = new Queue<>();
+        var first = message("first", 1);
+        var second = message("second", 1);
+        var third = message("third", 1);
+        queue.enqueue(first);
+        queue.enqueue(second);
+        queue.enqueue(third);
+        var existing = message("existing", 1);
+        var messages = new ArrayList<StandardMessage>();
+        messages.add(existing);
+
+        int drained = queue.drainTo(messages, 2);
+
+        assertThat(drained).isEqualTo(2);
+        assertThat(messages).hasSize(3);
+        assertThat(messages.get(0)).isSameAs(existing);
+        assertThat(messages.get(1)).isSameAs(first);
+        assertThat(messages.get(2)).isSameAs(second);
+        assertThat(queue.poll()).isSameAs(third);
+        assertThat(queue.poll()).isNull();
     }
 
     @Test

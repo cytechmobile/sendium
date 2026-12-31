@@ -97,6 +97,8 @@ class FileDlrFaultRecoveryIT {
             try (var recovered = FileDlrStorage.open(roomy)) {
                 for (String id : acknowledged) {
                     check(recovered.getState(id).isPresent(), "acknowledged receipt survived: " + id);
+                    check(recovered.correlationOwner("P", id).filter(id::equals).isPresent(),
+                            "recovered provider correlation must belong to " + id);
                 }
                 recovered.recordProviderAccepted(httpState(), "P", "after-headroom");
             }

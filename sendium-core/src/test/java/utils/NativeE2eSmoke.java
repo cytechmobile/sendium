@@ -185,8 +185,7 @@ public class NativeE2eSmoke {
             String gateway = submitHttp(callbacks, "accepted-http", true).body().trim();
             require(upstream.awaitSubmitCount(1), "HTTP message did not reach provider");
             require(callbacks.awaitCallbacks(2), "HTTP receipt was not retried");
-            require(callbacks.query(0).contains("id=" + gateway) && callbacks.query(0).contains("status=1") &&
-                    callbacks.query(0).equals(callbacks.query(1)), "Retry changed the client receipt");
+            callbacks.requireDeliveredRetry(gateway);
             try (var downstream = new DownstreamSmppClient()) {
                 downstream.start();
                 verifySmppSubmitGetsDeliverSmWithAutomaticReceipt(upstream, downstream);
@@ -640,8 +639,7 @@ public class NativeE2eSmoke {
         awaitSuccessfulStorageOperation("retry_delivery", 0);
         awaitCapacity(1);
         require(callbacks.awaitCallbacks(2), "Memory HTTP callback was not retried");
-        require(callbacks.query(0).contains("id=" + gateway) && callbacks.query(1).equals(callbacks.query(0)),
-                "Memory retry changed the receipt identity");
+        callbacks.requireDeliveredRetry(gateway);
         require(callbacks.attemptNanos.get(1) - callbacks.attemptNanos.get(0) >= Duration.ofSeconds(5).toNanos(),
                 "Memory HTTP retry ignored configured five-second timing");
         awaitSuccessfulStorageOperation("complete_delivery", 0);
@@ -828,8 +826,7 @@ public class NativeE2eSmoke {
             require(due.exitCode() == 0 && due.output().contains("madeDue:1"), "Cannot advance the stored retry: " + due.output());
             startReplacement(name, workDir, upstream);
             require(callbacks.awaitCallbacks(2), "Persisted HTTP retry was not delivered after replacement");
-            String retried = callbacks.query(1);
-            require(retried.contains("status=1") && retried.contains("id=" + gatewayId), "Unexpected retried callback: " + retried);
+            callbacks.requireDeliveredRetry(gatewayId);
             awaitSuccessfulStorageOperation("complete_delivery", 0);
 
             require(stopContainer(name), "Cannot stop the container after HTTP completion");
@@ -950,8 +947,7 @@ public class NativeE2eSmoke {
             upstream.sendDeliveryReceipt(expectedSubmitCount);
             String callbackQuery = callbackServer.awaitCallback();
             require(callbackQuery != null, "DLR callback URL was not called after restart");
-            require(callbackQuery.contains("status=1"), "DLR callback did not contain delivered status: " + callbackQuery);
-            require(callbackQuery.contains("id=" + gatewayId),
+            require(callbackQuery.equals("status=1&id=" + gatewayId),
                     "DLR callback did not contain gateway id " + gatewayId + ": " + callbackQuery);
             return restartedContainer;
         } finally {
@@ -1101,7 +1097,7 @@ public class NativeE2eSmoke {
                 upstream.sendDeliveryReceipt(submit);
             }
             String callback = callbackServer.awaitCallback();
-            require(callback != null && callback.contains("id=" + accepted.getFirst()), "Recovered HTTP DLR callback was not delivered");
+            require(("id=" + accepted.getFirst()).equals(callback), "Recovered HTTP DLR callback was not delivered");
             while ((!upstream.pendingDeliveryReceipts.isEmpty() || client.receivedDeliveries.get() < 3) && System.nanoTime() < deadline) {
                 Thread.sleep(100);
             }
@@ -1402,7 +1398,7 @@ public class NativeE2eSmoke {
                 synchronized (queries) {
                     observed = List.copyOf(queries);
                 }
-                if (ids.stream().allMatch(id -> observed.stream().anyMatch(query -> query.contains("id=" + id)))) {
+                if (ids.stream().allMatch(id -> observed.contains("status=1&id=" + id))) {
                     return true;
                 }
                 Thread.sleep(100);
@@ -1410,8 +1406,10 @@ public class NativeE2eSmoke {
             return false;
         }
 
-        private String query(int index) {
-            return queries.get(index);
+        private void requireDeliveredRetry(String gatewayId) {
+            String first = queries.getFirst();
+            require(("status=1&id=" + gatewayId).equals(first), "Unexpected delivered callback: " + first);
+            require(first.equals(queries.get(1)), "Retry changed the client receipt");
         }
 
         private int count() {

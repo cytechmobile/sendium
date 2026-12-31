@@ -10,6 +10,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.http.HttpClient;
@@ -52,12 +53,50 @@ class ForwardWorkerTest {
         verify(http, times(10)).send(any(HttpRequest.class), any());
     }
 
-    private void verifyRetryLimitOnServiceUnavailable(ForwardWork work) throws Exception {
-        forwarder.setAcceptedQueue(accepted);
+    private void serviceUnavailable() throws Exception {
         @SuppressWarnings("unchecked")
         HttpResponse<Void> response = mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(503);
         when(http.<Void>send(any(), any())).thenReturn(response);
+    }
+
+    @ParameterizedTest(name = "{0} retry: queue {1}")
+    @CsvSource({"dlr, refuses", "dlr, throws", "mo, refuses", "mo, throws"})
+    void failedRetryAdmissionCountsOnlyTheDroppedWork(String kind, String failure) throws Exception {
+        ForwardWork work = kind.equals("dlr")
+                ? receipt(DlrReturnMetadata.http("account", "from", "to", "https://example.test/?id=%I"))
+                : mo("https://example.test/mo");
+        var queue = new Queue<StandardMessage>() {
+            int attempts;
+
+            @Override
+            public boolean enqueue(StandardMessage message, long timeoutMillis) {
+                attempts++;
+                assertThat(message).isSameAs(work);
+                if (failure.equals("throws")) {
+                    throw new IllegalStateException("admission unavailable");
+                }
+                return false;
+            }
+        };
+        forwarder.setAcceptedQueue(queue);
+        serviceUnavailable();
+
+        forwarder.doMessage(0, work);
+
+        verify(http).send(any(HttpRequest.class), any());
+        assertThat(queue.attempts).isOne();
+        assertThat(queue.isEmpty()).isTrue();
+        for (String type : List.of("dlr", "mo")) {
+            assertThat(metrics.get("sendium." + type + ".forward.dropped")
+                    .tag("reason", "accepted_offer_failed").counter().count())
+                    .as("%s drops", type).isEqualTo(type.equals(kind) ? 1 : 0);
+        }
+    }
+
+    private void verifyRetryLimitOnServiceUnavailable(ForwardWork work) throws Exception {
+        forwarder.setAcceptedQueue(accepted);
+        serviceUnavailable();
 
         for (int attempt = 1; attempt <= 10; attempt++) {
             forwarder.doMessage(0, work);

@@ -66,22 +66,62 @@ public final class FileDlrRestartSupport {
 
     public static Result runJava(Path staging, List<String> dockerOptions, String mainClass, String... args)
             throws IOException, InterruptedException {
-        List<String> command = new ArrayList<>(List.of("docker", "run", "--rm",
-                "-v", staging.toAbsolutePath() + ":/cp:ro", "-e", "JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=/tmp"));
-        command.addAll(dockerOptions);
         List<String> entries = new ArrayList<>();
         try (Stream<Path> staged = Files.list(staging)) {
             staged.map(path -> "/cp/" + path.getFileName()).sorted().forEach(entries::add);
         }
-        command.addAll(List.of(JAVA_IMAGE, "java", "-cp", String.join(":", entries), mainClass));
-        command.addAll(List.of(args));
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        byte[] output = process.getInputStream().readAllBytes();
-        if (!process.waitFor(5, TimeUnit.MINUTES)) {
-            process.destroyForcibly();
-            throw new IllegalStateException("fileDlrProbe|error|reason:timeout|main:" + mainClass);
+        Path work = Files.createTempDirectory("file-dlr-probe-");
+        Path output = work.resolve("output.log");
+        Path cid = work.resolve("container.id");
+        try {
+            List<String> command = new ArrayList<>(List.of("docker", "run", "--rm", "--cidfile", cid.toString(),
+                    "-v", staging.toAbsolutePath() + ":/cp:ro", "-e", "JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=/tmp"));
+            command.addAll(dockerOptions);
+            command.addAll(List.of(JAVA_IMAGE, "java", "-cp", String.join(":", entries), mainClass));
+            command.addAll(List.of(args));
+            Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile()).start();
+            try {
+                if (!process.waitFor(5, TimeUnit.MINUTES)) {
+                    throw new IllegalStateException("fileDlrProbe|error|reason:timeout|main:" + mainClass);
+                }
+                return new Result(process.exitValue(), Files.readString(output, StandardCharsets.UTF_8));
+            } catch (InterruptedException | IllegalStateException failure) {
+                try {
+                    stopProbe(process, cid);
+                } catch (IOException | InterruptedException cleanup) {
+                    failure.addSuppressed(cleanup);
+                }
+                throw failure;
+            }
+        } finally {
+            Files.deleteIfExists(output);
+            Files.deleteIfExists(cid);
+            Files.deleteIfExists(work);
         }
-        return new Result(process.exitValue(), new String(output, StandardCharsets.UTF_8));
+    }
+
+    private static void stopProbe(Process process, Path cid) throws IOException, InterruptedException {
+        process.destroyForcibly();
+        if (!process.waitFor(10, TimeUnit.SECONDS)) {
+            throw new IOException("Docker probe process did not stop");
+        }
+        if (!Files.exists(cid)) {
+            return;
+        }
+        String id = Files.readString(cid).strip();
+        if (!id.matches("[0-9a-f]{64}")) {
+            throw new IOException("Invalid Docker probe container ID");
+        }
+        Process removal = new ProcessBuilder("docker", "rm", "--force", id).inheritIO().start();
+        try {
+            if (!removal.waitFor(30, TimeUnit.SECONDS) || removal.exitValue() != 0) {
+                throw new IOException("Could not remove Docker probe " + id);
+            }
+        } finally {
+            if (removal.isAlive()) {
+                removal.destroyForcibly();
+            }
+        }
     }
 
     /**

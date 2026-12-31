@@ -4,13 +4,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
 import java.sql.Statement;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 import static gr.cytech.sendium.core.dlr.FileDlrTestSupport.httpState;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -77,24 +79,9 @@ class FileDlrPublicationTest {
     @Timeout(10)
     void readersWaitForCompletePublication() throws Exception {
         MessageState accepted = httpState();
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        try (var storage = FileDlrStorage.open(root);
-             var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            storage.beforeCommit = c -> {
-                entered.countDown();
-                await(release);
-            };
-            var writer = executor.submit(() -> storage.recordProviderAccepted(accepted, "P", "X"));
-            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-            var started = new CountDownLatch(1);
-            var reader = executor.submit(() -> {
-                started.countDown();
-                return storage.getState(accepted.getGatewayMsgId());
-            });
-            assertWaitsForPublication(reader, started, release);
-            writer.get(5, TimeUnit.SECONDS);
-            assertThat(reader.get(5, TimeUnit.SECONDS)).get()
+        try (var storage = FileDlrStorage.open(root)) {
+            var result = duringPublication(storage, accepted, () -> storage.getState(accepted.getGatewayMsgId()));
+            assertThat(result).get()
                     .satisfies(state -> assertThat(state.getProviderMessageId()).isEqualTo("X"));
         }
     }
@@ -103,38 +90,59 @@ class FileDlrPublicationTest {
     @Timeout(10)
     void closeWaitsForPublicationBoundary() throws Exception {
         MessageState accepted = httpState();
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        try (var storage = FileDlrStorage.open(root);
-             var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            storage.beforeCommit = c -> {
-                entered.countDown();
-                await(release);
-            };
-            var writer = executor.submit(() -> storage.recordProviderAccepted(accepted, "P", "X"));
-            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-            var started = new CountDownLatch(1);
-            var closer = executor.submit(() -> {
-                started.countDown();
+        try (var storage = FileDlrStorage.open(root)) {
+            duringPublication(storage, accepted, () -> {
                 storage.close();
+                return null;
             });
-            assertWaitsForPublication(closer, started, release);
-            writer.get(5, TimeUnit.SECONDS);
-            closer.get(5, TimeUnit.SECONDS);
         }
         try (var reopened = FileDlrStorage.open(root)) {
             assertThat(reopened.correlationOwner("P", "X")).contains(accepted.getGatewayMsgId());
         }
     }
 
-    private static void assertWaitsForPublication(Future<?> operation, CountDownLatch started,
-                                                  CountDownLatch release) throws InterruptedException {
-        try {
-            assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
-            assertThatThrownBy(() -> operation.get(200, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
-        } finally {
-            release.countDown();
+    private static <T> T duringPublication(FileDlrStorage storage, MessageState accepted, Callable<T> operation)
+            throws Exception {
+        var entered = new CompletableFuture<Thread>();
+        var release = new CountDownLatch(1);
+        storage.beforeCommit = c -> {
+            entered.complete(Thread.currentThread());
+            await(release);
+        };
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var writer = executor.submit(() -> storage.recordProviderAccepted(accepted, "P", "X"));
+            Future<T> result;
+            try {
+                var owner = entered.get(5, TimeUnit.SECONDS);
+                var started = new CompletableFuture<Thread>();
+                result = executor.submit(() -> {
+                    started.complete(Thread.currentThread());
+                    return operation.call();
+                });
+                assertBlockedByWriter(started.get(2, TimeUnit.SECONDS), owner, storage, result);
+            } finally {
+                release.countDown();
+            }
+            writer.get(5, TimeUnit.SECONDS);
+            return result.get(5, TimeUnit.SECONDS);
         }
+    }
+
+    private static void assertBlockedByWriter(Thread contender, Thread writer, FileDlrStorage storage, Future<?> result)
+            throws InterruptedException {
+        var threads = ManagementFactory.getThreadMXBean();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (!result.isDone() && System.nanoTime() < deadline) {
+            var info = threads.getThreadInfo(contender.threadId());
+            if (info != null && info.getThreadState() == Thread.State.BLOCKED
+                    && info.getLockOwnerId() == writer.threadId()
+                    && info.getLockInfo().getClassName().equals(FileDlrStorage.class.getName())
+                    && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(storage)) {
+                return;
+            }
+            Thread.sleep(1);
+        }
+        throw new AssertionError("Operation did not block on the file storage monitor held by the writer");
     }
 
     private static void assertUnavailable(FileDlrStorage storage) {

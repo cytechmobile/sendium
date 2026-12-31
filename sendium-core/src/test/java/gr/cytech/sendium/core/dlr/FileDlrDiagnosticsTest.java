@@ -4,6 +4,7 @@ import gr.cytech.sendium.core.dlr.FileDlrTestSupport.MutableClock;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.arc.InjectableInstance;
 import org.jboss.logmanager.ExtLogRecord;
+import org.jboss.logmanager.formatters.PatternFormatter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,9 +33,12 @@ class FileDlrDiagnosticsTest {
     @TempDir
     Path root;
     private final List<String> messages = new CopyOnWriteArrayList<>();
+    private final PatternFormatter console = new PatternFormatter("%m%n");
+    private final List<String> rendered = new CopyOnWriteArrayList<>();
     private final Handler capture = new Handler() {
         @Override
         public void publish(LogRecord record) {
+            rendered.add(console.format(record));
             messages.add(record instanceof ExtLogRecord ext ? ext.getFormattedMessage() :
                 new SimpleFormatter().formatMessage(record));
         }
@@ -104,6 +108,8 @@ class FileDlrDiagnosticsTest {
             }
         }
 
+        assertThat(rendered.stream().anyMatch(line -> line.contains("password") || line.contains("callback.test")
+                || line.contains("message-text"))).as("sensitive data in rendered file DLR diagnostics").isFalse();
         assertThat(messages).anySatisfy(message -> assertThat(message)
                 .startsWith("dlrStorage|selected|backend:file|path:").endsWith("|failedRetention:PT168H"));
         assertThat(messages).anySatisfy(message -> assertThat(message)

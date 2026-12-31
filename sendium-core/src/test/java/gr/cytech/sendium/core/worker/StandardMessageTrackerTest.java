@@ -161,6 +161,8 @@ class StandardMessageTrackerTest {
                 .thenReturn(CompletableFuture.failedFuture(new DlrStorageException("Failed to link provider DLR ID")));
 
         assertEquals(1, tracker.updateSendStatusAndExtID("gw-123", pMsg, "provider-message-456"));
+        verify(dlrService).recordProviderAcceptedAsync(
+                any(MessageState.class), eq("provider-1"), eq("provider-message-456"));
         verify(outWorker, never()).enqueueToRouter(any());
     }
 
@@ -313,6 +315,14 @@ class StandardMessageTrackerTest {
         tracker.createAndEnqueueSubmissionFailure(message, null, "",
                 "5", StandardMessage.DLR_STAT_FAILED, "22", null);
 
+        var captor = ArgumentCaptor.forClass(MessageState.class);
+        verify(dlrService).recordProviderRejectedAsync(captor.capture(), eq("provider-1"), isNull(),
+                eq(StandardMessage.DLR_STAT_FAILED), eq("22"));
+        var request = captor.getValue();
+        assertEquals("gw-http", request.getGatewayMsgId());
+        assertEquals("accountId", request.getAccountId());
+        assertEquals(MessageState.DeliveryChannel.HTTP, request.getDeliveryChannel());
+        assertEquals("https://example.test/dlr", request.getForwardDlrUrl());
         verify(outWorker, never()).enqueueToRouter(any());
     }
 

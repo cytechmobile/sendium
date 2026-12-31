@@ -13,6 +13,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -105,11 +106,27 @@ class DlrCorrelatorTest {
     }
 
     @Test
+    void staleRemovalPreservesReplacementAndOtherProviderMapping() {
+        var original = putMapping();
+        var observed = correlations.find(PROVIDER_KEY).orElseThrow();
+        var other = new Key("beta", PROVIDER_KEY.providerMessageId());
+        correlations.put(other, original);
+        var replacement = new Correlation("replacement", original.returnMetadata(), ACCEPTED_AT);
+        correlations.put(PROVIDER_KEY, replacement);
+
+        correlations.remove(PROVIDER_KEY, observed);
+        assertThat(correlations.find(PROVIDER_KEY)).contains(replacement);
+        correlations.remove(PROVIDER_KEY, replacement);
+        assertThat(correlations.find(PROVIDER_KEY)).isEmpty();
+        assertThat(correlations.find(other)).contains(original);
+    }
+
+    @Test
     void dropsExpiredMappingWithoutRequeue() {
         Correlation original = putMapping();
         var accepted = new Queue<StandardMessage>();
         correlator.setAcceptedQueue(accepted);
-        Instant expiry = ACCEPTED_AT.plus(ProviderCorrelationMap.RETENTION);
+        Instant expiry = ACCEPTED_AT.plus(Duration.ofDays(7));
         when(clock.instant()).thenReturn(expiry.minusSeconds(1));
         assertThat(correlations.find(PROVIDER_KEY)).contains(original);
         when(clock.instant()).thenReturn(expiry);

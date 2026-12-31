@@ -19,9 +19,15 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import java.util.ArrayList;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -123,6 +129,63 @@ class PostgresqlQueueIT {
             }
             assertThat(queue.poll().serial).isEqualTo(first.serial);
             assertThat(queue.poll().serial).isEqualTo(second.serial);
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    void rejectedSecondInsertRollsBackAndReportsBothBufferedMessages() throws Exception {
+        try (var warnings = new QueueWarnings();
+             var connection = DATA_SOURCE.getConnection(); var statement = connection.createStatement()) {
+            try (var queue = PostgresqlQueue.worker(DATA_SOURCE, "failed_batch", false,
+                    () -> new EnqueueBatchSettings(2, 10_000))) {
+                statement.execute("ALTER TABLE sendium_outbound.failed_batch_queue ADD CHECK (priority <> 3)");
+                var first = message();
+                first.priority = 1;
+                var second = message();
+                second.priority = 3;
+                assertThat(queue.enqueue(first, 5_000)).isTrue();
+                assertThat(queue.enqueue(second, 5_000)).isTrue();
+            }
+
+            try (var rows = statement.executeQuery("SELECT count(*) FROM sendium_outbound.failed_batch_queue")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getInt(1)).isZero();
+            }
+            assertThat(warnings.messages).containsOnlyOnce(
+                    "flushQueueBatch|error|queue:sendium_outbound.failed_batch_queue|items:2|reason:IllegalStateException");
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    void invalidReloadKeepsLastValidBatchSizeAndWarnsOnce() throws Exception {
+        var size = new AtomicInteger(1);
+        try (var warnings = new QueueWarnings()) {
+            try (var queue = PostgresqlQueue.worker(DATA_SOURCE, "invalid_reload", false,
+                    () -> new EnqueueBatchSettings(size.get(), 10_000))) {
+                size.set(2);
+                assertThat(queue.enqueue(message(), 5_000)).isTrue();
+                assertThat(queue.enqueue(message(), 5_000)).isTrue();
+                assertThat(queue.dequeue(4_000)).isNotNull();
+                assertThat(queue.poll()).isNotNull();
+
+                size.set(0);
+                for (int i = 0; i < 4; i++) {
+                    assertThat(queue.enqueue(message(), 5_000)).isTrue();
+                }
+            }
+
+            try (var connection = DATA_SOURCE.getConnection(); var statement = connection.createStatement();
+                 var rows = statement.executeQuery("SELECT count(*) FROM sendium_outbound.invalid_reload_queue GROUP BY xmin::text")) {
+                var batchSizes = new ArrayList<Integer>();
+                while (rows.next()) {
+                    batchSizes.add(rows.getInt(1));
+                }
+                assertThat(batchSizes).containsExactly(2, 2);
+            }
+            assertThat(warnings.messages).containsOnlyOnce(
+                    "queueConfiguration|error|reason:invalidEnqueueBatchSettings|queue:sendium_outbound.invalid_reload_queue");
         }
     }
 
@@ -280,6 +343,34 @@ class PostgresqlQueueIT {
         assertThat(left.poll().serial).isEqualTo(low.serial);
         assertThat(left.dequeue(5)).isNull();
         assertThatIllegalArgumentException().isThrownBy(() -> PostgresqlQueue.worker(DATA_SOURCE, "accepted", false));
+    }
+
+    private static final class QueueWarnings extends Handler implements AutoCloseable {
+        private final Logger logger = Logger.getLogger(PostgresqlQueue.class.getName());
+        private final Level previousLevel = logger.getLevel();
+        private final CopyOnWriteArrayList<String> messages = new CopyOnWriteArrayList<>();
+
+        QueueWarnings() {
+            logger.setLevel(Level.WARNING);
+            logger.addHandler(this);
+        }
+
+        @Override
+        public void publish(LogRecord record) {
+            if (record.getLevel().intValue() == Level.WARNING.intValue()) {
+                messages.add(record.getMessage());
+            }
+        }
+
+        @Override
+        public void flush() {
+        }
+
+        @Override
+        public void close() {
+            logger.removeHandler(this);
+            logger.setLevel(previousLevel);
+        }
     }
 
     private static StandardMessage message() {

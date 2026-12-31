@@ -41,6 +41,31 @@ class SmppLifecycleAdmissionTest {
     }
 
     @Test
+    void admissionExceptionBeforeInsertReturnsOneSystemError() {
+        try (var worker = new TestWorker()) {
+            var accepted = new Queue<StandardMessage>() {
+                int attempts;
+
+                @Override
+                public boolean enqueue(StandardMessage message, long timeoutMillis) {
+                    attempts++;
+                    throw new IllegalStateException("admission unavailable");
+                }
+            };
+            worker.setAcceptedQueue(accepted);
+
+            worker.enqueueIn(submission("0500037F0201", "first", 1));
+
+            assertThat(accepted.attempts).isOne();
+            assertThat(worker.responses).extracting(SubmitSmResp::getCommandStatus)
+                    .containsExactly(SmppConstants.STATUS_SYSERR);
+            assertThat(worker.responses.getFirst().getMessageId()).isNullOrEmpty();
+            assertThat(accepted.isEmpty()).isTrue();
+            assertThat(worker.getInEventQueue()).isEmpty();
+        }
+    }
+
+    @Test
     void acceptedQueueRoutesEachPartWithoutWaitingForSiblings() {
         try (var worker = new TestWorker()) {
             var accepted = new Queue<StandardMessage>();

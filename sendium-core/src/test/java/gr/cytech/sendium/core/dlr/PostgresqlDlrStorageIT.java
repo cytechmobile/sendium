@@ -694,6 +694,12 @@ class PostgresqlDlrStorageIT {
         assertThat(storage.completeDelivery(state.getGatewayMsgId(), first.getDeliveryAttemptCount())).isFalse();
         assertThat(storage.failDelivery(state.getGatewayMsgId(), first.getDeliveryAttemptCount(), "stale"))
                 .isFalse();
+        assertThat(storage.failInvalidDelivery(state.getGatewayMsgId(), first.getDeliveryAttemptCount(), "stale"))
+                .isFalse();
+        assertThat(storage.getState(state.getGatewayMsgId())).get().satisfies(actual -> {
+            assertThat(actual.getDeliveryStatus()).isEqualTo(MessageState.DeliveryStatus.PENDING);
+            assertThat(actual.getDeliveryAttemptCount()).isEqualTo(2);
+        });
         assertThat(storage.startDeliveryAttempt(
                 state.getGatewayMsgId(), MessageState.DeliveryChannel.SMPP)).isEmpty();
         assertThat(storage.failDelivery(state.getGatewayMsgId(), second.getDeliveryAttemptCount(), " final "))
@@ -837,24 +843,8 @@ class PostgresqlDlrStorageIT {
     @Test
     void concurrentTerminalReceiptsResolveMessageOnlyOnce() throws Exception {
         MessageState state = state(MessageState.DeliveryChannel.HTTP, "system", "https://example.test/dlr");
-        storage.recordProviderAccepted(state, PROVIDER, "provider-message-1");
-        storage.recordProviderAccepted(state, PROVIDER, "provider-message-2");
-        CountDownLatch ready = new CountDownLatch(2);
-        CountDownLatch start = new CountDownLatch(1);
-        ExecutorService executor = Executors.newFixedThreadPool(2);
-
-        try {
-            Future<Optional<MessageState>> first = executor.submit(
-                    () -> resolveWhenReleased("provider-message-1", ready, start));
-            Future<Optional<MessageState>> second = executor.submit(
-                    () -> resolveWhenReleased("provider-message-2", ready, start));
-            ready.await();
-            start.countDown();
-
-            assertThat(List.of(first.get(), second.get()).stream().filter(Optional::isPresent).count()).isOne();
-        } finally {
-            executor.shutdownNow();
-        }
+        TerminalReceiptRace.assertSingleWinner(storage, state, PROVIDER);
+        assertThat(countCorrelations(state.getGatewayMsgId())).isZero();
     }
 
     @Test
@@ -973,14 +963,6 @@ class PostgresqlDlrStorageIT {
     }
 
     private Optional<MessageState> resolve(String providerMessageId) {
-        return storage.resolveDlr(PROVIDER, providerMessageId, MessageState.MessageStatus.DELIVERED,
-                StandardMessage.DLR_STAT_DELIVRD, "000");
-    }
-
-    private Optional<MessageState> resolveWhenReleased(String providerMessageId, CountDownLatch ready,
-                                                       CountDownLatch start) throws InterruptedException {
-        ready.countDown();
-        start.await();
         return storage.resolveDlr(PROVIDER, providerMessageId, MessageState.MessageStatus.DELIVERED,
                 StandardMessage.DLR_STAT_DELIVRD, "000");
     }
