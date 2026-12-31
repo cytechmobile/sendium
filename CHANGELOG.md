@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/cytechmobile/sendium/compare/v1.1.0...v1.1.1) (2026-12-31)
+
+
+### Documentation
+
+* verify release notes against shipped behavior ([2d6efe3](https://github.com/cytechmobile/sendium/commit/2d6efe375569e8c1609816ac807add5e282ed3e0))
+
 ## [1.1.0](https://github.com/cytechmobile/sendium/compare/v1.0.0...v1.1.0) (2026-12-29)
 
 ### Features
